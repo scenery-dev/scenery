@@ -585,7 +585,7 @@ pub(crate) enum Action<'a> {
 /// finish or undo an interrupted `--use` swap before reading (never for the
 /// read-only `sync compare`).
 pub(crate) fn env_for_user(settle: bool) -> Result<ChooseEnv> {
-    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let home = scenery_core::home::home_dir().context("could not resolve the home directory")?;
     let root = scenery_core::state::AppState::resolve_root_dir()
         .map_err(|_| anyhow::anyhow!("could not find Scenery's data folder"))?;
     let endpoint = scenery_core::state::endpoint_in(&root).ok();

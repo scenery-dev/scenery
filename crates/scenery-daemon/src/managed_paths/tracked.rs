@@ -175,7 +175,7 @@ pub fn client_roots() -> Vec<PathBuf> {
     };
     add(super::paths::agents_skills_dir());
     add(super::paths::claude_skills_link_dir());
-    add(dirs::home_dir().map(|h| h.join(".pi").join("agent").join("skills")));
+    add(scenery_core::home::home_dir().map(|h| h.join(".pi").join("agent").join("skills")));
     add(super::pusher::antigravity_skills_link_dir());
     for r in super::discoveries::extra_roots() {
         add(Some(r));

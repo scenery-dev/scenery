@@ -1,7 +1,7 @@
 //! Platform-appropriate path resolution for managed paths.
 //!
-//! All paths are derived from `dirs::home_dir()` so they work on macOS, Linux,
-//! and any future platform Claude Code supports.  Path separators are handled
+//! All paths are derived from `scenery_core::home::home_dir()` so they work
+//! on macOS, Linux, and any future platform Claude Code supports.  Path separators are handled
 //! transparently by `std::path::PathBuf`.
 
 use std::path::PathBuf;

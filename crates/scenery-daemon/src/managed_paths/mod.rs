@@ -457,7 +457,7 @@ impl ManagedPathsReconciler {
     /// Idempotent — safe to call multiple times.
     pub async fn migrate_existing(&self) -> Result<MigrationReport> {
         // Resolve all watched paths via the home dir.
-        let home = dirs::home_dir()
+        let home = scenery_core::home::home_dir()
             .ok_or_else(|| anyhow::anyhow!("managed_paths: HOME directory not resolvable"))?;
 
         let plugins_dir = home.join(".claude").join("plugins");

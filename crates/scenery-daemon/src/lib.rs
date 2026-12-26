@@ -981,7 +981,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
             scenery_core::platform::WINDOWS_NOT_READY
         );
     } else if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = scenery_core::home::home_dir() {
             let wire_state = state.clone();
             let policy = if scenery_core::pkg_mode::is_pkg_managed() {
                 scenery_mcp::wire::WirePolicy::Enforce

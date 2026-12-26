@@ -4,33 +4,22 @@
 //! a temp folder on every platform: on Windows `dirs::home_dir` reads the
 //! profile folder and ignores `HOME`, so `HOME` alone cannot move it there.
 //! Release builds never read the variable.
+//!
+//! The read itself is `scenery_ipc::home` (the shim needs it without
+//! `scenery-core`); this module is its name for the rest of the runner.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// Debug builds only: names the home folder to use instead of the real one.
-pub const TEST_HOME_ENV: &str = "SCENERY_TEST_HOME";
+/// Debug builds: SCENERY_TEST_HOME when set, non-empty and absolute.
+/// Otherwise dirs::home_dir() (Unix: $HOME; Windows: the profile folder).
+/// Release builds compile the read out.
+pub use scenery_ipc::home::{home_dir, TEST_HOME_ENV};
 
 /// Moves the data dir (and the daemon endpoint); read by
 /// `scenery_ipc::test_data_dir_override`.
 #[cfg(windows)]
 const TEST_DATA_DIR_ENV: &str = "SCENERY_TEST_DATA_DIR";
-
-/// Debug builds: SCENERY_TEST_HOME when set, non-empty and absolute.
-/// Otherwise dirs::home_dir() (Unix: $HOME; Windows: the profile folder).
-/// Release builds compile the read out.
-pub fn home_dir() -> Option<PathBuf> {
-    #[cfg(debug_assertions)]
-    {
-        if let Some(value) = std::env::var_os(TEST_HOME_ENV) {
-            let path = PathBuf::from(value);
-            if !path.as_os_str().is_empty() && path.is_absolute() {
-                return Some(path);
-            }
-        }
-    }
-    dirs::home_dir()
-}
 
 /// Test helper. Sets HOME and SCENERY_TEST_HOME to `path`; on Windows also
 /// sets SCENERY_TEST_DATA_DIR to `<path>\AppData\Local\Scenery` (created if

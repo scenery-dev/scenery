@@ -2273,7 +2273,7 @@ fn confirm(prompt: &str) -> Result<bool> {
 }
 
 fn dirs_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    scenery_core::home::home_dir()
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

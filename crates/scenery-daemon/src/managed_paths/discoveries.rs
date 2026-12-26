@@ -345,7 +345,7 @@ pub async fn run_once_with(
             let roots = extra_roots();
             let clients = scenery_mcp::setup::detect_ai_clients();
             let mut items = collect_all_discoveries(&roots, &clients, &state_for_scan);
-            if let Some(home) = dirs::home_dir() {
+            if let Some(home) = scenery_core::home::home_dir() {
                 let recorded = super::recorded_marketplaces(&state_for_scan.db_path);
                 items.extend(installed_plugin_items(&home, recorded.as_ref()));
             }
@@ -619,7 +619,7 @@ pub fn clear_upload_memo(state: &AppState) {
 pub fn extra_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
 
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = scenery_core::home::home_dir() {
         roots.push(home.join(".agents").join("skills"));
         roots.push(home.join(".pi").join("agent").join("skills"));
     }

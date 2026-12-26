@@ -465,7 +465,7 @@ pub(crate) fn run_in(
 pub(crate) fn run(json: bool) -> Result<i32> {
     let root = scenery_core::state::AppState::resolve_root_dir()
         .map_err(|_| anyhow::anyhow!("could not find Scenery's data folder"))?;
-    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let home = scenery_core::home::home_dir().context("could not resolve the home directory")?;
     Ok(run_in(&root, &home, json, &mut std::io::stdout()))
 }
 

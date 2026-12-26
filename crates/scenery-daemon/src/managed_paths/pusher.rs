@@ -1963,7 +1963,8 @@ pub async fn push_adopted_discovery(
 // ── Path resolution ───────────────────────────────────────────────────────────
 
 fn resolve_home() -> Result<PathBuf> {
-    dirs::home_dir().ok_or_else(|| anyhow::anyhow!("pusher: HOME directory not resolvable"))
+    scenery_core::home::home_dir()
+        .ok_or_else(|| anyhow::anyhow!("pusher: HOME directory not resolvable"))
 }
 
 /// The canonical managed-skill root: `~/.agents/skills/`.

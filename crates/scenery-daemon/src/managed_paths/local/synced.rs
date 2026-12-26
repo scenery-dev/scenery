@@ -84,7 +84,7 @@ pub(crate) fn retire_synced(db_path: &Path, root: &Path, slug: &str, dir: &Path)
     let Some(row) = synced_row(&conn, slug) else {
         return Ok(());
     };
-    let home = dirs::home_dir().context("home directory not resolvable")?;
+    let home = scenery_core::home::home_dir().context("home directory not resolvable")?;
     validate_row(&row, slug, root, &home)
         .map_err(|why| anyhow::anyhow!("the free-mode record is not usable ({why})"))?;
     anyhow::ensure!(
@@ -170,7 +170,7 @@ pub(crate) fn note_deleted_synced(conn: &Connection, root: &Path, slug: &str, pa
     let Some(row) = row else {
         return true;
     };
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = scenery_core::home::home_dir() else {
         return true;
     };
     let absent = matches!(
@@ -338,7 +338,7 @@ pub(crate) fn project_synced_version(
         Ok(_) => return SyncedInstall::NotSynced,
         Err(_) => return refuse(PathBuf::new()),
     };
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = scenery_core::home::home_dir() else {
         return refuse(PathBuf::new());
     };
     let root = state.root_dir.as_std_path();

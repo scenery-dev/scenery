@@ -338,10 +338,8 @@ fn watched(root_dir: &Path) -> Vec<(PathBuf, bool)> {
     ] {
         out.push((home.join(d), deep));
     }
-    if watch_extra_roots() {
-        for r in crate::managed_paths::discoveries::extra_roots() {
-            out.push((r, true));
-        }
+    for r in crate::managed_paths::discoveries::extra_roots() {
+        out.push((r, true));
     }
     out
 }
@@ -349,13 +347,6 @@ fn watched(root_dir: &Path) -> Vec<(PathBuf, bool)> {
 /// The home folder the fingerprint watches.
 fn watch_home() -> Option<PathBuf> {
     scenery_core::home::home_dir()
-}
-
-/// Windows tests: `extra_roots` still reads the real profile folder, which
-/// a test home does not move there, so a test home leaves those roots out.
-/// Off Windows and outside tests the extra roots are always watched.
-fn watch_extra_roots() -> bool {
-    !(cfg!(all(test, windows)) && std::env::var_os(scenery_core::home::TEST_HOME_ENV).is_some())
 }
 
 /// One `(path, digest)` per watched root. When the walk could not see

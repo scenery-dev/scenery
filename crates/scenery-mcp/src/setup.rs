@@ -1273,7 +1273,7 @@ fn install_claude_skills_in(home: &std::path::Path) -> Result<Vec<String>> {
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var("HOME").ok().map(PathBuf::from)
+    scenery_ipc::home::home_dir()
 }
 
 /// Returns `true` if the Claude Code app is installed on this machine,

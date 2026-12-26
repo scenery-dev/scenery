@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "dirs::home_dir", reason = "use scenery_core::home::home_dir (test seam)" },
+]

@@ -1410,7 +1410,8 @@ pub fn check_link_integrity(slug: &str, expected_hash: &str) -> Result<bool> {
 // ── Quarantine ────────────────────────────────────────────────────────────────
 
 fn quarantine_item(outcome: &DriftOutcome) -> Result<PathBuf> {
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("drift: HOME not resolvable"))?;
+    let home = scenery_core::home::home_dir()
+        .ok_or_else(|| anyhow::anyhow!("drift: HOME not resolvable"))?;
     let mut ts = scenery_core::timefmt::stamp_compact(scenery_core::timefmt::now());
     let qroot = home.join(".claude").join(".scenery-quarantine");
     // The stamp has one-second resolution: a second move of the same file in
@@ -1616,7 +1617,7 @@ pub(crate) fn device_bound_hash(state: &AppState, raw: &str) -> String {
 
 /// Settle interrupted `sync choose --use` swaps ([`super::sync_use::recover`]).
 pub(crate) fn settle_sync_use(state: &AppState) {
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = scenery_core::home::home_dir() else {
         return;
     };
     for note in super::sync_use::recover(state.root_dir.as_std_path(), &home) {

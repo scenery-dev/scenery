@@ -151,7 +151,7 @@ pub fn run(args: MarketArgs) -> Result<i32> {
     if let Some(command) = writes {
         scenery_core::platform::require_client_files_ready(command)?;
     }
-    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let home = scenery_core::home::home_dir().context("could not resolve the home directory")?;
     let root = AppState::resolve_root_dir()?;
     let presence = crate::install::presence::detect(root.as_std_path(), &home);
     let env = MarketEnv {

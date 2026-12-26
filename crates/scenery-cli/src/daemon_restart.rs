@@ -400,7 +400,7 @@ pub(crate) fn run(json: bool) -> Result<i32> {
 /// Prints the result (JSON, or text) and returns the exit code.
 #[cfg(not(windows))]
 pub(crate) fn run(json: bool) -> Result<i32> {
-    let home = dirs::home_dir();
+    let home = scenery_core::home::home_dir();
     let socket = scenery_core::state::AppState::resolve_root_dir()
         .ok()
         .map(|r| scenery_core::state::socket_path_in(&r));

@@ -178,7 +178,7 @@ pub fn is_handover_version(state: &AppState, local_name: &str, version: &str) ->
     if v != version {
         return false;
     }
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = scenery_core::home::home_dir() else {
         return false;
     };
     let canonical = canonical_path(&home, local_name);
@@ -303,14 +303,14 @@ async fn run_handover_tick_with(
 /// Is a hand-over waiting (a free-mode skill, or work a command left)? Cheap;
 /// the discoveries tick asks it to decide whether to fetch the policy.
 pub fn has_handover_work(state: &AppState) -> bool {
-    dirs::home_dir().is_some_and(|home| has_work(state, &home))
+    scenery_core::home::home_dir().is_some_and(|home| has_work(state, &home))
 }
 
 /// Steps 1 to 3 and the candidate list (blocking).
 fn prepare(state: &Arc<AppState>, registry_url: &str) -> Prep {
     // Cheap first: no free-mode skill means nothing to do and nothing to
     // lock (a Mac with no free-mode data is unaffected).
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = scenery_core::home::home_dir() else {
         return Prep::Nothing;
     };
     if !has_work(state, &home) {

@@ -531,7 +531,7 @@ fn command_basename_of(command: &str) -> String {
 /// (module docs) treats the same as any other locally-identifying detail:
 /// mask it rather than transmit it.
 pub(crate) fn mask_home_dir(value: &str) -> String {
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = scenery_core::home::home_dir() else {
         return value.to_string();
     };
     if home.as_os_str().is_empty() {

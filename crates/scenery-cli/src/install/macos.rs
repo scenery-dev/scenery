@@ -52,7 +52,7 @@ pub(super) const BREW_PLIST_FILENAMES: [&str; 2] =
 
 /// Return `~/Library/LaunchAgents/dev.scenery.agent.plist`.
 fn plist_path() -> Result<std::path::PathBuf> {
-    let home = dirs::home_dir().context("failed to resolve HOME directory")?;
+    let home = scenery_core::home::home_dir().context("failed to resolve HOME directory")?;
     Ok(home
         .join("Library")
         .join("LaunchAgents")
@@ -61,7 +61,7 @@ fn plist_path() -> Result<std::path::PathBuf> {
 
 /// Return `~/Library/Logs/Scenery/`.
 fn log_dir() -> Result<std::path::PathBuf> {
-    let home = dirs::home_dir().context("failed to resolve HOME directory")?;
+    let home = scenery_core::home::home_dir().context("failed to resolve HOME directory")?;
     Ok(home.join("Library").join("Logs").join("Scenery"))
 }
 
@@ -318,7 +318,7 @@ fn pick_brew_label<F: Fn(&str) -> bool>(exists: F) -> Option<(&'static str, &'st
 /// The brew service whose plist exists in `~/Library/LaunchAgents/`:
 /// `(label, plist path)`. `None` when brew does not manage the daemon.
 fn brew_active_service() -> Result<Option<(&'static str, std::path::PathBuf)>> {
-    let home = dirs::home_dir().context("failed to resolve HOME directory")?;
+    let home = scenery_core::home::home_dir().context("failed to resolve HOME directory")?;
     let dir = home.join("Library").join("LaunchAgents");
     Ok(pick_brew_label(|f| dir.join(f).exists()).map(|(label, f)| (label, dir.join(f))))
 }
@@ -529,7 +529,7 @@ pub(crate) fn stand_down_files(home: &std::path::Path) -> Vec<std::path::PathBuf
 /// Returns the labels that were actually booted out.
 pub fn stand_down_user_agents() -> Result<Vec<String>> {
     let mut booted = Vec::new();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = scenery_core::home::home_dir() {
         for file in stand_down_files(&home) {
             match fs::remove_file(&file) {
                 Ok(()) => {
@@ -607,7 +607,7 @@ pub(crate) fn remove_legacy_agent(
 
 /// [`remove_legacy_agent`] for this user, with the real `launchctl`.
 fn remove_legacy_agent_here() {
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = scenery_core::home::home_dir() {
         remove_legacy_agent(&home, current_uid(), &launchctl);
     }
 }
@@ -830,7 +830,7 @@ fn uninstall_with(
 /// `brew services stop` does, done directly so it works without `brew` on
 /// PATH. Returns whether there was anything to stop.
 pub fn stop_brew_service() -> Result<bool> {
-    let home = dirs::home_dir().context("failed to resolve HOME directory")?;
+    let home = scenery_core::home::home_dir().context("failed to resolve HOME directory")?;
     let dir = home.join("Library").join("LaunchAgents");
     let mut stopped = false;
     for (label, file) in BREW_SERVICE_LABELS.iter().zip(BREW_PLIST_FILENAMES.iter()) {

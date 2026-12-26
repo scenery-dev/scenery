@@ -18,6 +18,7 @@ pub mod blocking;
 #[cfg(windows)]
 pub mod change_event;
 mod endpoint;
+pub mod home;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

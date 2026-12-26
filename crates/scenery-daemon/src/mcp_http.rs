@@ -159,7 +159,7 @@ pub async fn start_listener(ctx: DaemonContext) -> Result<Option<(SocketAddr, Jo
         return Ok(None);
     }
 
-    let claude_json = dirs::home_dir().map(|h| h.join(".claude.json"));
+    let claude_json = scenery_core::home::home_dir().map(|h| h.join(".claude.json"));
     let Some((listener, port)) =
         bind_listener(&ctx.state, claude_json.as_deref(), &ctx.pending_alert).await?
     else {

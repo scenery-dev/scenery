@@ -1145,7 +1145,7 @@ fn claude_code_config_check(path: &str, readable_by_others: bool) -> Check {
 /// Runs every probe and builds the report. Never fails and never writes:
 /// what cannot be read is reported as a check.
 pub(crate) async fn collect(registry: &str) -> DoctorReport {
-    let home = dirs::home_dir();
+    let home = scenery_core::home::home_dir();
     let root = scenery_core::state::AppState::resolve_root_dir().ok();
     collect_in(registry, home.as_deref(), root.as_deref()).await
 }

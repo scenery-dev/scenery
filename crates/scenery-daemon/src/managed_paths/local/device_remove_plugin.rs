@@ -85,7 +85,7 @@ pub fn remove_governed_plugin(state: &AppState, home: &Path, id: &str) -> LocalR
     let Some(slug) = governed_plugin_slug(id) else {
         return LocalResult::new(id, LocalOutcome::Refused, NOT_INSTALLED);
     };
-    if dirs::home_dir().as_deref() != Some(home) {
+    if scenery_core::home::home_dir().as_deref() != Some(home) {
         return LocalResult::new(
             id,
             LocalOutcome::Failed,

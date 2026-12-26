@@ -192,7 +192,6 @@ fn quarantine_skill_moves_dir_aside() {
     fs::create_dir_all(&skill_dir).unwrap();
     fs::write(skill_dir.join("SKILL.md"), b"edited").unwrap();
 
-    // SAFETY: drift module's dirs::home_dir() reads HOME — set it for this test.
     let home_override = scenery_core::home::HomeOverride::set(&fake_home);
 
     let outcome = DriftOutcome {

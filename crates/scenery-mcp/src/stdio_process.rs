@@ -95,7 +95,7 @@ fn child_dir() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     {
         Some(windows_child_dir(
-            dirs::home_dir().as_deref(),
+            scenery_ipc::home::home_dir().as_deref(),
             &std::env::temp_dir(),
         ))
     }
@@ -622,7 +622,10 @@ mod command_tests {
         {
             let dir = child_dir().expect("Windows always sets a folder");
             assert!(dir.is_dir(), "{}", dir.display());
-            let expected = windows_child_dir(dirs::home_dir().as_deref(), &std::env::temp_dir());
+            let expected = windows_child_dir(
+                scenery_ipc::home::home_dir().as_deref(),
+                &std::env::temp_dir(),
+            );
             assert_eq!(dir, expected);
         }
         #[cfg(not(windows))]

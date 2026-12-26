@@ -211,7 +211,7 @@ pub(crate) fn run(json: bool) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("could not find Scenery's data folder"))?;
     let report = collect_in(
         &root,
-        dirs::home_dir().as_deref(),
+        scenery_core::home::home_dir().as_deref(),
         std::time::Duration::from_secs(2),
     )?;
     if json {

@@ -87,7 +87,7 @@ fn real_euid() -> u32 {
 }
 
 pub async fn run(args: ScanArgs) -> Result<i32> {
-    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let home = scenery_core::home::home_dir().context("could not resolve the home directory")?;
     let env = ScanEnv {
         euid: real_euid(),
         home,

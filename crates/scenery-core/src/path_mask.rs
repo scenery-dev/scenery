@@ -49,12 +49,12 @@ pub fn mask_user_paths_in(text: &str, home: Option<&Path>) -> String {
 
 /// [`mask_user_paths_in`] with the current user's home directory.
 pub fn mask_user_paths(text: &str) -> String {
-    mask_user_paths_in(text, dirs::home_dir().as_deref())
+    mask_user_paths_in(text, crate::home::home_dir().as_deref())
 }
 
 /// Mask every string inside `value` (keys are left alone).
 pub fn mask_json(value: &mut serde_json::Value) {
-    let home = dirs::home_dir();
+    let home = crate::home::home_dir();
     mask_json_in(value, home.as_deref());
 }
 

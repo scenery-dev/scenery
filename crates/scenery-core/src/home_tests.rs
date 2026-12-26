@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::{home_dir, HomeOverride, TEST_HOME_ENV};
-#[cfg(windows)]
+#[cfg(all(windows, debug_assertions))]
 use crate::state::AppState;
 use std::ffi::OsString;
 
@@ -49,6 +49,8 @@ fn snapshot() -> [Option<OsString>; 3] {
     ]
 }
 
+// Release builds compile the seam out, so only debug builds can test it.
+#[cfg(debug_assertions)]
 #[test]
 fn test_home_overrides_the_profile_folder() {
     let _l = lock();
@@ -71,7 +73,8 @@ fn empty_override_is_ignored() {
     assert_eq!(home_dir(), dirs::home_dir());
 }
 
-#[cfg(windows)]
+// Release builds compile the seam out, so only debug builds can test it.
+#[cfg(all(windows, debug_assertions))]
 #[test]
 fn override_moves_the_data_folder_into_the_fake_home() {
     let _l = lock();
@@ -105,6 +108,8 @@ fn drop_restores_every_variable() {
     assert_eq!(snapshot(), before);
 }
 
+// Release builds compile the seam out, so only debug builds can test it.
+#[cfg(debug_assertions)]
 #[test]
 fn nested_overrides_unwind_in_order() {
     let _l = lock();

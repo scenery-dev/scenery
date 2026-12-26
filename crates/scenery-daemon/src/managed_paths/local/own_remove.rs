@@ -36,7 +36,7 @@ pub(super) fn remove(state: &AppState, home: &Path, id: &str, slug: &str) -> Loc
     let masked = |t: String| super::paths::mask(home, &t);
     // The removal itself resolves the client folders from `HOME`; it must be
     // the home the caller checked.
-    if dirs::home_dir().as_deref() != Some(home) {
+    if scenery_core::home::home_dir().as_deref() != Some(home) {
         return LocalResult::new(
             id,
             LocalOutcome::Failed,

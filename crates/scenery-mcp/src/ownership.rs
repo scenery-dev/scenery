@@ -80,7 +80,7 @@ pub enum Origin {
 
 /// Resolve `~/.claude/`.
 pub fn claude_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".claude"))
+    scenery_ipc::home::home_dir().map(|h| h.join(".claude"))
 }
 
 /// Resolve `~/.claude/skills/`.
@@ -96,7 +96,7 @@ pub fn claude_plugins_dir() -> Option<PathBuf> {
 /// Resolve `~/.agents/` — the cross-agent config root shared by Cursor,
 /// Codex, and Gemini CLI.
 pub fn agents_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".agents"))
+    scenery_ipc::home::home_dir().map(|h| h.join(".agents"))
 }
 
 /// Resolve `~/.agents/skills/` — the canonical location for Scenery-managed
@@ -113,7 +113,7 @@ pub fn known_marketplaces_path() -> Option<PathBuf> {
 
 /// Resolve `~/.claude.json`.
 pub fn claude_json_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".claude.json"))
+    scenery_ipc::home::home_dir().map(|h| h.join(".claude.json"))
 }
 
 // ── Marker / Scenery-managed ─────────────────────────────────────────────────

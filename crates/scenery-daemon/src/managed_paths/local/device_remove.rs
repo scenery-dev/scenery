@@ -37,7 +37,7 @@ pub const NO_INSTALLATION_ID: &str =
     "Scenery has no record of this tool's installation on this Mac, so the portal could not be told and it would come back. Remove it in the Scenery portal instead. Nothing was changed.";
 
 fn same_home(home: &Path) -> bool {
-    dirs::home_dir().as_deref() == Some(home)
+    scenery_core::home::home_dir().as_deref() == Some(home)
 }
 
 fn wrong_home(id: &str) -> LocalResult {

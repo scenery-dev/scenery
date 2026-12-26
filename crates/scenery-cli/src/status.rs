@@ -99,7 +99,7 @@ pub(crate) struct StatusReport {
 }
 
 pub fn run(args: StatusArgs) -> Result<i32> {
-    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let home = scenery_core::home::home_dir().context("could not resolve the home directory")?;
     // Only resolves the path; nothing is created.
     let root = scenery_core::state::AppState::resolve_root_dir()
         .context("could not resolve Scenery's data folder")?;

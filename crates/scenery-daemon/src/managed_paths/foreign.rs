@@ -209,7 +209,7 @@ impl ClassifyContext {
     pub fn from_env() -> Self {
         Self {
             canonical_root: super::paths::agents_skills_dir(),
-            home: dirs::home_dir(),
+            home: scenery_core::home::home_dir(),
             now: None,
             canonical_index: None,
             scan_facts: None,

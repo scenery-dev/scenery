@@ -69,7 +69,7 @@ pub async fn run(cmd: MigrateCommand) -> Result<()> {
 // ── list-backups ──────────────────────────────────────────────────────────────
 
 async fn cmd_list_backups() -> Result<()> {
-    let home = dirs::home_dir()
+    let home = scenery_core::home::home_dir()
         .ok_or_else(|| anyhow::anyhow!("migrate list-backups: HOME directory not resolvable"))?;
 
     let summaries =
@@ -102,7 +102,7 @@ async fn cmd_list_backups() -> Result<()> {
 // ── rollback ──────────────────────────────────────────────────────────────────
 
 async fn cmd_rollback(ts: &str, slug: Option<&str>, yes: bool, registry_url: &str) -> Result<()> {
-    let home = dirs::home_dir()
+    let home = scenery_core::home::home_dir()
         .ok_or_else(|| anyhow::anyhow!("migrate rollback: HOME directory not resolvable"))?;
 
     // Confirm before proceeding unless --yes.

@@ -358,7 +358,7 @@ fn backup_and_remove(dir: &Path) -> Result<()> {
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("links: path has no final component: {}", dir.display()))?;
 
-    let home = dirs::home_dir()
+    let home = scenery_core::home::home_dir()
         .ok_or_else(|| anyhow::anyhow!("links: HOME directory not resolvable for backup"))?;
     // Unique per call: a bare 1-second stamp let two backups in one second
     // merge into the same directory.

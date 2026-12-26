@@ -3994,9 +3994,9 @@ async fn check_local_skill_content(state: &Arc<AppState>, skill_id: &str) -> boo
     }
 
     // Claude Code native skills directory (~/.claude/skills/<slug>/).
-    // Resolve via dirs::home_dir() — the same resolver used by the F2 pusher —
+    // Resolve via scenery_core::home::home_dir() — the same resolver used by the F2 pusher —
     // so the path is correct on macOS, Linux, and future targets.
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = scenery_core::home::home_dir() {
         let claude_skill_dir = home.join(".claude").join("skills").join(skill_id);
         if claude_skill_dir.exists() {
             return true;

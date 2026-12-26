@@ -179,7 +179,7 @@ fn forget_provenance(state: &AppState, copy: &Path) {
 }
 
 pub(super) fn quarantine_root() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".claude").join(".scenery-quarantine"))
+    scenery_core::home::home_dir().map(|h| h.join(".claude").join(".scenery-quarantine"))
 }
 
 /// Record where a freshly quarantined skill or plugin folder came from, in

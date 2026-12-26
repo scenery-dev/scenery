@@ -6231,7 +6231,7 @@ async fn cmd_daemon_uninstall_json() -> Result<i32> {
         // Never fails before the JSON is printed: the root check comes first
         // and an unresolvable folder is answered in the JSON itself.
         let euid = inventory::real_euid();
-        let home = dirs::home_dir();
+        let home = scenery_core::home::home_dir();
         let root = scenery_core::state::AppState::resolve_root_dir()
             .ok()
             .map(camino::Utf8PathBuf::into_std_path_buf);
@@ -6329,7 +6329,7 @@ async fn cmd_skill_uninstall(id: &str, registry_url: Option<&str>) -> Result<()>
     // `deactivated` PATCH queued for the daemon (no network call here; the
     // reconciler does not reinstall it meanwhile).
     use scenery_daemon::managed_paths::catalog_uninstall::{self, NotRemoved};
-    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let home = scenery_core::home::home_dir().context("could not resolve the home directory")?;
     let url = match registry_url {
         Some(u) => u.to_string(),
         None => catalog_uninstall::signed_in_registry_url(&conn),
@@ -6437,7 +6437,7 @@ async fn cmd_plugin_uninstall(slug: &str) -> Result<()> {
     use scenery_daemon::managed_paths::local::{remove_governed_plugin, LocalOutcome};
 
     let state = scenery_core::state::AppState::bootstrap().context("failed to bootstrap state")?;
-    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let home = scenery_core::home::home_dir().context("could not resolve the home directory")?;
     let id = governed_plugin_id(slug);
     let st = state.clone();
     let r = tokio::task::spawn_blocking(move || remove_governed_plugin(&st, &home, &id))

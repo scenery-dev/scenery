@@ -47,7 +47,7 @@ pub(crate) fn real_euid() -> u32 {
 }
 
 pub fn run(args: InventoryArgs) -> Result<i32> {
-    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let home = scenery_core::home::home_dir().context("could not resolve the home directory")?;
     let env = InventoryEnv {
         euid: real_euid(),
         home,

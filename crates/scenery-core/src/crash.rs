@@ -97,7 +97,7 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 fn home_dir_string() -> Option<String> {
-    dirs::home_dir().map(|p| p.to_string_lossy().into_owned())
+    crate::home::home_dir().map(|p| p.to_string_lossy().into_owned())
 }
 
 fn user_name_string() -> Option<String> {
