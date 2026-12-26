@@ -1172,6 +1172,7 @@ async fn run(cli: Cli) -> Result<()> {
             output_dir,
             registry_url,
         }) => {
+            require_client_files_ready("skill author")?;
             cmd_skill_author(
                 name.as_deref(),
                 prompt_file.as_deref(),

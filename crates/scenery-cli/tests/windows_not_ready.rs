@@ -250,5 +250,16 @@ fn authoring_commands_that_write_folders_refuse() {
         &["skill", "convert", "x", "--output-dir", "out"],
         &["plugin", "import", "x", "--output-dir", "out"],
         &["plugin", "export", "x", "--output-dir", "out"],
+        &[
+            "skill",
+            "author",
+            "--name",
+            "demo",
+            "--prompt-file",
+            "prompt.txt",
+            "--skip-metadata",
+            "--output-dir",
+            "out",
+        ],
     ]);
 }
