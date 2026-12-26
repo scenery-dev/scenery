@@ -3336,11 +3336,7 @@ fn flush_ratings_and_scan(
     state: &AppState,
     _update_cache: &UpdateCheckCache,
 ) -> Result<()> {
-    use scenery_core::{
-        audit::AuditEvent,
-        ratings::{get_execution_stats, get_unsynced_ratings, mark_ratings_synced},
-    };
-    use scenery_mcp::setup::detect_unmanaged_servers;
+    use scenery_core::ratings::{get_execution_stats, get_unsynced_ratings, mark_ratings_synced};
 
     // ── 5. Ratings flush ──────────────────────────────────────────────────────
     match rusqlite::Connection::open(&state.db_path) {
@@ -3395,11 +3391,27 @@ fn flush_ratings_and_scan(
     }
 
     // ── 7. Unmanaged MCP server scan ──────────────────────────────────────────
-    // Scan AI client config files for non-scenery MCP servers and buffer an
-    // audit event for each one that is NEW since the last report (see
-    // `unmanaged_audit`): IT admins use this stream to detect shadow MCP
-    // installations that bypass governance, and an unchanged machine must not
-    // re-send the same events every tick.
+    scan_unmanaged_servers(state);
+
+    Ok(())
+}
+
+/// Step 7 of the registry sync tick: scan AI client config files for
+/// non-scenery MCP servers and buffer an audit event for each one that is
+/// NEW since the last report (see `unmanaged_audit`). IT admins use this
+/// stream to detect shadow MCP installations that bypass governance, and an
+/// unchanged machine must not re-send the same events every tick.
+///
+/// Windows: held until client files work. Nothing is read, buffered or
+/// recorded as reported, so no row is kept with a path masked before Windows
+/// masking is done.
+fn scan_unmanaged_servers(state: &AppState) {
+    use scenery_core::audit::AuditEvent;
+    use scenery_mcp::setup::detect_unmanaged_servers;
+
+    if scenery_core::platform::require_client_files_ready("unmanaged MCP server scan").is_err() {
+        return;
+    }
     let unmanaged = match rusqlite::Connection::open(&state.db_path) {
         Ok(conn) => {
             let marked = |config: &std::path::Path, key: &str| {
@@ -3459,8 +3471,6 @@ fn flush_ratings_and_scan(
         }
     }
     unmanaged_audit::record(state, &unmanaged, &failed);
-
-    Ok(())
 }
 
 /// Record the registry origin on first start (devices paired before 2.2.0
@@ -3873,6 +3883,10 @@ mod sync_tick_tests;
 mod idle_cost_bench;
 
 mod unmanaged_audit;
+
+#[cfg(test)]
+#[path = "unmanaged_scan_tests.rs"]
+mod unmanaged_scan_tests;
 
 #[cfg(test)]
 #[path = "sync_controller_hook_tests.rs"]
