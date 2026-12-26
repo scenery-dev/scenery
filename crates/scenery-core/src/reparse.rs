@@ -19,7 +19,7 @@
 //! placeholder is not hydrated, a link is not followed). Every Win32 call
 //! gets a `\\?\`-prefixed absolute path.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// A link [`classify`] reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,13 +58,14 @@ const TAG_MOUNT_POINT: u32 = 0xA000_0003;
 /// From symlink_metadata; on Windows FILE_ATTRIBUTE_REPARSE_POINT and the tag read through a
 /// handle opened with FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS. Never follows anything.
 pub fn classify(p: &Path) -> std::io::Result<Entry> {
+    let p = entry_path(p)?;
     #[cfg(windows)]
     {
-        win::classify(p)
+        win::classify(&p)
     }
     #[cfg(unix)]
     {
-        let m = match std::fs::symlink_metadata(p) {
+        let m = match std::fs::symlink_metadata(&p) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Entry::Missing),
             Err(e) => return Err(e),
@@ -80,6 +81,34 @@ pub fn classify(p: &Path) -> std::io::Result<Entry> {
             Entry::OtherReparse { tag: 0 }
         })
     }
+}
+
+/// `p` rebuilt from its components, so the system call is asked about the
+/// entry itself: no trailing separator (with one, `lstat` follows a link)
+/// and no `.` components. An empty path, or one whose final component is
+/// `..`, names no entry of its own and is an error.
+fn entry_path(p: &Path) -> std::io::Result<PathBuf> {
+    let mut out = PathBuf::new();
+    let mut ends_in_parent = false;
+    for c in p.components() {
+        match c {
+            Component::CurDir => continue,
+            Component::ParentDir => ends_in_parent = true,
+            _ => ends_in_parent = false,
+        }
+        out.push(c.as_os_str());
+    }
+    if out.as_os_str().is_empty() {
+        return Err(invalid("an empty path names no entry"));
+    }
+    if ends_in_parent {
+        return Err(invalid("a path ending in `..` names no entry of its own"));
+    }
+    Ok(out)
+}
+
+fn invalid(why: &'static str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, why)
 }
 
 /// Pure rule, tested everywhere: IO_REPARSE_TAG_SYMLINK -> Link(Symlink), IO_REPARSE_TAG_MOUNT_POINT ->
@@ -99,59 +128,160 @@ pub fn classify_attrs(attributes: u32, tag: u32, is_dir: bool) -> Entry {
     }
 }
 
+/// An `IO_REPARSE_TAG_MOUNT_POINT` entry told apart by its reparse data (a
+/// `REPARSE_DATA_BUFFER`, as `FSCTL_GET_REPARSE_POINT` returns it): a
+/// substitute name that is the root of a volume (`\??\Volume{..}\`) is a
+/// volume mount point, reported as `OtherReparse` with the mount-point tag
+/// so it is never removed as a link; anything else is a junction. A buffer
+/// that is short or inconsistent is an error, never a guess.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn mount_point_entry(buf: &[u8]) -> std::io::Result<Entry> {
+    let bad = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the junction's reparse data could not be read",
+        )
+    };
+    let u16_at = |i: usize| u16::from_le_bytes([buf[i], buf[i + 1]]) as usize;
+    if buf.len() < 16 {
+        return Err(bad());
+    }
+    if u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) != TAG_MOUNT_POINT {
+        return Err(bad());
+    }
+    let end = 8 + u16_at(4);
+    if end > buf.len() || end < 16 {
+        return Err(bad());
+    }
+    let (offset, len) = (u16_at(8), u16_at(10));
+    let names = &buf[16..end];
+    if offset % 2 != 0 || len % 2 != 0 || offset + len > names.len() {
+        return Err(bad());
+    }
+    let units: Vec<u16> = names[offset..offset + len]
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let subst = String::from_utf16_lossy(&units).to_ascii_lowercase();
+    let volume_root = subst
+        .strip_prefix(r"\??\volume{")
+        .and_then(|rest| rest.split_once('}'))
+        .is_some_and(|(guid, after)| !guid.contains('\\') && (after.is_empty() || after == r"\"));
+    Ok(if volume_root {
+        Entry::OtherReparse {
+            tag: TAG_MOUNT_POINT,
+        }
+    } else {
+        Entry::Link(LinkKind::Junction)
+    })
+}
+
 #[cfg(windows)]
 mod win {
-    use super::{classify_attrs, Entry, ATTR_DIRECTORY, ATTR_REPARSE_POINT};
-    use std::ffi::OsString;
+    use super::{
+        classify_attrs, invalid, mount_point_entry, Entry, ATTR_DIRECTORY, ATTR_REPARSE_POINT,
+        TAG_MOUNT_POINT,
+    };
+    use std::ffi::{OsStr, OsString};
     use std::io;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::MetadataExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf, Prefix};
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FileAttributeTagInfo, GetFileInformationByHandleEx, GetFullPathNameW,
         FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        MAXIMUM_REPARSE_DATA_BUFFER_SIZE, OPEN_EXISTING,
     };
+    use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
 
-    /// `p` made absolute ([`full_path`], which does not touch the disk)
-    /// with the `\\?\` (drive) or `\\?\UNC\` (share) prefix and no trailing
-    /// separator. A device path (`\\.\`) or another form that cannot carry the
-    /// prefix is refused.
+    /// `p` as a `\\?\` (drive) or `\\?\UNC\` (share) path with every name
+    /// kept exactly as written: Win32 would strip a trailing dot or space
+    /// from a name and read `aux.js` as a device, `\\?\` does neither. Only
+    /// separators are fixed, `.` components dropped, `..` taken off the name
+    /// before it (never above the root) and a trailing separator dropped. A
+    /// relative path is joined to the current folder (or, for `C:x` and
+    /// `\x`, that drive's current folder or root); no name of `p` ever goes
+    /// through `GetFullPathNameW`. A device path (`\\.\`) is refused.
     pub(super) fn verbatim(p: &Path) -> io::Result<PathBuf> {
-        let plain = crate::path_key::normalize(&full_path(p)?);
-        let w: Vec<u16> = plain.as_os_str().encode_wide().collect();
+        let abs = absolute(p)?;
         let units = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
-        let out: Vec<u16> = if w.starts_with(&units(r"\\?\")) {
-            w
-        } else if w.starts_with(&units(r"\\.\")) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a device path is not a file or folder",
-            ));
-        } else if w.starts_with(&units(r"\\")) {
-            [units(r"\\?\UNC\"), w[2..].to_vec()].concat()
-        } else if w.len() >= 3 && w[1] == b':' as u16 && w[2] == b'\\' as u16 {
-            [units(r"\\?\"), w].concat()
-        } else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the path could not be made absolute",
-            ));
-        };
+        let mut head: Option<Vec<u16>> = None;
+        let mut names: Vec<&OsStr> = Vec::new();
+        for c in abs.components() {
+            match c {
+                Component::Prefix(pc) => {
+                    head = Some(match pc.kind() {
+                        Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {
+                            units(&format!(r"\\?\{}:", (d as char).to_ascii_uppercase()))
+                        }
+                        Prefix::UNC(s, sh) | Prefix::VerbatimUNC(s, sh) => [
+                            units(r"\\?\UNC\"),
+                            s.encode_wide().collect(),
+                            units(r"\"),
+                            sh.encode_wide().collect(),
+                        ]
+                        .concat(),
+                        Prefix::Verbatim(x) => [units(r"\\?\"), x.encode_wide().collect()].concat(),
+                        Prefix::DeviceNS(_) => {
+                            return Err(invalid("a device path is not a file or folder"))
+                        }
+                    })
+                }
+                Component::RootDir | Component::CurDir => {}
+                Component::ParentDir => {
+                    if names.pop().is_none() {
+                        return Err(invalid("the path goes above its root"));
+                    }
+                }
+                Component::Normal(n) => names.push(n),
+            }
+        }
+        let mut out = head.ok_or_else(|| invalid("the path could not be made absolute"))?;
+        out.extend(units(r"\"));
+        for (i, n) in names.iter().enumerate() {
+            if i > 0 {
+                out.extend(units(r"\"));
+            }
+            out.extend(n.encode_wide());
+        }
         Ok(PathBuf::from(OsString::from_wide(&out)))
     }
 
-    /// `GetFullPathNameW`: a string operation that never touches the disk
-    /// (resolves `.`, `..` and the current folder; `std::path::absolute` is
-    /// past the crate's minimum Rust version). It is the one call that takes
-    /// the path as given, since a relative path cannot carry `\\?\`.
+    /// `p` if absolute; otherwise its components pushed onto the folder it
+    /// is relative to. Only that base comes from the system.
+    fn absolute(p: &Path) -> io::Result<PathBuf> {
+        if p.is_absolute() {
+            return Ok(p.to_path_buf());
+        }
+        let mut comps = p.components().peekable();
+        let mut base = match comps.peek() {
+            Some(Component::Prefix(pc)) => {
+                // `C:x`: that drive's current folder.
+                let head = pc.as_os_str().to_os_string();
+                comps.next();
+                full_path(Path::new(&head))?
+            }
+            Some(Component::RootDir) => {
+                // `\x`: the root of the current drive.
+                comps.next();
+                full_path(Path::new(r"\"))?
+            }
+            _ => std::env::current_dir()?,
+        };
+        for c in comps {
+            base.push(c.as_os_str());
+        }
+        Ok(base)
+    }
+
+    /// `GetFullPathNameW` (a string operation that never touches the disk),
+    /// only ever for a bare drive (`C:`) or `\`, so no name is renamed.
     fn full_path(p: &Path) -> io::Result<PathBuf> {
         let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
-        if wide.len() == 1 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty path"));
-        }
         let mut buf: Vec<u16> = vec![0; 512];
         loop {
             // SAFETY: `wide` is NUL-terminated and alive for the call; `buf`
@@ -187,22 +317,27 @@ mod win {
         if attrs & ATTR_REPARSE_POINT == 0 {
             return Ok(classify_attrs(attrs, 0, attrs & ATTR_DIRECTORY != 0));
         }
-        let info = match tag_info(&v) {
-            Ok(i) => i,
+        let h = match open_itself(&v) {
+            Ok(h) => h,
             // Gone between the two reads.
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Entry::Missing),
             Err(e) => return Err(e),
         };
-        Ok(classify_attrs(
+        let info = tag_info(&h)?;
+        let entry = classify_attrs(
             info.FileAttributes,
             info.ReparseTag,
             info.FileAttributes & ATTR_DIRECTORY != 0,
-        ))
+        );
+        if info.FileAttributes & ATTR_REPARSE_POINT != 0 && info.ReparseTag == TAG_MOUNT_POINT {
+            return mount_point_entry(&reparse_data(&h)?);
+        }
+        Ok(entry)
     }
 
-    /// Attributes and reparse tag of `v` itself (a reparse point is opened,
-    /// never followed), from a handle opened for attributes only.
-    fn tag_info(v: &Path) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
+    /// `v` itself (a reparse point is opened, never followed), for
+    /// attributes only.
+    fn open_itself(v: &Path) -> io::Result<OwnedHandle> {
         let wide: Vec<u16> = v.as_os_str().encode_wide().chain(Some(0)).collect();
         // SAFETY: `wide` is NUL-terminated and alive for the call; null
         // security attributes and template are allowed.
@@ -222,7 +357,11 @@ mod win {
         }
         // SAFETY: `h` is a valid handle just opened and owned by nothing
         // else; the guard closes it on every path.
-        let h = unsafe { OwnedHandle::from_raw_handle(h) };
+        Ok(unsafe { OwnedHandle::from_raw_handle(h) })
+    }
+
+    /// Attributes and reparse tag through the open handle.
+    fn tag_info(h: &OwnedHandle) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
         let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
         // SAFETY: `h` is open; the buffer is a FILE_ATTRIBUTE_TAG_INFO of the
         // size passed.
@@ -238,6 +377,32 @@ mod win {
             return Err(io::Error::last_os_error());
         }
         Ok(info)
+    }
+
+    /// The reparse data of the open reparse point (`FSCTL_GET_REPARSE_POINT`,
+    /// which needs no access right beyond the open).
+    fn reparse_data(h: &OwnedHandle) -> io::Result<Vec<u8>> {
+        let mut buf = vec![0u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize];
+        let mut got: u32 = 0;
+        // SAFETY: `h` is open; no input buffer; `buf` is writable for the
+        // length passed; `got` is a writable u32; no overlapped I/O.
+        let ok = unsafe {
+            DeviceIoControl(
+                h.as_raw_handle(),
+                FSCTL_GET_REPARSE_POINT,
+                std::ptr::null(),
+                0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        buf.truncate(got as usize);
+        Ok(buf)
     }
 }
 

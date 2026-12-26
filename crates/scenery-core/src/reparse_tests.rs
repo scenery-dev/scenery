@@ -196,3 +196,207 @@ fn verbatim_forms() {
     assert!(win::verbatim(Path::new(r"\\.\pipe\x")).is_err());
     assert!(classify(Path::new(r"\\.\pipe\x")).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_trailing_slash_does_not_follow_the_link() {
+    let t = tempfile::tempdir().unwrap();
+    let target = t.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let l = t.path().join("l");
+    std::os::unix::fs::symlink(&target, &l).unwrap();
+    let with_slash = std::path::PathBuf::from(format!("{}/", l.display()));
+    assert_eq!(classify(&l).unwrap(), Entry::Link(LinkKind::Symlink));
+    assert_eq!(
+        classify(&with_slash).unwrap(),
+        Entry::Link(LinkKind::Symlink)
+    );
+    let with_dot = std::path::PathBuf::from(format!("{}/.", l.display()));
+    assert_eq!(classify(&with_dot).unwrap(), Entry::Link(LinkKind::Symlink));
+}
+
+#[test]
+fn final_parent_or_empty_is_an_error() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("d");
+    std::fs::create_dir(&d).unwrap();
+    let up = d.join("..");
+    assert_eq!(
+        classify(&up).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        classify(std::path::Path::new("")).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+}
+
+/// A REPARSE_DATA_BUFFER for IO_REPARSE_TAG_MOUNT_POINT with `subst` as
+/// its substitute name and `print` as its print name.
+fn mount_buffer(subst: &str, print: &str) -> Vec<u8> {
+    let s: Vec<u16> = subst.encode_utf16().collect();
+    let p: Vec<u16> = print.encode_utf16().collect();
+    let mut path = Vec::new();
+    for u in s
+        .iter()
+        .chain([0u16].iter())
+        .chain(p.iter())
+        .chain([0u16].iter())
+    {
+        path.extend_from_slice(&u.to_le_bytes());
+    }
+    let mut b = Vec::new();
+    b.extend_from_slice(&0xA000_0003u32.to_le_bytes());
+    b.extend_from_slice(&((8 + path.len()) as u16).to_le_bytes());
+    b.extend_from_slice(&0u16.to_le_bytes());
+    b.extend_from_slice(&0u16.to_le_bytes()); // substitute offset
+    b.extend_from_slice(&((s.len() * 2) as u16).to_le_bytes());
+    b.extend_from_slice(&(((s.len() + 1) * 2) as u16).to_le_bytes()); // print offset
+    b.extend_from_slice(&((p.len() * 2) as u16).to_le_bytes());
+    b.extend_from_slice(&path);
+    b
+}
+
+#[test]
+fn mount_point_buffer_tells_a_volume_from_a_junction() {
+    let guid = r"\??\Volume{0b1c2d3e-0000-0000-0000-100000000000}\";
+    assert_eq!(
+        mount_point_entry(&mount_buffer(r"\??\C:\t\target", r"C:\t\target")).unwrap(),
+        Entry::Link(LinkKind::Junction)
+    );
+    assert_eq!(
+        mount_point_entry(&mount_buffer(r"\??\C:\", r"C:\")).unwrap(),
+        Entry::Link(LinkKind::Junction)
+    );
+    // A junction to a folder named through a volume path is still a junction.
+    assert_eq!(
+        mount_point_entry(&mount_buffer(&format!("{guid}sub"), "")).unwrap(),
+        Entry::Link(LinkKind::Junction)
+    );
+    // The root of a volume: a volume mount point, never a link to remove.
+    assert_eq!(
+        mount_point_entry(&mount_buffer(guid, "")).unwrap(),
+        Entry::OtherReparse { tag: 0xA000_0003 }
+    );
+    assert_eq!(
+        mount_point_entry(&mount_buffer(&guid.to_lowercase(), "")).unwrap(),
+        Entry::OtherReparse { tag: 0xA000_0003 }
+    );
+    // Short or inconsistent buffers are errors, never a guess.
+    let good = mount_buffer(r"\??\C:\t", "");
+    assert!(mount_point_entry(&good[..12]).is_err());
+    assert!(mount_point_entry(&good[..good.len() - 4]).is_err());
+    let mut wrong_tag = good.clone();
+    wrong_tag[0] = 0x0C;
+    assert!(mount_point_entry(&wrong_tag).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_trailing_dot_names_are_the_entry_asked_about() {
+    let t = tempfile::tempdir().unwrap();
+    let plain = t.path().join("x");
+    std::fs::write(&plain, b"plain").unwrap();
+    let target = t.path().join("target.txt");
+    std::fs::write(&target, b"t").unwrap();
+    // `x.` can only be made through `\\?\`.
+    let dotted = std::path::PathBuf::from(format!(r"{}\x.", t.path().display()));
+    let dotted_v = win::verbatim(&dotted).unwrap();
+    assert!(dotted_v.to_string_lossy().ends_with(r"\x."));
+    std::os::windows::fs::symlink_file(&target, &dotted_v).unwrap();
+    assert_eq!(classify(&dotted).unwrap(), Entry::Link(LinkKind::Symlink));
+    assert_eq!(classify(&plain).unwrap(), Entry::File);
+    std::fs::remove_file(&plain).unwrap();
+    assert_eq!(classify(&dotted).unwrap(), Entry::Link(LinkKind::Symlink));
+    // Trailing space too.
+    let spaced = std::path::PathBuf::from(format!(r"{}\y ", t.path().display()));
+    std::fs::create_dir(win::verbatim(&spaced).unwrap()).unwrap();
+    assert_eq!(classify(&spaced).unwrap(), Entry::Dir);
+    assert_eq!(classify(&t.path().join("y")).unwrap(), Entry::Missing);
+    std::fs::remove_file(&dotted_v).unwrap();
+    std::fs::remove_dir(win::verbatim(&spaced).unwrap()).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn verbatim_keeps_every_name() {
+    use std::path::Path;
+    assert_eq!(
+        win::verbatim(Path::new(r"C:\t\a.")).unwrap(),
+        Path::new(r"\\?\C:\t\a.")
+    );
+    assert_eq!(
+        win::verbatim(Path::new(r"\\?\C:\t\a.")).unwrap(),
+        Path::new(r"\\?\C:\t\a.")
+    );
+    assert_eq!(
+        win::verbatim(Path::new(r"C:\t\aux.js")).unwrap(),
+        Path::new(r"\\?\C:\t\aux.js")
+    );
+    assert_eq!(
+        win::verbatim(Path::new(r"C:\t\.\a\..\b ")).unwrap(),
+        Path::new(r"\\?\C:\t\b ")
+    );
+    assert_eq!(
+        win::verbatim(Path::new(r"\\srv\share\x.")).unwrap(),
+        Path::new(r"\\?\UNC\srv\share\x.")
+    );
+    assert_eq!(
+        win::verbatim(Path::new(r"C:\")).unwrap(),
+        Path::new(r"\\?\C:\")
+    );
+    assert!(win::verbatim(Path::new(r"C:\..\x")).is_err());
+    // A relative name is joined to the current folder, never renamed.
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(
+        win::verbatim(Path::new("x.")).unwrap(),
+        win::verbatim(&cwd).unwrap().join("x.")
+    );
+    assert!(win::verbatim(Path::new(r"a\y "))
+        .unwrap()
+        .to_string_lossy()
+        .ends_with(r"\a\y "));
+}
+
+/// A volume mount point (the system volume mounted at a temp folder with
+/// `mountvol`) is not a link. Needs an administrator; skipped with a note
+/// otherwise.
+#[cfg(windows)]
+#[test]
+fn volume_mount_point_is_not_a_junction() {
+    struct Unmount(std::path::PathBuf);
+    impl Drop for Unmount {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("mountvol")
+                .arg(&self.0)
+                .arg("/D")
+                .status();
+        }
+    }
+    let out = std::process::Command::new("mountvol")
+        .arg(r"C:\")
+        .arg("/L")
+        .output()
+        .unwrap();
+    let volume = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(volume.starts_with(r"\\?\Volume{"), "mountvol /L: {volume}");
+    let t = tempfile::tempdir().unwrap();
+    let m = t.path().join("m");
+    std::fs::create_dir(&m).unwrap();
+    let mount_arg = format!(r"{}\", m.display());
+    let ok = std::process::Command::new("mountvol")
+        .arg(&mount_arg)
+        .arg(&volume)
+        .status()
+        .unwrap()
+        .success();
+    if !ok {
+        eprintln!("skipped: mountvol could not mount a volume here (needs an administrator)");
+        return;
+    }
+    let _guard = Unmount(std::path::PathBuf::from(&mount_arg));
+    assert_eq!(
+        classify(&m).unwrap(),
+        Entry::OtherReparse { tag: 0xA000_0003 }
+    );
+}
