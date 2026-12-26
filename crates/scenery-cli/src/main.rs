@@ -1240,7 +1240,10 @@ async fn run(cli: Cli) -> Result<()> {
             path,
             format,
             output_dir,
-        }) => cmd_plugin_export(path, format, output_dir).await,
+        }) => {
+            require_client_files_ready("plugin export")?;
+            cmd_plugin_export(path, format, output_dir).await
+        }
         Command::Plugin(PluginCommand::Install {
             slug,
             version,

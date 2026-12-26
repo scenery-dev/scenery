@@ -249,5 +249,6 @@ fn authoring_commands_that_write_folders_refuse() {
         &["skill", "init", "demo", "--output-dir", "out"],
         &["skill", "convert", "x", "--output-dir", "out"],
         &["plugin", "import", "x", "--output-dir", "out"],
+        &["plugin", "export", "x", "--output-dir", "out"],
     ]);
 }
