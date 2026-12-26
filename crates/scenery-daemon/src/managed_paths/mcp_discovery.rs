@@ -358,7 +358,7 @@ fn is_scenery_installed(conn: &Connection, virtual_path: &str, key: &str) -> boo
 pub(crate) fn has_mcp_marker(conn: &Connection, virtual_path: &str) -> bool {
     conn.query_row(
         "SELECT 1 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
-        [virtual_path],
+        [crate::managed_paths::marker::marker_key(conn, virtual_path)],
         |_| Ok(()),
     )
     .is_ok()

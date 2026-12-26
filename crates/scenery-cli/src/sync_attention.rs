@@ -196,6 +196,9 @@ fn off_by_user(conn: &Connection, slug: &str) -> rusqlite::Result<bool> {
 /// (Rows are matched by the path as stored and as unmasked.)
 fn has_local_skill_record(conn: &Connection, slug: &str, stored: &str, abs: &Path) -> Result<bool> {
     let abs = abs.to_string_lossy();
+    let abs_attempt =
+        scenery_core::state::path_row_key(conn, "auto_manage_attempts", "source_path", &abs);
+    let abs_marker = scenery_core::state::path_row_key(conn, "managed_path_markers", "path", &abs);
     let q = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<bool> {
         match conn.query_row(sql, params, |r| r.get::<_, i64>(0)) {
             Ok(n) => Ok(n > 0),
@@ -203,14 +206,13 @@ fn has_local_skill_record(conn: &Connection, slug: &str, stored: &str, abs: &Pat
             Err(e) => Err(e.into()),
         }
     };
-    let at: [&dyn rusqlite::ToSql; 3] = [&stored, &abs.as_ref(), &slug];
     Ok(q(
         "SELECT COUNT(*) FROM auto_manage_attempts WHERE source_path IN (?1, ?2) AND slug = ?3",
-        &at,
+        &[&stored, &abs_attempt, &slug],
     )? || q(
         "SELECT COUNT(*) FROM managed_path_markers \
          WHERE kind = 'skill' AND path IN (?1, ?2) AND slug = ?3",
-        &at,
+        &[&stored, &abs_marker, &slug],
     )? || q(
         "SELECT COUNT(*) FROM local_items WHERE kind = 'skill' AND slug = ?1 AND state != 'removed'",
         &[&slug],

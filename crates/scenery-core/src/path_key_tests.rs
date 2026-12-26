@@ -161,9 +161,40 @@ fn case_variant_refuses_a_name_that_is_not_one_plain_name() {
     let t = tempfile::tempdir().unwrap();
     let file = t.path().join("f");
     std::fs::write(&file, b"").unwrap();
-    for name in ["", ".", "..", "a/b", "a\\b", "../f"] {
+    for name in ["", ".", "..", "a/b", "../f"] {
         assert_eq!(case_variant(&file, name).unwrap(), None, "{name:?}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn case_variant_refuses_a_backslash_or_a_colon_on_windows() {
+    // `dir` is a file, so any look at the disk would fail.
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("f");
+    std::fs::write(&file, b"").unwrap();
+    for name in ["a\\b", "..\\f", "C:", "C:x", "x:", "a:b"] {
+        assert_eq!(case_variant(&file, name).unwrap(), None, "{name:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn case_variant_treats_a_backslash_as_a_name_character_on_unix() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path();
+    std::fs::create_dir(dir.join("My\\Skill")).unwrap();
+    assert_eq!(case_variant(dir, "My\\Skill").unwrap(), None);
+    let expected = if dir.join("my\\skill").exists() {
+        Some("My\\Skill".to_string())
+    } else {
+        None
+    };
+    assert_eq!(case_variant(dir, "my\\skill").unwrap(), expected);
+    // It reads the disk like any other name: under a file that fails.
+    let file = dir.join("f");
+    std::fs::write(&file, b"").unwrap();
+    assert!(case_variant(&file, "a\\b").is_err());
 }
 
 #[cfg(windows)]

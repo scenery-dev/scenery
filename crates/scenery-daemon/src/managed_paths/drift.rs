@@ -955,7 +955,7 @@ fn accept_local(
     let conn = Connection::open(state.db_path.as_std_path())?;
     conn.execute(
         "UPDATE managed_path_markers SET source_sha256 = ?1 WHERE path = ?2",
-        rusqlite::params![current, marker.path],
+        rusqlite::params![current, super::marker::marker_key(&conn, &marker.path)],
     )?;
     if kind == "skill" {
         // The whole-tree baseline moves with it, or the next scan would see the
@@ -1655,7 +1655,7 @@ pub(crate) fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bo
     let row_present: bool = conn
         .query_row(
             "SELECT 1 FROM managed_path_markers WHERE path = ?1",
-            rusqlite::params![&outcome.path],
+            rusqlite::params![super::marker::marker_key(&conn, &outcome.path)],
             |_| Ok(true),
         )
         .unwrap_or(false);
@@ -1689,7 +1689,7 @@ fn drop_marker(state: &AppState, path: &str) -> Result<()> {
     let conn = Connection::open(state.db_path.as_std_path())?;
     conn.execute(
         "DELETE FROM managed_path_markers WHERE path = ?1",
-        rusqlite::params![path],
+        rusqlite::params![super::marker::marker_key(&conn, path)],
     )?;
     Ok(())
 }

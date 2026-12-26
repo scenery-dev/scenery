@@ -124,14 +124,21 @@ impl JournalEntry {
     /// Start building a new entry. `ts` defaults to "now" in RFC 3339
     /// (`Z`-suffixed, no fractional seconds) — override with
     /// [`JournalEntry::with_ts`] only in tests.
+    ///
+    /// `target_path` is kept as [`crate::path_key::stored`] (Unix: as given).
     pub fn new(op: JournalOp, source: JournalSource, target_path: impl Into<String>) -> Self {
+        let target_path: String = target_path.into();
         Self {
             op,
             ts: now_iso(),
             source,
             slug: None,
             client: None,
-            target_path: target_path.into(),
+            target_path: if target_path.is_empty() {
+                target_path
+            } else {
+                crate::path_key::stored(std::path::Path::new(&target_path))
+            },
             backup_path: None,
             detail: default_detail(),
         }
@@ -671,6 +678,11 @@ fn matching_brace(bytes: &[u8], start: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A path as the journal keeps it (`path_key::stored`; Unix: as given).
+    fn sp(p: &str) -> String {
+        crate::path_key::stored(std::path::Path::new(p))
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_root(label: &str) -> Utf8PathBuf {
@@ -684,6 +696,24 @@ mod tests {
 
     fn cleanup(path: &Utf8Path) {
         let _ = fs::remove_dir_all(path.as_std_path());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn journal_target_paths_are_stored_normalised() {
+        let e = JournalEntry::new(JournalOp::FileDelete, JournalSource::Managed, r"\\?\c:\x\y");
+        assert_eq!(e.target_path, r"C:\x\y");
+        let e = JournalEntry::new(JournalOp::FileDelete, JournalSource::Managed, "c:/x/y/");
+        assert_eq!(e.target_path, r"C:\x\y");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_target_paths_are_kept_as_given_on_unix() {
+        for p in ["/x/y/", "/a/./b", "rel/x"] {
+            let e = JournalEntry::new(JournalOp::FileDelete, JournalSource::Managed, p);
+            assert_eq!(e.target_path, p);
+        }
     }
 
     // ── append / read_all round-trip ──────────────────────────────────────────
@@ -746,7 +776,7 @@ mod tests {
         let all = journal.read_all().unwrap();
         assert_eq!(all.len(), 5);
         for (i, e) in all.iter().enumerate() {
-            assert_eq!(e.target_path, format!("/x/target-{i}"));
+            assert_eq!(e.target_path, sp(&format!("/x/target-{i}")));
         }
 
         cleanup(&root);
@@ -840,7 +870,7 @@ mod tests {
             1,
             "append must succeed and not block on corruption"
         );
-        assert_eq!(all[0].target_path, "/x/y");
+        assert_eq!(all[0].target_path, sp("/x/y"));
 
         cleanup(&root);
     }
@@ -982,8 +1012,9 @@ mod tests {
 
         let mut targets: Vec<&str> = all.iter().map(|e| e.target_path.as_str()).collect();
         targets.sort_unstable();
-        let mut expected: Vec<String> =
-            (0..12).map(|i| format!("/concurrent/target-{i}")).collect();
+        let mut expected: Vec<String> = (0..12)
+            .map(|i| sp(&format!("/concurrent/target-{i}")))
+            .collect();
         expected.sort();
         assert_eq!(targets, expected);
 
@@ -1018,7 +1049,7 @@ mod tests {
         assert_eq!(v["source"], "brokered");
         assert_eq!(v["slug"], "slack-mcp");
         assert_eq!(v["client"], "Claude Code");
-        assert_eq!(v["target_path"], "/x/.claude.json");
+        assert_eq!(v["target_path"], sp("/x/.claude.json"));
         assert_eq!(v["detail"]["server_key"], "slack-mcp");
         assert_eq!(v["detail"]["mcp_key"], "mcpServers");
         assert!(

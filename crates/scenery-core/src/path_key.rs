@@ -16,6 +16,21 @@
 //! holds a `..` component: [`normalize`] is pure and never resolves one, and
 //! a false "inside" could lead to a write or delete outside a root, while a
 //! false "outside" only refuses.
+//!
+//! The rule for state: a path bound into one of the path columns of
+//! `state.db` (`managed_path_markers.path`, `skill_link_copies.path` and
+//! `canonical`, `adopt_pending_takeovers.source_path`, `tracked_skills.path`,
+//! `tracked_neutralizations.tracked_path` and `entry_path`,
+//! `auto_manage_attempts.source_path`, `quarantine_provenance.copy_path` and
+//! `original_path`), or written as a restore-journal `target_path`, is
+//! [`stored`]`(p)`; a path read back is used as stored. SQL equality on these
+//! columns is byte equality, and on Windows two spellings of one place can
+//! still differ in the case of a name, so a lookup that must find a row
+//! whatever the case first tries the exact stored text, then compares the
+//! candidate rows with [`same_place`] in Rust (`crate::state::path_row_key`).
+//! Nothing stored is lower-cased. `skill_local_names` holds slugs, not paths.
+//! On Unix [`stored`] is the identity, so no Unix row changes and no
+//! migration runs.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -238,9 +253,15 @@ pub fn rel_slash(rel: &Path) -> String {
 /// from `name` only by case (a case-insensitive file system); `None` otherwise. Reads only.
 ///
 /// `None` without touching the disk when `name` is empty, `.` or `..`, or
-/// holds a `/` or `\`. Windows compares with `CompareStringOrdinal`.
+/// holds a `/`; on Windows also when it holds a `\` or a `:` (`C:x` would make
+/// `dir.join(name)` leave `dir`). On Unix a `\` is an ordinary name character.
+/// Windows compares with `CompareStringOrdinal`.
 pub fn case_variant(dir: &Path, name: &str) -> std::io::Result<Option<String>> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    if name.contains(['\\', ':']) {
         return Ok(None);
     }
     match std::fs::symlink_metadata(dir.join(name)) {

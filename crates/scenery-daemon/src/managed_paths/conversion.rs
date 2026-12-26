@@ -835,6 +835,9 @@ mod tests {
         recover_interrupted(&f.state);
         let left = f.journal.read_all().unwrap();
         assert_eq!(left.len(), 1);
-        assert_eq!(left[0].target_path, "/elsewhere");
+        assert_eq!(
+            left[0].target_path,
+            scenery_core::path_key::stored(Path::new("/elsewhere"))
+        );
     }
 }

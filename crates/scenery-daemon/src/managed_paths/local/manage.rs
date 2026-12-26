@@ -312,7 +312,7 @@ fn read_prior_marker(conn: &Connection, canonical: &Path) -> Result<super::recor
     let (source_sha256, migrated_at, installation_id): (String, String, Option<String>) = conn
         .query_row(
             "SELECT source_sha256, migrated_at, installation_id FROM managed_path_markers WHERE path = ?1",
-            [&key],
+            [crate::managed_paths::marker::marker_key(conn, &key)],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .context("could not read the ownership record of the shared copy")?;

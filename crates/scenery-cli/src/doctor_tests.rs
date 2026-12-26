@@ -374,7 +374,9 @@ fn no_detail_carries_the_home_path() {
     // joins with `\`).
     let masked = |p: &std::path::Path| p.display().to_string().replacen(&home_text, "~", 1);
     let h = get(&r, "skills_held");
-    assert!(h.detail.contains(&masked(&held)), "{}", h.detail);
+    // The attempt row keeps the path in its stored form (Windows: all `\`).
+    let held_stored = scenery_core::path_key::normalize(&held);
+    assert!(h.detail.contains(&masked(&held_stored)), "{}", h.detail);
     assert!(h.detail.contains("secret in ~/x"), "{}", h.detail);
     assert_eq!(r.state_dir, masked(&home.join("data")));
     assert_eq!(r.state_db, masked(&home.join("data").join("state.db")));

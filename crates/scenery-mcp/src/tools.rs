@@ -652,7 +652,12 @@ fn has_native_copy(conn: &Connection, dir: &Path) -> bool {
     let recorded = conn
         .query_row(
             "SELECT 1 FROM skill_link_copies WHERE path = ?1",
-            [dir.to_string_lossy().to_string()],
+            [scenery_core::state::path_row_key(
+                conn,
+                "skill_link_copies",
+                "path",
+                &dir.to_string_lossy(),
+            )],
             |_| Ok(()),
         )
         .is_ok();

@@ -34,13 +34,14 @@
 
 use super::drift::current_hash_for;
 use super::marker::{
-    insert_db_marker, marker_provenance, set_marker_provenance, set_tree_baseline,
+    insert_db_marker, marker_key, marker_provenance, set_marker_provenance, set_tree_baseline,
     ManagedPathMarker, Provenance,
 };
 use super::paths;
 use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 use scenery_core::atomic_file;
+use scenery_core::path_key;
 use scenery_core::state::AppState;
 use scenery_mcp::ownership;
 use serde::{Deserialize, Serialize};
@@ -117,10 +118,10 @@ fn save_provenance(state: &AppState, copy: &Path, o: &Origin) -> Result<()> {
               origin, skill_id, skill_uuid, quarantined_at_ns, recorded_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         rusqlite::params![
-            copy.to_string_lossy(),
+            provenance_key(&conn, copy),
             o.kind,
             o.slug,
-            o.original_path,
+            path_key::stored(Path::new(&o.original_path)),
             o.current_hash,
             o.tree_hash,
             o.installation_id,
@@ -165,11 +166,22 @@ fn load_provenance(state: &AppState, kind: &str, slug: &str) -> Result<Vec<(Path
     Ok(rows)
 }
 
+/// `quarantine_provenance.copy_path` for `copy` (stored form; on Windows the
+/// row naming the same place whatever the case, see `state::path_row_key`).
+fn provenance_key(conn: &Connection, copy: &Path) -> String {
+    scenery_core::state::path_row_key(
+        conn,
+        "quarantine_provenance",
+        "copy_path",
+        &copy.to_string_lossy(),
+    )
+}
+
 fn forget_provenance(state: &AppState, copy: &Path) {
     let res = provenance_conn(state).and_then(|c| {
         c.execute(
             "DELETE FROM quarantine_provenance WHERE copy_path = ?1",
-            [copy.to_string_lossy()],
+            [provenance_key(&c, copy)],
         )
         .map_err(anyhow::Error::from)
     });
@@ -207,7 +219,7 @@ pub(super) fn record_origin(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let origin = Origin {
-        original_path: original_path.to_string(),
+        original_path: path_key::stored(Path::new(original_path)),
         kind: kind.to_string(),
         slug: slug.to_string(),
         current_hash: current_hash.to_string(),
@@ -236,7 +248,7 @@ fn installation_id_at(state: &AppState, path: &str) -> Option<String> {
     let conn = Connection::open(state.db_path.as_std_path()).ok()?;
     conn.query_row(
         "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-        [path],
+        [marker_key(&conn, path)],
         |r| r.get::<_, Option<String>>(0),
     )
     .ok()
@@ -611,7 +623,7 @@ fn own_untouched_skill(state: &AppState, dest: &Path, kind: &str, slug: &str) ->
     let Ok(conn) = Connection::open(state.db_path.as_std_path()) else {
         return false;
     };
-    let path = dest.to_string_lossy().to_string();
+    let path = marker_key(&conn, &dest.to_string_lossy());
     let row: Option<(String, String)> = conn
         .query_row(
             "SELECT slug, source_sha256 FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
@@ -686,7 +698,9 @@ fn pick_candidate(state: &AppState, slug: &str, kind: &str, want: &str) -> Resul
                 .parent()
                 .and_then(Path::file_name)
                 .is_some_and(|n| n == kind)
-            && stamp_dir.and_then(Path::parent) == Some(root.as_path())
+            && stamp_dir
+                .and_then(Path::parent)
+                .is_some_and(|p| path_key::same_place(p, &root))
             && !copy.components().any(|c| matches!(c, Component::ParentDir));
         if !in_place {
             continue;
@@ -794,7 +808,8 @@ fn unrecorded_copy_exists(state: &AppState, root: &Path, kind: &str, slug: &str)
     };
     stamps.flatten().any(|stamp| {
         let copy = stamp.path().join(kind).join(slug);
-        fs::symlink_metadata(&copy).is_ok() && !recorded.contains(&copy)
+        fs::symlink_metadata(&copy).is_ok()
+            && !recorded.iter().any(|r| path_key::same_place(r, &copy))
     })
 }
 
@@ -814,9 +829,11 @@ fn managed_roots(kind: &str) -> Vec<PathBuf> {
 fn check_destination(dest: &Path, kind: &str, slug: &str) -> Result<()> {
     let plain = !dest.components().any(|c| matches!(c, Component::ParentDir));
     let named = dest.file_name().is_some_and(|n| n == slug);
-    let inside = dest
-        .parent()
-        .is_some_and(|p| managed_roots(kind).iter().any(|r| r == p));
+    let inside = dest.parent().is_some_and(|p| {
+        managed_roots(kind)
+            .iter()
+            .any(|r| path_key::same_place(r, p))
+    });
     if !(plain && named && inside) {
         bail!(
             "put_back: {} is not a managed {kind} location; nothing moved",
@@ -851,7 +868,6 @@ fn record_baselines(
     slug: &str,
     origin: &Origin,
 ) -> Result<()> {
-    let path = dest.to_string_lossy().to_string();
     let mut marker = ManagedPathMarker {
         path: src.to_string_lossy().to_string(),
         kind: kind.to_string(),
@@ -864,8 +880,9 @@ fn record_baselines(
         bail!("put_back: the put-back folder has no manifest to hash");
     };
     marker.source_sha256 = hash.clone();
-    marker.path = path.clone();
     let conn = Connection::open(state.db_path.as_std_path())?;
+    let path = marker_key(&conn, &dest.to_string_lossy());
+    marker.path = path.clone();
     insert_db_marker(&conn, &marker)?;
     conn.execute(
         "UPDATE managed_path_markers SET source_sha256 = ?1 WHERE path = ?2",
@@ -894,7 +911,7 @@ fn marker_row_exists(state: &AppState, dest: &Path) -> bool {
     };
     conn.query_row(
         "SELECT 1 FROM managed_path_markers WHERE path = ?1",
-        [dest.to_string_lossy()],
+        [marker_key(&conn, &dest.to_string_lossy())],
         |_| Ok(()),
     )
     .is_ok()
@@ -954,7 +971,7 @@ fn drop_marker_row(state: &AppState, dest: &Path) -> Result<()> {
     let conn = Connection::open(state.db_path.as_std_path())?;
     conn.execute(
         "DELETE FROM managed_path_markers WHERE path = ?1",
-        [dest.to_string_lossy()],
+        [marker_key(&conn, &dest.to_string_lossy())],
     )?;
     Ok(())
 }
@@ -1024,3 +1041,7 @@ fn run_after_visible_hook(dest: &Path) {
 #[cfg(all(test, unix))]
 #[path = "put_back_tests.rs"]
 mod put_back_tests;
+
+#[cfg(all(test, windows))]
+#[path = "put_back_windows_tests.rs"]
+mod put_back_windows_tests;

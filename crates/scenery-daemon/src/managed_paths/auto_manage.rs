@@ -147,12 +147,26 @@ fn open(state: &AppState) -> Result<Connection> {
     Connection::open(&state.db_path).context("auto-manage: failed to open state DB")
 }
 
+/// `auto_manage_attempts.source_path` for `source_path`: the stored form, or
+/// on Windows the row naming the same place whatever the case
+/// (`state::path_row_key`).
+fn attempt_key(conn: &Connection, source_path: &str) -> String {
+    scenery_core::state::path_row_key(conn, "auto_manage_attempts", "source_path", source_path)
+}
+
+/// Is the recorded `row` path the same place as the scanned `path`? Exact
+/// stored text, or on Windows `path_key::same_place`.
+fn attempt_path_is(row: &str, path: &str) -> bool {
+    row == scenery_core::path_key::stored(Path::new(path))
+        || (cfg!(windows) && scenery_core::path_key::same_place(Path::new(row), Path::new(path)))
+}
+
 pub fn get_attempt(state: &AppState, slug: &str, source_path: &str) -> Option<Attempt> {
     let conn = open(state).ok()?;
     conn.query_row(
         "SELECT slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at \
          FROM auto_manage_attempts WHERE slug = ?1 AND source_path = ?2",
-        [slug, source_path],
+        [slug, &attempt_key(&conn, source_path)],
         |r| {
             Ok(Attempt {
                 slug: r.get(0)?,
@@ -238,7 +252,7 @@ pub fn record_attempt(
              next_try_at = excluded.next_try_at",
         rusqlite::params![
             slug,
-            source_path,
+            attempt_key(&conn, source_path),
             hash,
             status.as_str(),
             reason,
@@ -611,14 +625,20 @@ fn release_ended_collisions(state: &AppState, items: &[DiscoveryItem]) {
     if held.is_empty() {
         return;
     }
-    let mut release: Vec<&DiscoveryItem> = Vec::new();
+    let mut release: Vec<&(String, String)> = Vec::new();
     for item in items.iter().filter(|i| i.kind == "skill") {
         let still_colliding = item
             .local
             .as_ref()
             .is_some_and(|l| l.treatment == Treatment::Hold("slug_collision".into()));
-        if !still_colliding && held.contains(&(item.slug.clone(), item.source_path.clone())) {
-            release.push(item);
+        if still_colliding {
+            continue;
+        }
+        if let Some(row) = held
+            .iter()
+            .find(|(slug, path)| *slug == item.slug && attempt_path_is(path, &item.source_path))
+        {
+            release.push(row);
         }
     }
     if release.is_empty() {
@@ -632,7 +652,7 @@ fn release_ended_collisions(state: &AppState, items: &[DiscoveryItem]) {
     );
     let params: Vec<&str> = release
         .iter()
-        .flat_map(|i| [i.slug.as_str(), i.source_path.as_str()])
+        .flat_map(|(slug, path)| [slug.as_str(), path.as_str()])
         .collect();
     let _ = conn.execute(&sql, rusqlite::params_from_iter(params));
 }

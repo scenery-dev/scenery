@@ -113,7 +113,7 @@ pub fn upsert(
              last_tree_hash = excluded.last_tree_hash, \
              last_upload_at = excluded.last_upload_at",
         rusqlite::params![
-            path,
+            tracked_key(&conn, path),
             slug,
             reason,
             skill_id,
@@ -140,11 +140,17 @@ pub fn list(state: &AppState) -> Result<Vec<TrackedRow>> {
     Ok(rows)
 }
 
+/// `tracked_skills.path` for `path`: the stored form, or on Windows the row
+/// naming the same place whatever the case (`state::path_row_key`).
+fn tracked_key(conn: &Connection, path: &str) -> String {
+    scenery_core::state::path_row_key(conn, "tracked_skills", "path", path)
+}
+
 pub fn get(state: &AppState, path: &str) -> Result<Option<TrackedRow>> {
     let conn = open(state)?;
     conn.query_row(
         &format!("SELECT {COLS} FROM tracked_skills WHERE path = ?1"),
-        [path],
+        [tracked_key(&conn, path)],
         map_row,
     )
     .optional()
@@ -375,8 +381,8 @@ fn record(
              (tracked_path, entry_path, action, link_target, backup_path, renamed_to) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         rusqlite::params![
-            tracked_path,
-            entry.to_string_lossy(),
+            scenery_core::path_key::stored(Path::new(tracked_path)),
+            scenery_core::path_key::stored(entry),
             action,
             link_target,
             backup,

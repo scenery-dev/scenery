@@ -767,7 +767,7 @@ async fn apply_merge_tree(
         );
         conn.query_row(
             "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-            [&mp],
+            [crate::managed_paths::marker::marker_key(&conn, &mp)],
             |r| r.get::<_, Option<String>>(0),
         )
         .ok()

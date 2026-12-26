@@ -575,7 +575,15 @@ fn forget_hold(root: &Path, slug: &str, stray: &Path) {
     if let Err(e) = conn.execute(
         "DELETE FROM auto_manage_attempts \
          WHERE slug = ?1 AND source_path = ?2 AND status = 'held' AND reason = 'slug_collision'",
-        rusqlite::params![slug, stray.to_string_lossy()],
+        rusqlite::params![
+            slug,
+            scenery_core::state::path_row_key(
+                &conn,
+                "auto_manage_attempts",
+                "source_path",
+                &stray.to_string_lossy()
+            )
+        ],
     ) {
         warn!(error = %e, "sync use: could not clear the used copy's hold row");
     }

@@ -133,7 +133,7 @@ fn db_marker_update_installation_id() {
     let stored: Option<String> = conn
         .query_row(
             "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-            ["/tmp/test-path"],
+            [scenery_core::path_key::stored(Path::new("/tmp/test-path"))],
             |row| row.get(0),
         )
         .unwrap();
@@ -300,4 +300,86 @@ fn edited_unknown_origin_is_still_a_hash_mismatch() {
         ownership_of_edited_skill("something-else"),
         DbOwnership::HashMismatch
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_marker_written_verbatim_is_found_by_the_plain_spelling() {
+    let _lock = crate::managed_paths::ENV_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let home_path = scenery_core::path_key::canonical(home.path()).unwrap();
+    let _home = scenery_core::home::HomeOverride::set(&home_path);
+    let dir = home_path.join(".agents").join("skills").join("x");
+    let plain = dir.to_string_lossy().to_string();
+    let verbatim = format!(r"\\?\{plain}");
+    let lower = plain.to_lowercase();
+    assert_ne!(
+        lower, plain,
+        "the test needs a spelling that differs in case"
+    );
+
+    let (conn, _db) = temp_db();
+    insert_db_marker(
+        &conn,
+        &ManagedPathMarker {
+            path: verbatim.clone(),
+            kind: "skill".into(),
+            slug: "x".into(),
+            installation_id: Some("inst-1".into()),
+            source_sha256: "h".into(),
+            migrated_at: "2026-12-26T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    let stored: String = conn
+        .query_row("SELECT path FROM managed_path_markers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, plain, "the row is kept in the stored form");
+
+    let row = tracked_marker_for_path(&conn, "skill", Path::new(&lower)).unwrap();
+    assert_eq!(row.map(|r| r.path), Some(plain.clone()));
+    assert!(db_owns_path(&conn, "skill", Path::new(&lower)));
+    assert!(db_owns_path(&conn, "skill", Path::new(&verbatim)));
+    assert!(is_already_marked(&conn, &lower).unwrap());
+
+    // A second insert under another spelling is the same row, and an update
+    // through the lower-case spelling reaches it.
+    insert_db_marker(
+        &conn,
+        &ManagedPathMarker {
+            path: lower.clone(),
+            kind: "skill".into(),
+            slug: "x".into(),
+            installation_id: Some("inst-9".into()),
+            source_sha256: "h".into(),
+            migrated_at: "2026-12-26T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    update_db_marker_installation_id(&conn, &lower, "inst-2").unwrap();
+    let rows: Vec<(String, Option<String>)> = conn
+        .prepare("SELECT path, installation_id FROM managed_path_markers")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(rows, vec![(plain.clone(), Some("inst-2".to_string()))]);
+
+    // Link copies are keyed the same way.
+    let link = home_path.join(".claude").join("skills").join("x");
+    record_link_copy(&conn, Path::new(&format!(r"\\?\{}", link.display())), &dir);
+    let link_lower = link.to_string_lossy().to_lowercase();
+    assert!(db_owns_link_copy(
+        &conn,
+        Path::new(&lower),
+        Path::new(&link_lower)
+    ));
+    forget_link_copy(&conn, Path::new(&link_lower));
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM skill_link_copies", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
 }

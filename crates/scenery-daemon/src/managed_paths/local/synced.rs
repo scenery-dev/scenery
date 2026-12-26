@@ -425,7 +425,10 @@ fn put_back_source(
     let installation_id: Option<String> = conn
         .query_row(
             "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-            [skey(canonical)],
+            [crate::managed_paths::marker::marker_key(
+                conn,
+                &skey(canonical),
+            )],
             |r| r.get(0),
         )
         .ok()

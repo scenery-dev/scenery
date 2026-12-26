@@ -90,10 +90,15 @@ fn found<T>(r: rusqlite::Result<T>) -> Result<Option<T>> {
 pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> Result<SyncView> {
     let raw = source_path.to_string_lossy().into_owned();
     let masked = scenery_core::path_mask::mask_user_paths(&raw);
-    // The same item can be recorded under its link or its real path.
-    let real = std::fs::canonicalize(source_path)
+    // The same item can be recorded under its link or its real path. The
+    // attempt and marker tables keep paths in `path_key::stored` form.
+    let stored = scenery_core::path_key::stored(source_path);
+    let real = scenery_core::path_key::canonical(source_path)
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
+    let key = |table: &str, column: &str, p: &str| {
+        scenery_core::state::path_row_key(db, table, column, p)
+    };
 
     // Local records are keyed by name; a plugin's is its name alone.
     let local_name = if kind == "plugin" {
@@ -115,10 +120,19 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
 
     // Exact path first, then its `~` form, then the real path.
     let mut attempt: Option<Attempt> = None;
-    for p in [Some(&raw), Some(&masked), real.as_ref()]
-        .into_iter()
-        .flatten()
+    for (p, by_place) in [
+        Some((&stored, true)),
+        Some((&masked, false)),
+        real.as_ref().map(|r| (r, true)),
+    ]
+    .into_iter()
+    .flatten()
     {
+        let p = if by_place {
+            key("auto_manage_attempts", "source_path", p)
+        } else {
+            p.clone()
+        };
         let row = found(db.query_row(
             "SELECT status, reason FROM auto_manage_attempts \
              WHERE slug = ?1 AND source_path = ?2",
@@ -167,13 +181,14 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
 
     // A marker at the item's path or its real path (a link into the shared
     // folder), or for an MCP server the `<config>:<key>` form the pusher writes.
-    let mut marker_paths = vec![raw.clone()];
+    let mut marker_paths = vec![stored.clone()];
     marker_paths.extend(real.clone());
-    if let Some((cfg, key)) = raw.rsplit_once('#') {
-        marker_paths.push(format!("{cfg}:{key}"));
+    if let Some((cfg, entry)) = stored.rsplit_once('#') {
+        marker_paths.push(format!("{cfg}:{entry}"));
     }
     let mut marker: Option<(Option<String>, Option<String>)> = None;
     for p in &marker_paths {
+        let p = key("managed_path_markers", "path", p);
         let row = found(db.query_row(
             "SELECT origin, skill_id FROM managed_path_markers \
              WHERE kind = ?1 AND slug = ?2 AND path = ?3",

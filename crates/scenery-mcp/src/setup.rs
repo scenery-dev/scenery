@@ -903,7 +903,7 @@ fn prepare_setup_journal(
     use scenery_core::restore_journal::{new_backup_ts, JournalOp, RestoreJournal};
 
     let journal = RestoreJournal::new(root_dir.to_owned());
-    let target = config.config_path.to_string_lossy().to_string();
+    let target = scenery_core::path_key::stored(&config.config_path);
     let holds_ours = existed
         && crate::config_edit::entry_names(config.format, before, &config.mcp_key)
             .map(|names| names.iter().any(|n| n == MCP_SERVER_NAME))

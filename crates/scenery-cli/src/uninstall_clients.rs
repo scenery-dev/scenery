@@ -87,7 +87,7 @@ pub(super) fn strip_client_configs(
 
 /// Entries that `mcp setup` journaled for `path`, newest last.
 fn latest_setup_entry<'a>(entries: &'a [JournalEntry], path: &Path) -> Option<&'a JournalEntry> {
-    let target = path.to_string_lossy();
+    let target = scenery_core::path_key::stored(path);
     entries.iter().rev().find(|e| {
         e.op == JournalOp::ConfigEdit
             && e.target_path == target

@@ -905,7 +905,10 @@ impl AppState {
             "INSERT INTO adopt_pending_takeovers (slug, source_path) VALUES (?1, ?2) \
              ON CONFLICT(slug) DO UPDATE SET source_path = excluded.source_path, \
                  origin = NULL, skill_id = NULL, skill_uuid = NULL",
-            rusqlite::params![slug, source_path],
+            rusqlite::params![
+                slug,
+                crate::path_key::stored(std::path::Path::new(source_path))
+            ],
         )
         .context("failed to upsert adopt_pending_takeovers row")?;
         Ok(())
@@ -950,7 +953,12 @@ impl AppState {
              ON CONFLICT(slug) DO UPDATE SET source_path = excluded.source_path, \
                  origin = excluded.origin, skill_id = excluded.skill_id, \
                  skill_uuid = excluded.skill_uuid",
-            rusqlite::params![slug, source_path, skill_id, skill_uuid],
+            rusqlite::params![
+                slug,
+                crate::path_key::stored(std::path::Path::new(source_path)),
+                skill_id,
+                skill_uuid
+            ],
         )
         .context("failed to upsert adopt_pending_takeovers row")?;
         Ok(())
@@ -993,6 +1001,53 @@ impl AppState {
         .context("failed to delete adopt_pending_takeovers row")?;
         Ok(())
     }
+}
+
+/// The text to bind for `path` in `table.column` (one of the path columns
+/// listed in [`crate::path_key`]): the stored text of a row that already
+/// names the same place, else [`crate::path_key::stored`]`(path)`.
+///
+/// Unix: always `stored(path)` (the identity), with no query. Windows: the
+/// exact stored text first; when no row holds it, the first row whose path is
+/// [`crate::path_key::same_place`] as `path` (two spellings that differ only
+/// in the case of a name). A failed query answers `stored(path)`.
+/// `table` and `column` must be constants, never user text.
+pub fn path_row_key(conn: &Connection, table: &str, column: &str, path: &str) -> String {
+    let key = crate::path_key::stored(std::path::Path::new(path));
+    #[cfg(windows)]
+    {
+        if let Some(found) = same_place_row(conn, table, column, &key) {
+            return found;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (conn, table, column);
+    key
+}
+
+#[cfg(windows)]
+fn same_place_row(conn: &Connection, table: &str, column: &str, key: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    let exact = conn
+        .query_row(
+            &format!("SELECT {column} FROM {table} WHERE {column} = ?1 LIMIT 1"),
+            [key],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()?;
+    if exact.is_some() {
+        return None;
+    }
+    let mut stmt = conn
+        .prepare(&format!("SELECT DISTINCT {column} FROM {table}"))
+        .ok()?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).ok()?;
+    let want = std::path::Path::new(key);
+    let found = rows
+        .flatten()
+        .find(|p| crate::path_key::same_place(std::path::Path::new(p), want));
+    found
 }
 
 /// Apply the full schema (base tables plus every additive migration) to
@@ -1715,6 +1770,11 @@ fn restrict_to_owner(root_dir: &camino::Utf8Path, db_path: &camino::Utf8Path) {
 
 #[cfg(test)]
 mod tests {
+    /// A path as `state.db` keeps it (`path_key::stored`; Unix: as given).
+    fn sp(p: &str) -> String {
+        crate::path_key::stored(std::path::Path::new(p))
+    }
+
     use super::*;
     use camino::Utf8Path;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1965,7 +2025,7 @@ mod tests {
             state
                 .pending_adopt_takeover_source("hello-world")
                 .expect("lookup should succeed"),
-            Some("/home/user/.agents/skills/hello-world".to_string())
+            Some(sp("/home/user/.agents/skills/hello-world"))
         );
 
         state
@@ -2005,7 +2065,7 @@ mod tests {
                 .pending_adopt_takeover_source("pdf")
                 .unwrap()
                 .as_deref(),
-            Some("/p")
+            Some(sp("/p").as_str())
         );
 
         // The legacy adopt flow re-records the slug: no auto-manage provenance.
@@ -2070,7 +2130,7 @@ mod tests {
             state
                 .pending_adopt_takeover_source("hello-world")
                 .expect("lookup should succeed"),
-            Some("/second/path".to_string()),
+            Some(sp("/second/path")),
             "the most recently recorded source_path should win"
         );
 

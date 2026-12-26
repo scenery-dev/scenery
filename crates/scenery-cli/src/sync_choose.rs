@@ -436,7 +436,15 @@ fn forget_hold(env: &ChooseEnv, item: &InventoryItem) {
     if let Err(e) = conn.execute(
         "DELETE FROM auto_manage_attempts \
          WHERE slug = ?1 AND source_path = ?2 AND status = 'held' AND reason = 'slug_collision'",
-        rusqlite::params![item.name, path.to_string_lossy()],
+        rusqlite::params![
+            item.name,
+            scenery_core::state::path_row_key(
+                &conn,
+                "auto_manage_attempts",
+                "source_path",
+                &path.to_string_lossy()
+            )
+        ],
     ) {
         tracing::warn!(error = %e, "sync choose: could not clear the set-aside copy's hold row");
     }

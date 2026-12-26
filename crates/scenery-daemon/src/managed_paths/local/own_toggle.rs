@@ -111,7 +111,7 @@ fn read_marker(conn: &Connection, path: &str) -> Option<MarkerSnap> {
         "SELECT installation_id, source_sha256, migrated_at, origin, skill_id, skill_uuid, \
                 tree_hash, hash_version \
          FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
-        [path],
+        [crate::managed_paths::marker::marker_key(conn, path)],
         |r| {
             Ok(MarkerSnap {
                 installation_id: r.get(0)?,

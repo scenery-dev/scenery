@@ -512,7 +512,7 @@ impl ManagedPathsPusher {
         let origin: Option<String> = conn
             .query_row(
                 "SELECT origin FROM managed_path_markers WHERE path = ?1",
-                [dir.to_string_lossy().to_string()],
+                [super::marker::marker_key(&conn, &dir.to_string_lossy())],
                 |r| r.get(0),
             )
             .optional()
@@ -984,7 +984,8 @@ impl ManagedPathsPusher {
             [slug],
             |r| r.get(0),
         );
-        matches!(src, Ok(s) if Path::new(&s) == path)
+        matches!(src, Ok(s) if Path::new(&s) == path
+            || scenery_core::path_key::same_place(Path::new(&s), path))
     }
 
     /// Remove a skill from `~/.agents/skills/<slug>/`, dropping its
@@ -1121,7 +1122,7 @@ impl ManagedPathsPusher {
                         marker_provenance(&c, &path_key),
                         c.query_row(
                             "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-                            [&path_key],
+                            [super::marker::marker_key(&c, &path_key)],
                             |r| r.get::<_, Option<String>>(0),
                         )
                         .ok()
@@ -1410,7 +1411,7 @@ impl ManagedPathsPusher {
         let baseline: Option<String> = conn
             .query_row(
                 "SELECT source_sha256 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
-                [&path_key],
+                [super::marker::marker_key(&conn, &path_key)],
                 |r| r.get(0),
             )
             .ok();
@@ -1600,7 +1601,7 @@ impl ManagedPathsPusher {
             return Ok(OrphanSweep::default());
         }
         let claude_json = resolve_claude_json()?;
-        let prefix = format!("{}:", claude_json.display());
+        let prefix = format!("{}:", scenery_core::path_key::stored(&claude_json));
 
         let conn = Connection::open(&self.db_path)
             .context("pusher: failed to open state DB for orphaned mcp lookup")?;
@@ -1765,7 +1766,7 @@ impl ManagedPathsPusher {
             // path+hash ownership check (F13) must keep recognising it.
             conn.execute(
                 "UPDATE managed_path_markers SET source_sha256 = ?1 WHERE path = ?2",
-                rusqlite::params![sha256, path],
+                rusqlite::params![sha256, super::marker::marker_key(&conn, path)],
             )
             .context("pusher: failed to refresh source_sha256 in managed_path_markers")?;
             // Update installation_id if provided.
@@ -1796,7 +1797,7 @@ impl ManagedPathsPusher {
         let n = conn
             .execute(
                 "DELETE FROM managed_path_markers WHERE path = ?1",
-                rusqlite::params![path],
+                rusqlite::params![super::marker::marker_key(&conn, path)],
             )
             .context("pusher: failed to delete managed_path_markers row")?;
         Ok(n > 0)

@@ -579,7 +579,7 @@ fn write_sidecar_from_row(conn: &Connection, canonical: &Path) -> anyhow::Result
         .query_row(
             "SELECT installation_id, source_sha256, migrated_at FROM managed_path_markers \
              WHERE path = ?1",
-            [&key],
+            [crate::managed_paths::marker::marker_key(conn, &key)],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?

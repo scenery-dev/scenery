@@ -3931,7 +3931,10 @@ async fn marker_present_for_slug(state: &Arc<AppState>, slug: &str) -> bool {
 fn marker_row_at(conn: &rusqlite::Connection, slug: &str, path: &str) -> bool {
     conn.query_row(
         "SELECT 1 FROM managed_path_markers WHERE kind = 'skill' AND slug = ?1 AND path = ?2 LIMIT 1",
-        rusqlite::params![slug, path],
+        rusqlite::params![
+            slug,
+            crate::managed_paths::marker::marker_key(conn, path)
+        ],
         |r| r.get::<_, i64>(0),
     )
     .is_ok()
