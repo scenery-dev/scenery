@@ -20,7 +20,7 @@ struct Env {
     home: PathBuf,
     state: AppState,
     pusher: ManagedPathsPusher,
-    prev: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     _lock: MutexGuard<'static, ()>,
 }
 
@@ -31,8 +31,7 @@ impl Env {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
         let state = AppState::bootstrap_in(root).unwrap();
         let pusher = ManagedPathsPusher::new(&state);
@@ -45,7 +44,7 @@ impl Env {
             home,
             state,
             pusher,
-            prev,
+            home_override,
             _lock: lock,
         };
         assert!(env.dir().join(SIDECAR).is_file() && env.has_row());
@@ -85,10 +84,7 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        match &self.prev {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
     }
 }
 

@@ -27,7 +27,7 @@ pub(crate) struct Signin {
     pub(crate) server: mockito::ServerGuard,
     pub(crate) controller: Arc<SyncController>,
     pub(crate) wire_kick: Arc<Notify>,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     _tmp: tempfile::TempDir,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
@@ -38,8 +38,7 @@ impl Signin {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let prev_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         std::env::remove_var("SCENERY_DISABLE_FILESYSTEM_RECONCILER");
         let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
         let state = Arc::new(AppState::bootstrap_in(root).unwrap());
@@ -75,7 +74,7 @@ impl Signin {
             server,
             controller,
             wire_kick,
-            prev_home,
+            home_override,
             _tmp: tmp,
             _lock: lock,
         }
@@ -126,10 +125,7 @@ impl Signin {
 
 impl Drop for Signin {
     fn drop(&mut self) {
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
     }
 }
 

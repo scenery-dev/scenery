@@ -10,7 +10,7 @@ pub(crate) struct Fixture {
     _tmp: tempfile::TempDir,
     pub(crate) home: PathBuf,
     pub(crate) tmpdir: PathBuf,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     prev_xdg: Option<std::ffi::OsString>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
@@ -21,11 +21,10 @@ impl Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
-        let prev_home = std::env::var_os("HOME");
         let prev_xdg = std::env::var_os("XDG_DATA_HOME");
         let tmpdir = tmp.path().join("tmpdir");
         fs::create_dir_all(&tmpdir).unwrap();
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         std::env::remove_var("XDG_DATA_HOME");
         for name in ["notes", "deploy"] {
             let dir = home.join(".agents/skills").join(name);
@@ -54,7 +53,7 @@ impl Fixture {
             _tmp: tmp,
             home,
             tmpdir,
-            prev_home,
+            home_override,
             prev_xdg,
             _lock: lock,
         }
@@ -80,10 +79,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
         match &self.prev_xdg {
             Some(v) => std::env::set_var("XDG_DATA_HOME", v),
             None => std::env::remove_var("XDG_DATA_HOME"),

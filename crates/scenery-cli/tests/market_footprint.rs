@@ -65,6 +65,7 @@ fn scenery(home: &Path, origin: &str, args: &[&str]) -> Output {
         .args(args)
         .env_clear()
         .env("HOME", home)
+        .env(scenery_core::home::TEST_HOME_ENV, home)
         .env("SCENERY_DISABLE_KEYCHAIN", "1")
         .env("SCENERY_REGISTRY_URL", "http://127.0.0.1:9")
         .env("SCENERY_MARKET_TEST_ORIGIN", origin)

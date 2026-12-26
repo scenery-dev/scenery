@@ -24,7 +24,7 @@ fn fx() -> Fx {
 /// `~` form of a path both come from it); restored on drop.
 struct HomeGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     prev_extra: Option<std::ffi::OsString>,
 }
 
@@ -34,20 +34,16 @@ fn home_guard(f: &Fx) -> HomeGuard {
         .unwrap_or_else(|e| e.into_inner());
     let g = HomeGuard {
         _lock: lock,
-        prev_home: std::env::var_os("HOME"),
+        home_override: Some(scenery_core::home::HomeOverride::set(&f.home)),
         prev_extra: std::env::var_os("SCENERY_EXTRA_SKILL_ROOTS"),
     };
-    std::env::set_var("HOME", &f.home);
     std::env::remove_var("SCENERY_EXTRA_SKILL_ROOTS");
     g
 }
 
 impl Drop for HomeGuard {
     fn drop(&mut self) {
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
         if let Some(v) = &self.prev_extra {
             std::env::set_var("SCENERY_EXTRA_SKILL_ROOTS", v);
         }

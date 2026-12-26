@@ -20,16 +20,13 @@ pub(crate) struct Fx {
 
 struct HomeGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     prev_extra: Option<std::ffi::OsString>,
 }
 
 impl Drop for HomeGuard {
     fn drop(&mut self) {
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
         if let Some(v) = &self.prev_extra {
             std::env::set_var("SCENERY_EXTRA_SKILL_ROOTS", v);
         }
@@ -50,10 +47,9 @@ pub(crate) fn fx(full_runner: bool) -> Fx {
     fs::create_dir_all(&home).unwrap();
     let guard = HomeGuard {
         _lock: lock,
-        prev_home: std::env::var_os("HOME"),
+        home_override: Some(scenery_core::home::HomeOverride::set(&home)),
         prev_extra: std::env::var_os("SCENERY_EXTRA_SKILL_ROOTS"),
     };
-    std::env::set_var("HOME", &home);
     std::env::remove_var("SCENERY_EXTRA_SKILL_ROOTS");
     let root = Utf8PathBuf::from_path_buf(home.join("data")).unwrap();
     let state = AppState::bootstrap_in(root.clone()).unwrap();

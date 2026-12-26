@@ -123,6 +123,7 @@ fn signal_revokes(sig: libc::c_int) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_scenery"))
         .args(["scan", "--once", "--login", "--registry-url", &url])
         .env("HOME", &home)
+        .env(scenery_core::home::TEST_HOME_ENV, &home)
         .env("TMPDIR", tmp.path())
         .env("SCENERY_NO_BROWSER", "1")
         .env("SCENERY_DISABLE_KEYCHAIN", "1")

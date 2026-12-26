@@ -2212,8 +2212,9 @@ mod tests {
 
     /// Serializes tests in this module that mutate process-global env
     /// vars (`SCENERY_MCP_HTTP_ALLOW_INSECURE_ISSUER`,
-    /// `SCENERY_TEST_DATA_DIR`).
-    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// `SCENERY_TEST_DATA_DIR`). The crate-wide lock, shared with the home
+    /// tests (a home override moves the data dir on Windows).
+    use crate::home::TEST_ENV_LOCK as ENV_MUTEX;
 
     /// Sets or removes one env var for one test and restores it on drop.
     /// Holds [`ENV_MUTEX`] for its whole life.

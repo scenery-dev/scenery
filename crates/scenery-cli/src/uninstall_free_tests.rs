@@ -10,23 +10,13 @@ use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, Rest
 use scenery_daemon::managed_paths::local::{manage_skill, SkillSource};
 use std::fs;
 
-/// Restores `HOME` when dropped (also on a panic).
-struct HomeGuard(Option<std::ffi::OsString>);
-
-impl Drop for HomeGuard {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
-    }
-}
+/// Restores the home when dropped (also on a panic).
+type HomeGuard = scenery_core::home::HomeOverride;
 
 /// A fake HOME with a bootstrapped `state.db` (no session, no agent).
 fn fake_home(label: &str) -> (PathBuf, AppState, HomeGuard) {
-    let guard = HomeGuard(std::env::var_os("HOME"));
     let home = temp_dir(label);
-    std::env::set_var("HOME", &home);
+    let guard = HomeGuard::set(&home);
     let state = AppState::bootstrap().unwrap();
     assert!(state.root_dir.as_std_path().starts_with(&home));
     (home, state, guard)

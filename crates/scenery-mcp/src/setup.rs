@@ -2130,13 +2130,9 @@ mod tests {
     /// value afterward even if `f` panics.
     fn with_fake_home<T>(fake_home: &std::path::Path, f: impl FnOnce() -> T) -> T {
         let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let original = std::env::var_os("HOME");
-        std::env::set_var("HOME", fake_home);
+        let home_override = scenery_core::home::HomeOverride::set(fake_home);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-        match original {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
         match result {
             Ok(v) => v,
             Err(e) => std::panic::resume_unwind(e),

@@ -15,7 +15,7 @@ pub(super) struct Env {
     pub(super) home: PathBuf,
     pub(super) state: AppState,
     _lock: std::sync::MutexGuard<'static, ()>,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
 }
 
 impl Env {
@@ -26,8 +26,7 @@ impl Env {
         fs::create_dir_all(&home).unwrap();
         // Belt and braces: nothing here reads HOME, but if it did it must
         // see the fixture.
-        let prev_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
         let state = AppState::bootstrap_in(root).unwrap();
         Self {
@@ -35,7 +34,7 @@ impl Env {
             home,
             state,
             _lock: lock,
-            prev_home,
+            home_override,
         }
     }
     pub(super) fn agents(&self, slug: &str) -> PathBuf {
@@ -66,10 +65,7 @@ impl Drop for Env {
     fn drop(&mut self) {
         // Trees with read-only directories must not strand the temp dir.
         let _ = remove_tree(self._tmp.path());
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
     }
 }
 

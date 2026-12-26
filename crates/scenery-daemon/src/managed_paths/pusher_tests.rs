@@ -103,8 +103,7 @@ fn remove_skill_is_idempotent() {
     let (pusher, _tmp) = make_pusher();
 
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let canonical = fake_home.path().join(".agents/skills/demo");
     let link = fake_home.path().join(".claude/skills/demo");
@@ -119,11 +118,7 @@ fn remove_skill_is_idempotent() {
     let gone_after_first = !canonical.exists() && !link.exists() && !link.is_symlink();
     let second = pusher.remove_skill("demo");
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     never_installed.expect("removing a slug that was never installed must be Ok");
     pushed.expect("push_skill setup must succeed");
@@ -437,19 +432,14 @@ fn push_skill_writes_canonical_and_links_claude() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let (pusher, _tmp) = make_pusher();
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = pusher.push_skill("demo", Some("inst-1"), b"---\nname: demo\n---\n", &[]);
 
     let canonical = fake_home.path().join(".agents/skills/demo");
     let link = fake_home.path().join(".claude/skills/demo");
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     result.unwrap();
     // Canonical is a real directory holding the content and the marker.
@@ -469,8 +459,7 @@ fn remove_skill_removes_canonical_and_link() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let (pusher, _tmp) = make_pusher();
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     pusher
         .push_skill("demo", None, b"---\nname: demo\n---\n", &[])
@@ -480,11 +469,7 @@ fn remove_skill_removes_canonical_and_link() {
     let canonical = fake_home.path().join(".agents/skills/demo");
     let link = fake_home.path().join(".claude/skills/demo");
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     result.unwrap();
     assert!(!canonical.exists());
@@ -523,8 +508,7 @@ fn push_skill_replaces_legacy_symlink_with_real_dir() {
     std::os::unix::fs::symlink(&target, &link_path).unwrap();
     assert!(link_path.is_symlink(), "test precondition: legacy symlink");
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = pusher.push_skill(
         "hello-world",
@@ -541,11 +525,7 @@ fn push_skill_replaces_legacy_symlink_with_real_dir() {
     let link_skill_md = std::fs::read(link_path.join("SKILL.md")).ok();
     let legacy_target_md = std::fs::read(target.join("SKILL.md")).unwrap();
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(was_ok, "push_skill must succeed even over a legacy symlink");
     assert!(
@@ -612,8 +592,7 @@ fn push_skill_leaves_a_pre_pivot_marked_dir_at_claude_path_alone() {
         "test precondition: a real directory, not a link"
     );
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let new_content = b"---\nname: legacy-real\n---\npost-pivot content\n";
     let result = pusher.push_skill("legacy-real", Some("inst-9"), new_content, &[]);
@@ -629,11 +608,7 @@ fn push_skill_leaves_a_pre_pivot_marked_dir_at_claude_path_alone() {
         .map(|(a, b)| a == b)
         .unwrap_or(false);
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(was_ok, "push_skill still succeeds: canonical copy is live");
     assert!(
@@ -683,19 +658,14 @@ fn push_skill_refuses_to_clobber_an_unmanaged_symlink_in_the_shared_root() {
     std::os::unix::fs::symlink(&user_checkout, &collision).unwrap();
     assert!(collision.is_symlink(), "test precondition");
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = pusher.push_skill("hello-world", Some("inst-1"), b"managed content", &[]);
 
     let still_a_symlink = collision.is_symlink();
     let target_md = fs::read(user_checkout.join("SKILL.md")).ok();
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(
         result.is_err(),
@@ -740,19 +710,14 @@ fn push_skill_replaces_a_managed_symlink_in_the_shared_root() {
     let canonical = agents_skills.join("hello-world");
     std::os::unix::fs::symlink(&managed_target, &canonical).unwrap();
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = pusher.push_skill("hello-world", Some("inst-1"), b"fresh managed content", &[]);
 
     let is_real_dir = canonical.is_dir() && !canonical.is_symlink();
     let md = fs::read(canonical.join("SKILL.md")).ok();
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     result.unwrap();
     assert!(
@@ -795,8 +760,7 @@ fn push_skill_refuses_to_clobber_an_unmanaged_real_dir_in_the_shared_root() {
         "test precondition: a real, unmanaged directory"
     );
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let push_result = pusher.push_skill("hello-world", Some("inst-1"), b"managed content", &[]);
 
@@ -811,11 +775,7 @@ fn push_skill_refuses_to_clobber_an_unmanaged_real_dir_in_the_shared_root() {
     let skill_md_after_remove = fs::read(collision.join("SKILL.md")).ok();
     let notes_md_after_remove = fs::read(collision.join("notes.md")).ok();
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(
         push_result.is_err(),
@@ -882,8 +842,7 @@ fn push_skill_refuses_to_clobber_an_unmanaged_real_dir_in_the_shared_root() {
 async fn push_adopted_discovery_noop_for_non_skill_kind() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let root = camino::Utf8PathBuf::from_path_buf(fake_home.path().join("vh-state")).unwrap();
     let state = std::sync::Arc::new(scenery_core::state::AppState::bootstrap_in(root).unwrap());
@@ -892,11 +851,7 @@ async fn push_adopted_discovery_noop_for_non_skill_kind() {
     // source_path doesn't exist.
     let result = push_adopted_discovery(&state, "foo", "plugin", "/nope").await;
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     assert!(result.is_ok(), "non-skill kind must noop OK");
 }
 
@@ -927,8 +882,7 @@ fn push_skill_is_noop_when_reconciler_disabled() {
 fn push_missing_active_skills_repushes_only_absent() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let tmp = tempfile::tempdir().unwrap();
     let db_path = camino::Utf8PathBuf::from_path_buf(tmp.path().join("state.db")).unwrap();
@@ -1002,11 +956,7 @@ fn push_missing_active_skills_repushes_only_absent() {
     let beta_untouched =
         fs::read(skills_dir.join("beta").join("SKILL.md")).unwrap() == b"preexisting";
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert_eq!(healed, 1, "only the missing 'alpha' must be re-pushed");
     assert!(
@@ -1037,8 +987,7 @@ fn local_dir_install_produces_readable_active_symlink_for_heal() {
 
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let state_root = tempfile::tempdir().unwrap();
     let state = scenery_core::state::AppState::bootstrap_in(
@@ -1057,11 +1006,7 @@ fn local_dir_install_produces_readable_active_symlink_for_heal() {
     let pusher = ManagedPathsPusher::new(&state);
     let healed = push_missing_active_skills(&state, &pusher);
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     let healed = healed.expect("heal pass should not error");
     assert_eq!(
@@ -1088,8 +1033,7 @@ fn push_skill_appends_managed_artifact_push_entry() {
 
     let fake_home = tempfile::tempdir().unwrap();
     fs::create_dir_all(fake_home.path().join(".claude").join("skills")).unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = pusher.push_skill(
         "journal-skill",
@@ -1098,11 +1042,7 @@ fn push_skill_appends_managed_artifact_push_entry() {
         &[],
     );
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     result.expect("push_skill should succeed");
 
     let journal =
@@ -1136,16 +1076,11 @@ fn push_mcp_appends_brokered_entry_when_flagged() {
 
     let fake_home = tempfile::tempdir().unwrap();
     fs::create_dir_all(fake_home.path()).unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = pusher.push_mcp("slack-mcp", Some("inst-mcp-1"), true);
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     result.expect("push_mcp should succeed");
 
     let journal =
@@ -1168,16 +1103,11 @@ fn push_mcp_appends_managed_entry_when_not_brokered() {
 
     let fake_home = tempfile::tempdir().unwrap();
     fs::create_dir_all(fake_home.path()).unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = pusher.push_mcp("local-tool", None, false);
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     result.expect("push_mcp should succeed");
 
     let journal =
@@ -1232,8 +1162,7 @@ fn remove_skill_keeps_row_when_directory_removal_fails() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let (pusher, _tmp) = make_pusher();
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     pusher
         .push_skill("demo", None, b"---\nname: demo\n---\n", &[])
@@ -1244,11 +1173,7 @@ fn remove_skill_keeps_row_when_directory_removal_fails() {
     let result = pusher.remove_skill("demo");
     fs::set_permissions(&canonical, fs::Permissions::from_mode(0o755)).unwrap();
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(result.is_err(), "removal must report the failure");
     assert!(
@@ -1267,8 +1192,7 @@ fn remove_skill_finishes_a_half_removed_dir_tracked_by_its_row() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let (pusher, _tmp) = make_pusher();
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     pusher
         .push_skill("demo", None, b"---\nname: demo\n---\n", &[])
@@ -1277,11 +1201,7 @@ fn remove_skill_finishes_a_half_removed_dir_tracked_by_its_row() {
     fs::remove_file(canonical.join(".scenery-managed.json")).unwrap();
     let result = pusher.remove_skill("demo");
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     result.unwrap();
     assert!(!canonical.exists());
@@ -1297,8 +1217,7 @@ fn push_skill_repush_refreshes_row_hash() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let (pusher, _tmp) = make_pusher();
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     pusher
         .push_skill("demo", None, b"---\nname: demo\n---\nv1", &[])
@@ -1308,11 +1227,7 @@ fn push_skill_repush_refreshes_row_hash() {
         .unwrap();
     let canonical = fake_home.path().join(".agents/skills/demo");
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert_eq!(
         row_for(&pusher, &canonical).as_deref(),
@@ -1338,14 +1253,9 @@ fn canonical_projection_present_needs_skill_md_and_marker() {
 fn with_fake_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
     let _g = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", home.path());
+    let home_override = scenery_core::home::HomeOverride::set(home.path());
     let r = f(home.path());
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     r
 }
 
@@ -1534,16 +1444,11 @@ fn push_skill_adopting_in_place_converts_unmanaged_dir_and_links_claude() {
     fs::write(dir.join("SKILL.md"), b"the user's own SKILL.md").unwrap();
     fs::write(dir.join("stale.md"), b"stale user file").unwrap();
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let refused = pusher.push_skill("hello-world", Some("inst-1"), b"published", &[]);
     let adopted =
         pusher.push_skill_adopting_in_place("hello-world", Some("inst-1"), b"published", &[]);
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(refused.is_err(), "non-adopt push must still refuse");
     let outcome = adopted.expect("adopt in place must succeed");
@@ -1900,14 +1805,9 @@ fn push_skill_refuses_a_real_dir_with_a_forged_marker_and_no_row() {
     fs::write(canonical.join("SKILL.md"), b"third-party skill").unwrap();
     fs::write(canonical.join(".scenery-managed.json"), FORGED).unwrap();
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let result = pusher.push_skill("pdf", Some("inst-1"), b"---\nname: pdf\n---\n", &[]);
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(result.is_err(), "a forged marker must not unlock a write");
     assert_eq!(
@@ -1941,14 +1841,9 @@ fn push_skill_refuses_a_legacy_row_with_no_provenance() {
     .unwrap();
     drop(conn);
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let result = pusher.push_skill("pdf", Some("inst-1"), b"---\nname: pdf\n---\n", &[]);
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(result.is_err(), "a legacy row proves nothing: refuse");
     assert_eq!(
@@ -1967,14 +1862,9 @@ fn remove_skill_leaves_a_forged_marker_dir_with_no_row() {
     fs::write(canonical.join("SKILL.md"), b"third-party skill").unwrap();
     fs::write(canonical.join(".scenery-managed.json"), FORGED).unwrap();
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let result = pusher.remove_skill("pdf");
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     result.unwrap();
     assert!(
@@ -2000,14 +1890,9 @@ fn push_skill_replaces_a_copy_at_the_claude_path_that_the_row_vouches_for() {
     fs::create_dir_all(&link).unwrap();
     fs::write(link.join("SKILL.md"), md).unwrap();
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let result = pusher.push_skill("demo", Some("inst-1"), md, &[]);
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     result.unwrap();
     assert!(
@@ -2017,14 +1902,9 @@ fn push_skill_replaces_a_copy_at_the_claude_path_that_the_row_vouches_for() {
 }
 
 fn with_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", home);
+    let home_override = scenery_core::home::HomeOverride::set(home);
     let out = f();
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     out
 }
 
@@ -2340,19 +2220,14 @@ fn push_skill_refuses_case_twin_files_before_writing_anything() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let (pusher, _tmp) = make_pusher();
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let files = vec![
         ("prompts/A.md".to_string(), b"1".to_vec()),
         ("prompts/a.md".to_string(), b"2".to_vec()),
     ];
     let result = pusher.push_skill("demo", Some("inst-1"), b"---\nname: demo\n---\n", &files);
     let exists = fake_home.path().join(".agents/skills/demo").exists();
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     let err = result.unwrap_err();
     assert!(format!("{err:#}").contains("case-insensitive"), "{err:#}");
     assert!(!exists, "nothing may be written");

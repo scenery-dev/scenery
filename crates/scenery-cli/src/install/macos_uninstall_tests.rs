@@ -334,7 +334,7 @@ fn stand_down_removes_only_our_user_plist() {
 
 /// Sets `HOME` (and turns the keychain off) for the test; restores both.
 struct HomeEnv {
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     prev_keychain: Option<std::ffi::OsString>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
@@ -344,12 +344,11 @@ impl HomeEnv {
         let lock = crate::HOME_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let prev_home = std::env::var_os("HOME");
         let prev_keychain = std::env::var_os("SCENERY_DISABLE_KEYCHAIN");
-        std::env::set_var("HOME", home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(home));
         std::env::set_var("SCENERY_DISABLE_KEYCHAIN", "1");
         Self {
-            prev_home,
+            home_override,
             prev_keychain,
             _lock: lock,
         }
@@ -358,10 +357,7 @@ impl HomeEnv {
 
 impl Drop for HomeEnv {
     fn drop(&mut self) {
-        match self.prev_home.take() {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
         match self.prev_keychain.take() {
             Some(v) => std::env::set_var("SCENERY_DISABLE_KEYCHAIN", v),
             None => std::env::remove_var("SCENERY_DISABLE_KEYCHAIN"),

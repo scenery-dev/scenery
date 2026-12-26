@@ -2321,13 +2321,9 @@ mod tests {
     /// value afterward even if `f` panics.
     pub(super) fn with_fake_home<T>(fake_home: &Path, f: impl FnOnce() -> T) -> T {
         let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let original = std::env::var_os("HOME");
-        std::env::set_var("HOME", fake_home);
+        let home_override = scenery_core::home::HomeOverride::set(fake_home);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-        match original {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
         match result {
             Ok(v) => v,
             Err(e) => std::panic::resume_unwind(e),
@@ -2349,9 +2345,8 @@ mod tests {
 
         let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = temp_dir("sign-out-deprovision");
-        let original_home = std::env::var_os("HOME");
         let original_keychain = std::env::var_os("SCENERY_DISABLE_KEYCHAIN");
-        std::env::set_var("HOME", &tmp);
+        let home_override = scenery_core::home::HomeOverride::set(&tmp);
         std::env::set_var("SCENERY_DISABLE_KEYCHAIN", "1");
 
         let mut server = mockito::Server::new_async().await;
@@ -2397,10 +2392,7 @@ mod tests {
         }
         .await;
 
-        match original_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
         match original_keychain {
             Some(v) => std::env::set_var("SCENERY_DISABLE_KEYCHAIN", v),
             None => std::env::remove_var("SCENERY_DISABLE_KEYCHAIN"),
@@ -2424,9 +2416,8 @@ mod tests {
 
         let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = temp_dir("sign-out-everywhere");
-        let original_home = std::env::var_os("HOME");
         let original_keychain = std::env::var_os("SCENERY_DISABLE_KEYCHAIN");
-        std::env::set_var("HOME", &tmp);
+        let home_override = scenery_core::home::HomeOverride::set(&tmp);
         std::env::set_var("SCENERY_DISABLE_KEYCHAIN", "1");
 
         let mut report = RestoreReport::default();
@@ -2445,10 +2436,7 @@ mod tests {
         }
         .await;
 
-        match original_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
         match original_keychain {
             Some(v) => std::env::set_var("SCENERY_DISABLE_KEYCHAIN", v),
             None => std::env::remove_var("SCENERY_DISABLE_KEYCHAIN"),
@@ -2484,8 +2472,7 @@ mod tests {
     async fn auth_logout_clears_device_session_state() {
         let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = temp_dir("auth-logout-clears-session");
-        let original = std::env::var_os("HOME");
-        std::env::set_var("HOME", &tmp);
+        let home_override = scenery_core::home::HomeOverride::set(&tmp);
 
         // Collected as plain values (no `.expect`/`unwrap` panics) inside
         // this block, so HOME is restored below unconditionally before any
@@ -2507,10 +2494,7 @@ mod tests {
         }
         .await;
 
-        match original {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
         let _ = fs::remove_dir_all(&tmp);
 
         let (device_id, device_uuid, mcp_user_id) = outcome.expect("test body should succeed");
@@ -2574,8 +2558,7 @@ mod tests {
     ) -> (i32, crate::SignOutReport, bool, i64) {
         let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = temp_dir(label);
-        let original = std::env::var_os("HOME");
-        std::env::set_var("HOME", &tmp);
+        let home_override = scenery_core::home::HomeOverride::set(&tmp);
         scenery_core::auth::set_test_keychain(url, Some(kc.clone()));
 
         let outcome: anyhow::Result<(i32, crate::SignOutReport, i64)> = async {
@@ -2593,10 +2576,7 @@ mod tests {
         .await;
 
         scenery_core::auth::set_test_keychain(url, None);
-        match original {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
         let _ = fs::remove_dir_all(&tmp);
         let (code, report, rows) = outcome.expect("test body should succeed");
         let deleted = kc.deleted.load(std::sync::atomic::Ordering::SeqCst);
@@ -3888,9 +3868,8 @@ mod tests {
         let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = temp_dir(label);
         let report_dir = temp_dir(&format!("{label}-report"));
-        let original_home = std::env::var_os("HOME");
         let original_keychain = std::env::var_os("SCENERY_DISABLE_KEYCHAIN");
-        std::env::set_var("HOME", &tmp);
+        let home_override = scenery_core::home::HomeOverride::set(&tmp);
         std::env::set_var("SCENERY_DISABLE_KEYCHAIN", "1");
 
         let mut server = mockito::Server::new_async().await;
@@ -3951,10 +3930,7 @@ mod tests {
         let has_scenery = cfg.contains("\"scenery\"");
         let keeps_own = cfg.contains("my-own-server");
 
-        match original_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
         match original_keychain {
             Some(v) => std::env::set_var("SCENERY_DISABLE_KEYCHAIN", v),
             None => std::env::remove_var("SCENERY_DISABLE_KEYCHAIN"),
@@ -3998,8 +3974,7 @@ mod tests {
         let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let fake_home = temp_dir("dry-run");
         let report_dir = temp_dir("dry-run-report");
-        let original_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", &fake_home);
+        let home_override = scenery_core::home::HomeOverride::set(&fake_home);
 
         let config_path = fake_home.join(".claude.json");
         let original_content = serde_json::to_string_pretty(&serde_json::json!({
@@ -4034,11 +4009,7 @@ mod tests {
         })
         .await;
 
-        if let Some(v) = original_home {
-            std::env::set_var("HOME", v);
-        } else {
-            std::env::remove_var("HOME");
-        }
+        drop(home_override);
 
         assert!(result.is_ok(), "dry-run must succeed: {result:?}");
         assert_eq!(

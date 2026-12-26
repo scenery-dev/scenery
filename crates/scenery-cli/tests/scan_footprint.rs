@@ -75,6 +75,7 @@ fn run_scan(home: &Path, tmpdir: &Path, registry: &str, dry_run: bool) -> u32 {
         .stdout(fs::File::create(&out_path).unwrap())
         .stderr(fs::File::create(&err_path).unwrap())
         .env("HOME", home)
+        .env(scenery_core::home::TEST_HOME_ENV, home)
         .env("TMPDIR", tmpdir)
         .env("SCENERY_DISABLE_KEYCHAIN", "1")
         .env("SCENERY_SCAN_TOKEN", TOKEN)

@@ -1265,8 +1265,7 @@ async fn legacy_discovery_events_do_nothing() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", home.path());
+    let home_override = scenery_core::home::HomeOverride::set(home.path());
 
     let (state, _tmp) = bootstrap_state();
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
@@ -1286,11 +1285,7 @@ async fn legacy_discovery_events_do_nothing() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let copied = home.path().join(".agents/skills/legacy").exists();
 
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     assert!(!copied, "a legacy adopt event must not copy anything");
 }
 

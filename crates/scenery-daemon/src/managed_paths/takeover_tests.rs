@@ -51,26 +51,23 @@ fn extra_root_source(fake_home: &Path, slug: &str) -> std::path::PathBuf {
 }
 
 struct HomeGuard {
-    prev: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 impl HomeGuard {
     fn set(path: &Path) -> Self {
         let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", path);
-        Self { prev, _lock: lock }
+        Self {
+            home_override: Some(scenery_core::home::HomeOverride::set(path)),
+            _lock: lock,
+        }
     }
 }
 
 impl Drop for HomeGuard {
     fn drop(&mut self) {
-        if let Some(v) = &self.prev {
-            std::env::set_var("HOME", v);
-        } else {
-            std::env::remove_var("HOME");
-        }
+        drop(self.home_override.take());
     }
 }
 

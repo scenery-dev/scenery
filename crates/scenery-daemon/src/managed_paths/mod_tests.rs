@@ -24,8 +24,7 @@ fn managed_paths_reconciler_new_succeeds() {
 async fn startup_migration_leaves_tracked_and_auto_managed_skills_alone_across_restarts() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", home.path());
+    let home_override = scenery_core::home::HomeOverride::set(home.path());
 
     let root = camino::Utf8PathBuf::from_path_buf(home.path().join("state")).unwrap();
     std::fs::create_dir_all(&root).unwrap();
@@ -97,10 +96,7 @@ async fn startup_migration_leaves_tracked_and_auto_managed_skills_alone_across_r
     assert!(!tracked.join(".scenery-managed.json").exists());
     assert!(!loose.join(".scenery-managed.json").exists());
 
-    match prev {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
 }
 
 /// A marketplace Scenery made for a linked repo is never offered for
@@ -110,8 +106,7 @@ async fn startup_migration_leaves_tracked_and_auto_managed_skills_alone_across_r
 async fn startup_migration_skips_scenery_made_marketplace_even_without_a_readable_state_db() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", home.path());
+    let home_override = scenery_core::home::HomeOverride::set(home.path());
     let root = camino::Utf8PathBuf::from_path_buf(home.path().join("state")).unwrap();
     std::fs::create_dir_all(&root).unwrap();
     let state = Arc::new(AppState::bootstrap_in(root).unwrap());
@@ -148,10 +143,7 @@ async fn startup_migration_skips_scenery_made_marketplace_even_without_a_readabl
     assert!(!home.path().join(".claude/.scenery-backup").exists());
     assert!(!mp.join("plugins/tool/.scenery-managed.json").exists());
 
-    match prev {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
 }
 
 // ── Scenery's own linked-repo marketplaces ────────────────────────────────────

@@ -249,15 +249,12 @@ struct World {
     registry: Arc<RegistryClient>,
     audit: SqliteAuditBuffer,
     edit_target: PathBuf,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
 }
 
 impl Drop for World {
     fn drop(&mut self) {
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
     }
 }
 
@@ -265,8 +262,7 @@ fn build_world(n: usize) -> World {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
+    let home_override = Some(scenery_core::home::HomeOverride::set(&home));
     std::env::set_var("SCENERY_DISABLE_KEYCHAIN", "1");
     let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
     // SCENERY_BENCH_COPY_STATE: a copy of a real device's state.db (markers,
@@ -402,7 +398,7 @@ fn build_world(n: usize) -> World {
         registry,
         audit,
         edit_target,
-        prev_home,
+        home_override,
     }
 }
 

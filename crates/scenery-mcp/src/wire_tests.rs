@@ -49,13 +49,9 @@ fn temp_home(label: &str) -> PathBuf {
 /// `write_mcp_entry` appends to never touches the real data dir.
 fn with_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
     let _g = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let orig = std::env::var_os("HOME");
-    std::env::set_var("HOME", home);
+    let home_override = scenery_core::home::HomeOverride::set(home);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    match orig {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
     match r {
         Ok(v) => v,
         Err(e) => std::panic::resume_unwind(e),

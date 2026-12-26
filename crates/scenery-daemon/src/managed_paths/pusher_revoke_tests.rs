@@ -58,13 +58,9 @@ fn edited_skill_with_broken_backups() -> (
 
 fn with_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", home);
+    let home_override = scenery_core::home::HomeOverride::set(home);
     let out = f();
-    match prev {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
     out
 }
 

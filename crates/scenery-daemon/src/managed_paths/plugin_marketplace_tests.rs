@@ -30,8 +30,7 @@ fn bundle() -> PluginBundle {
 fn install_plugin_bundle_writes_full_state() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = install_plugin_bundle(&bundle());
 
@@ -68,11 +67,7 @@ fn install_plugin_bundle_writes_full_state() {
     let extra_mkt_ok =
         read(&settings)["extraKnownMarketplaces"]["scenery"]["source"]["source"] == "directory";
 
-    if let Some(v) = prev.clone() {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(result.is_ok(), "install must succeed");
     assert!(plugin_json_ok, "plugin.json with name");
@@ -95,8 +90,7 @@ fn install_plugin_bundle_writes_full_state() {
 fn install_plugin_bundle_writes_imported_file_tree_verbatim() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let b = PluginBundle {
         slug: "caveman".to_string(),
@@ -137,11 +131,7 @@ fn install_plugin_bundle_writes_imported_file_tree_verbatim() {
     let cache_ok = h
         .join(".claude/plugins/cache/scenery/caveman/0.1.0/commands/caveman.toml")
         .exists();
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(result.is_ok(), "install must succeed");
     assert!(pj_ok, "mirrored plugin.json written");
@@ -159,8 +149,7 @@ fn install_plugin_bundle_rejects_absolute_and_traversal_file_keys() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
     let victim = fake_home.path().join("victim.txt");
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let mk = |rel: String| PluginBundle {
         slug: "evil".to_string(),
@@ -176,11 +165,7 @@ fn install_plugin_bundle_rejects_absolute_and_traversal_file_keys() {
     let climbing = install_plugin_bundle(&mk("../../victim.txt".to_string()));
     let dotted = install_plugin_bundle(&mk("docs/a..b.md".to_string()));
 
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     assert!(absolute.is_err(), "absolute key must abort the install");
     assert!(climbing.is_err(), "`..` key must abort the install");
     assert!(
@@ -199,8 +184,7 @@ fn install_plugin_bundle_keeps_executable_files_executable() {
     use std::os::unix::fs::PermissionsExt;
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let b = PluginBundle {
         slug: "hooky".to_string(),
@@ -235,11 +219,7 @@ fn install_plugin_bundle_keeps_executable_files_executable() {
     let cache_hook = mode(".claude/plugins/cache/scenery/hooky/1.0.0/hooks/check.sh");
     let readme = mode(".claude/plugins/marketplaces/scenery/plugins/hooky/README.md");
 
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(result.is_ok(), "install must succeed: {result:?}");
     assert_eq!(
@@ -263,8 +243,7 @@ fn install_plugin_bundle_keeps_executable_files_executable() {
 fn install_then_uninstall_is_clean_and_preserves_other_marketplaces() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let h = fake_home.path();
 
     // Seed a pre-existing foreign marketplace + enabled plugin that must survive.
@@ -299,11 +278,7 @@ fn install_then_uninstall_is_clean_and_preserves_other_marketplaces() {
     let theme_kept = s["theme"] == "dark";
     let foreign_mkt_kept = read(&known)["official"]["source"]["source"] == "github";
 
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(plugin_dir_gone, "plugin source dir removed");
     assert!(cache_gone, "cache removed");
@@ -321,8 +296,7 @@ fn install_then_uninstall_is_clean_and_preserves_other_marketplaces() {
 fn install_plugin_bundle_refuses_traversal_in_version_or_slug() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let h = fake_home.path();
 
     // A user directory outside the plugin cache that must survive.
@@ -346,11 +320,7 @@ fn install_plugin_bundle_refuses_traversal_in_version_or_slug() {
         .join(".claude/plugins/marketplaces/scenery/plugins/superpowers")
         .exists();
 
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(version_result.is_err(), "traversal version must be refused");
     assert!(slug_result.is_err(), "traversal slug must be refused");
@@ -374,8 +344,7 @@ fn install_plugin_bundle_refuses_traversal_in_version_or_slug() {
 fn uninstall_plugin_bundle_refuses_traversal_in_slug() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let h = fake_home.path();
 
     install_plugin_bundle(&bundle()).unwrap();
@@ -391,11 +360,7 @@ fn uninstall_plugin_bundle_refuses_traversal_in_slug() {
         .join(".claude/plugins/cache/scenery/superpowers/5.0.7")
         .exists();
 
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(
         results.iter().all(|r| r.is_err()),
@@ -411,8 +376,7 @@ fn uninstall_plugin_bundle_refuses_traversal_in_slug() {
 fn uninstall_plugin_bundle_runs_every_step_when_installed_plugins_is_corrupt() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let h = fake_home.path();
 
     install_plugin_bundle(&bundle()).unwrap();
@@ -427,11 +391,7 @@ fn uninstall_plugin_bundle_runs_every_step_when_installed_plugins_is_corrupt() {
             .unwrap();
     let still_has_state = plugin_has_local_state("superpowers");
 
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(result.is_err(), "the corrupt file must be reported");
     assert_eq!(
@@ -454,19 +414,14 @@ fn uninstall_plugin_bundle_runs_every_step_when_installed_plugins_is_corrupt() {
 fn plugin_has_local_state_is_false_for_missing_or_blank_user_files() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
     let h = fake_home.path();
 
     std::fs::create_dir_all(h.join(".claude/plugins")).unwrap();
     std::fs::write(h.join(".claude/plugins/installed_plugins.json"), "  \n").unwrap();
     let blank = plugin_has_local_state("superpowers");
 
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     assert!(!blank.unwrap());
 }
 
@@ -498,14 +453,9 @@ fn single_path_component_check_accepts_versions_and_rejects_traversal() {
 fn with_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", home.path());
+    let home_override = scenery_core::home::HomeOverride::set(home.path());
     let r = f(home.path());
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     r
 }
 
@@ -558,8 +508,7 @@ fn bundled_skill_scripts_stay_executable() {
     use std::os::unix::fs::PermissionsExt;
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let mut b = bundle();
     b.skills[0].files = vec![
@@ -582,11 +531,7 @@ fn bundled_skill_scripts_stay_executable() {
         ".claude/plugins/marketplaces/scenery/plugins/superpowers/skills/tdd/references/guide.md",
     );
 
-    if let Some(v) = prev {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(result.is_ok(), "install must succeed: {result:?}");
     assert_eq!(src & 0o111, 0o111, "script executable in the source");

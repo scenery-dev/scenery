@@ -13,7 +13,7 @@ const SECRET: &str = "s3cr3t-arg-value-zzz";
 struct Fixture {
     _tmp: tempfile::TempDir,
     home: PathBuf,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     prev_xdg: Option<std::ffi::OsString>,
     prev_extra: Option<std::ffi::OsString>,
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -25,16 +25,15 @@ impl Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
-        let prev_home = std::env::var_os("HOME");
         let prev_xdg = std::env::var_os("XDG_DATA_HOME");
         let prev_extra = std::env::var_os("SCENERY_EXTRA_SKILL_ROOTS");
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         std::env::remove_var("XDG_DATA_HOME");
         std::env::remove_var("SCENERY_EXTRA_SKILL_ROOTS");
         Self {
             _tmp: tmp,
             home,
-            prev_home,
+            home_override,
             prev_xdg,
             prev_extra,
             _lock: lock,
@@ -52,7 +51,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        restore("HOME", &self.prev_home);
+        drop(self.home_override.take());
         restore("XDG_DATA_HOME", &self.prev_xdg);
         restore("SCENERY_EXTRA_SKILL_ROOTS", &self.prev_extra);
     }

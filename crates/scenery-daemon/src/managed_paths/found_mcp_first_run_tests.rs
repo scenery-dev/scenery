@@ -11,7 +11,7 @@ struct Home {
     _tmp: tempfile::TempDir,
     home: PathBuf,
     state: Arc<AppState>,
-    prev: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -21,15 +21,14 @@ impl Home {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
         let state = Arc::new(AppState::bootstrap_in(root).unwrap());
         Self {
             _tmp: tmp,
             home,
             state,
-            prev,
+            home_override,
             _lock: lock,
         }
     }
@@ -37,10 +36,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        match &self.prev {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
     }
 }
 

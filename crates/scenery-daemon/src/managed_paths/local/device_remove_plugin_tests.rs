@@ -33,16 +33,13 @@ struct Fx {
     tmp: tempfile::TempDir,
     home: PathBuf,
     state: AppState,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Drop for Fx {
     fn drop(&mut self) {
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
     }
 }
 
@@ -54,8 +51,7 @@ fn installed() -> Fx {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
+    let home_override = Some(scenery_core::home::HomeOverride::set(&home));
     let state = AppState::bootstrap_in(
         camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap(),
     )
@@ -106,7 +102,7 @@ fn installed() -> Fx {
         tmp,
         home,
         state,
-        prev_home,
+        home_override,
         _lock: lock,
     }
 }

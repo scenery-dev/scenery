@@ -19,7 +19,7 @@ const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 struct Fixture {
     tmp: tempfile::TempDir,
     home: PathBuf,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     prev_xdg: Option<std::ffi::OsString>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
@@ -29,9 +29,8 @@ impl Fixture {
         let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
-        let prev_home = std::env::var_os("HOME");
         let prev_xdg = std::env::var_os("XDG_DATA_HOME");
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         // The state dir must resolve under this HOME on Linux too.
         std::env::remove_var("XDG_DATA_HOME");
 
@@ -50,7 +49,7 @@ impl Fixture {
         Self {
             tmp,
             home,
-            prev_home,
+            home_override,
             prev_xdg,
             _lock: lock,
         }
@@ -63,7 +62,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        restore("HOME", &self.prev_home);
+        drop(self.home_override.take());
         restore("XDG_DATA_HOME", &self.prev_xdg);
     }
 }

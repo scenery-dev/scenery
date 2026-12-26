@@ -119,6 +119,7 @@ fn assert_refused(cases: &[&[&str]]) {
         let out = Command::new(env!("CARGO_BIN_EXE_scenery"))
             .args(*args)
             .env("HOME", home.path())
+            .env(scenery_core::home::TEST_HOME_ENV, home.path())
             .env("USERPROFILE", home.path())
             .env("SCENERY_TEST_DATA_DIR", &root)
             .env("SCENERY_DISABLE_KEYCHAIN", "1")

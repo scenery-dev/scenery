@@ -103,16 +103,11 @@ fn link_dir_replaces_its_own_prior_copy_materialisation() {
     .unwrap();
 
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = link_dir(&canonical, &link_path, true);
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     let mode = result.unwrap();
     assert_eq!(mode, LinkMode::Symlink);
@@ -157,18 +152,13 @@ fn link_dir_does_not_churn_backups_when_the_copy_already_matches_canonical() {
     fs::write(link_path.join(".scenery-managed.json"), MARKER).unwrap();
 
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let modes: Vec<_> = (0..5)
         .map(|_| link_dir(&canonical, &link_path, true).unwrap())
         .collect();
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(
         modes.iter().all(|m| *m == LinkMode::Copy),
@@ -204,16 +194,11 @@ fn link_dir_still_replaces_a_copy_that_has_diverged() {
     fs::write(link_path.join(".scenery-managed.json"), MARKER).unwrap();
 
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = link_dir(&canonical, &link_path, true);
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert_eq!(result.unwrap(), LinkMode::Symlink);
     assert!(link_is_intact(&canonical, &link_path).unwrap());
@@ -240,16 +225,11 @@ fn link_dir_treats_a_copy_with_an_extra_file_as_diverged() {
     fs::write(link_path.join("extra.txt"), b"only in the copy").unwrap();
 
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = link_dir(&canonical, &link_path, true);
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert_eq!(result.unwrap(), LinkMode::Symlink);
     let backed_up =
@@ -296,16 +276,11 @@ fn link_dir_refuses_to_remove_when_the_backup_cannot_be_made() {
     let not_a_dir = blocker.path().join("home-is-a-file");
     fs::write(&not_a_dir, b"x").unwrap();
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &not_a_dir);
+    let home_override = scenery_core::home::HomeOverride::set(&not_a_dir);
 
     let result = link_dir(&canonical, &link_path, true);
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(result.is_err(), "backup failure must abort the removal");
     assert_eq!(
@@ -404,8 +379,7 @@ fn unlink_dir_backs_up_a_managed_real_dir_before_removing_it() {
 
     let fake_home = tmp.path().join("home");
     fs::create_dir_all(&fake_home).unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &fake_home);
+    let home_override = scenery_core::home::HomeOverride::set(&fake_home);
 
     fs::create_dir_all(&link_path).unwrap();
     fs::write(link_path.join("SKILL.md"), b"a copy-mode materialisation").unwrap();
@@ -423,11 +397,7 @@ fn unlink_dir_backs_up_a_managed_real_dir_before_removing_it() {
         })
         .unwrap_or_default();
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     result.unwrap();
     assert!(!link_path.exists(), "the managed copy must be removed");

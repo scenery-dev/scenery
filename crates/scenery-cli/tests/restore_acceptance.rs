@@ -202,6 +202,7 @@ impl World {
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
+            .env(scenery_core::home::TEST_HOME_ENV, &self.home)
             .env("SCENERY_DISABLE_KEYCHAIN", "1")
             .env("SCENERY_REGISTRY_URL", "http://127.0.0.1:9")
             .env("SCENERY_MARKET_TEST_ORIGIN", self.server.url())

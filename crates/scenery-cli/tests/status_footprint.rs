@@ -47,6 +47,7 @@ fn scenery(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_scenery"))
         .args(args)
         .env("HOME", home)
+        .env(scenery_core::home::TEST_HOME_ENV, home)
         .env("SCENERY_DISABLE_KEYCHAIN", "1")
         .env("SCENERY_REGISTRY_URL", "http://127.0.0.1:9")
         .env_remove("XDG_DATA_HOME")

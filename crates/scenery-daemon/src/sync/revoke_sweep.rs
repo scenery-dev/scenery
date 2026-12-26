@@ -338,7 +338,7 @@ fn watched(root_dir: &Path) -> Vec<(PathBuf, bool)> {
     ] {
         out.push((home.join(d), deep));
     }
-    if !test_home::is_set() {
+    if watch_extra_roots() {
         for r in crate::managed_paths::discoveries::extra_roots() {
             out.push((r, true));
         }
@@ -348,44 +348,14 @@ fn watched(root_dir: &Path) -> Vec<(PathBuf, bool)> {
 
 /// The home folder the fingerprint watches.
 fn watch_home() -> Option<PathBuf> {
-    test_home::get().or_else(dirs::home_dir)
+    scenery_core::home::home_dir()
 }
 
-/// Windows tests: `dirs::home_dir` reads the profile folder whatever `HOME`
-/// says, so a test points the walk at a temp folder here instead (this
-/// thread only; `plan` runs on the caller's thread). Off Windows and outside
-/// tests this is always unset.
-#[cfg(all(test, windows))]
-pub(super) mod test_home {
-    use std::cell::RefCell;
-    use std::path::PathBuf;
-
-    thread_local! {
-        static HOME: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    }
-
-    pub(in crate::sync) fn set(p: Option<PathBuf>) {
-        HOME.with(|h| *h.borrow_mut() = p);
-    }
-
-    pub(super) fn get() -> Option<PathBuf> {
-        HOME.with(|h| h.borrow().clone())
-    }
-
-    pub(super) fn is_set() -> bool {
-        HOME.with(|h| h.borrow().is_some())
-    }
-}
-
-#[cfg(not(all(test, windows)))]
-mod test_home {
-    pub(super) fn get() -> Option<std::path::PathBuf> {
-        None
-    }
-
-    pub(super) fn is_set() -> bool {
-        false
-    }
+/// Windows tests: `extra_roots` still reads the real profile folder, which
+/// a test home does not move there, so a test home leaves those roots out.
+/// Off Windows and outside tests the extra roots are always watched.
+fn watch_extra_roots() -> bool {
+    !(cfg!(all(test, windows)) && std::env::var_os(scenery_core::home::TEST_HOME_ENV).is_some())
 }
 
 /// One `(path, digest)` per watched root. When the walk could not see

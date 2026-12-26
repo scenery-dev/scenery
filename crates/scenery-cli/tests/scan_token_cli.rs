@@ -52,6 +52,7 @@ fn run_scan(use_file: bool) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_scenery"));
     cmd.args(["scan", "--once", "--registry-url", &server.url()])
         .env("HOME", &home)
+        .env(scenery_core::home::TEST_HOME_ENV, &home)
         .env("TMPDIR", &tmpdir)
         .env("RUST_LOG", "trace")
         .env("SCENERY_DISABLE_KEYCHAIN", "1")

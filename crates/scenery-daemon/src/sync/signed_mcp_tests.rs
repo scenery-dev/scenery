@@ -11,7 +11,7 @@ const REG: &str = "http://127.0.0.1:9";
 
 struct Home {
     _tmp: tempfile::TempDir,
-    prev: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -19,11 +19,10 @@ impl Home {
     fn new() -> Self {
         let guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", tmp.path());
+        let home_override = Some(scenery_core::home::HomeOverride::set(tmp.path()));
         Self {
             _tmp: tmp,
-            prev,
+            home_override,
             _guard: guard,
         }
     }
@@ -34,10 +33,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        match self.prev.take() {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
     }
 }
 

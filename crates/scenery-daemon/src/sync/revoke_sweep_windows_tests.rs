@@ -3,14 +3,14 @@
 //! behind, it holds over an untouched tree, and a sweep the Windows client
 //! files gate held is never remembered as done.
 //!
-//! Every test points the walk at a temp home (`revoke_sweep::test_home`):
+//! Every test points the walk at a temp home (`HomeOverride`):
 //! `dirs::home_dir` reads the profile folder whatever `HOME` says, and tests
 //! never touch the real profile. Nothing here writes outside temp folders.
 #![allow(clippy::unwrap_used)]
 
 use crate::sync::revoke_sweep::{
-    applied, has_sweep, is_applied, opens_itself, plan, stat_text_for_test, test_home,
-    walk_world_for_test, world_digests_with, Unseen,
+    applied, has_sweep, is_applied, opens_itself, plan, stat_text_for_test, walk_world_for_test,
+    world_digests_with, Unseen,
 };
 use crate::sync::sse_client::{RevocationRecord, SyncEvent};
 use scenery_core::revocation::{self, RevocationEntry};
@@ -20,23 +20,28 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-/// A temp home for the walk on this thread, unset again on drop.
-struct TempHome(tempfile::TempDir);
+/// A temp home for the walk, put back on drop. Holds the crate's
+/// environment lock for its whole life.
+struct TempHome {
+    _home: scenery_core::home::HomeOverride,
+    dir: tempfile::TempDir,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
 
 impl TempHome {
     fn new() -> Self {
-        let t = tempfile::tempdir().unwrap();
-        test_home::set(Some(t.path().to_path_buf()));
-        TempHome(t)
+        let lock = crate::managed_paths::ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        TempHome {
+            _home: scenery_core::home::HomeOverride::set(dir.path()),
+            dir,
+            _lock: lock,
+        }
     }
     fn path(&self) -> &Path {
-        self.0.path()
-    }
-}
-
-impl Drop for TempHome {
-    fn drop(&mut self) {
-        test_home::set(None);
+        self.dir.path()
     }
 }
 

@@ -34,6 +34,7 @@ fn sync_status_with_no_scenery_folder_creates_nothing() {
         let out = Command::new(env!("CARGO_BIN_EXE_scenery"))
             .args(args)
             .env("HOME", &home)
+            .env(scenery_core::home::TEST_HOME_ENV, &home)
             .env("SCENERY_DISABLE_KEYCHAIN", "1")
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")

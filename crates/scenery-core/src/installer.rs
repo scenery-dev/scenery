@@ -880,8 +880,10 @@ mod tests {
         // — that's a legacy escape hatch and irrelevant now.
         let fake_home = temp_root("install-no-claude-skills-home");
         fs::create_dir_all(fake_home.as_std_path()).expect("create fake home");
-        let prev_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", fake_home.as_std_path());
+        let _env = crate::home::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home_override = crate::home::HomeOverride::set(fake_home.as_std_path());
 
         let skill =
             SkillPackage::load_from_dir(example_skill_path()).expect("example skill should load");
@@ -893,11 +895,7 @@ mod tests {
             "installer must NOT create ~/.claude/skills/ — that's F2's job"
         );
 
-        if let Some(v) = prev_home {
-            std::env::set_var("HOME", v);
-        } else {
-            std::env::remove_var("HOME");
-        }
+        drop(home_override);
         let _ = fs::remove_dir_all(&state.root_dir);
         let _ = fs::remove_dir_all(fake_home.as_std_path());
     }

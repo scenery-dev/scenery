@@ -162,8 +162,7 @@ fn a_full_plugin_bundle_installs_every_file_and_exec_bit() {
         .unwrap_or_else(|e| e.into_inner());
     let (_d, st) = paired();
     let home = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", home.path());
+    let home_override = scenery_core::home::HomeOverride::set(home.path());
 
     let text: Vec<(&str, &[u8], bool)> = vec![
         (".claude-plugin/plugin.json", br#"{"name":"plug"}"#, false),
@@ -249,10 +248,7 @@ fn a_full_plugin_bundle_installs_every_file_and_exec_bit() {
         exec(&src, "bin/tool") && exec(&cache, "bin/tool"),
         exec(&src, "commands/hello.md"),
     );
-    match prev {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
     result.unwrap();
     assert!(missing.is_empty(), "{missing:?}");
     assert!(hook_x && tool_x, "exec bits kept");

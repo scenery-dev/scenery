@@ -829,16 +829,11 @@ fn with_fake_home<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(fake_home.path())));
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     match result {
         Ok(v) => v,
@@ -1019,8 +1014,7 @@ async fn handle_deactivate_removes_f2_claude_skills_projection() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let root = temp_root("deactivate-f2-removes");
     let state = AppState::bootstrap_in(root.clone()).unwrap();
@@ -1058,11 +1052,7 @@ async fn handle_deactivate_removes_f2_claude_skills_projection() {
     let canonical_gone = !canonical.exists();
     let link_gone = !link.exists() && !link.is_symlink();
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(
         changed,
@@ -1093,8 +1083,7 @@ async fn handle_deactivate_removes_f2_projection_even_when_mode_is_warn() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", fake_home.path());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
     let root = temp_root("deactivate-f2-warn-mode");
     let state = AppState::bootstrap_in(root.clone()).unwrap();
@@ -1132,11 +1121,7 @@ async fn handle_deactivate_removes_f2_projection_even_when_mode_is_warn() {
     let canonical_gone = !canonical.exists();
     let link_gone = !link.exists() && !link.is_symlink();
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(
         changed,
@@ -1320,18 +1305,7 @@ async fn f2_marker_alone_is_not_phantom_but_pending_takeover_is() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let root = temp_root("phantom-guard");
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", root.as_std_path());
-    struct RestoreHome(Option<std::ffi::OsString>);
-    impl Drop for RestoreHome {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
-        }
-    }
-    let _restore = RestoreHome(prev_home);
+    let _restore = scenery_core::home::HomeOverride::set(root.as_std_path());
     let state = std::sync::Arc::new(AppState::bootstrap_in(root.clone()).unwrap());
     {
         let canonical = crate::managed_paths::paths::agents_skills_dir()

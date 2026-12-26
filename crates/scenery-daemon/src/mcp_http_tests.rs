@@ -1263,8 +1263,7 @@ async fn pinned_port_held_by_another_process_fails_closed() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
-    let original_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", home.path());
+    let home_override = scenery_core::home::HomeOverride::set(home.path());
 
     let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let squatted = squatter.local_addr().unwrap().port();
@@ -1286,10 +1285,7 @@ async fn pinned_port_held_by_another_process_fails_closed() {
     let alert = std::sync::Mutex::new(None);
     let bound = super::bind_listener(&state, Some(&claude_json), &alert).await;
 
-    match original_home {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
     drop(squatter);
 
     let bound = bound.expect("a conflict is handled, not an error");

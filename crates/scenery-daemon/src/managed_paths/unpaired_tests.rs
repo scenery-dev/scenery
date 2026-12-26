@@ -19,7 +19,7 @@ pub(super) struct Env {
     _tmp: TempDir,
     pub(super) home: PathBuf,
     pub(super) state: AppState,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     prev_killswitch: Option<std::ffi::OsString>,
     prev_extra_roots: Option<std::ffi::OsString>,
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -45,10 +45,9 @@ impl Env {
             // /var is a symlink to /private/var on macOS; a real home is not.
             home = fs::canonicalize(&home).unwrap();
         }
-        let prev_home = std::env::var_os("HOME");
         let prev_killswitch = std::env::var_os("SCENERY_DISABLE_FILESYSTEM_RECONCILER");
         let prev_extra_roots = std::env::var_os("SCENERY_EXTRA_SKILL_ROOTS");
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         std::env::remove_var("SCENERY_DISABLE_FILESYSTEM_RECONCILER");
         std::env::remove_var("SCENERY_EXTRA_SKILL_ROOTS");
         let data = if data_under_home {
@@ -62,7 +61,7 @@ impl Env {
             _tmp: tmp,
             home,
             state,
-            prev_home,
+            home_override,
             prev_killswitch,
             prev_extra_roots,
             _lock: lock,
@@ -87,7 +86,7 @@ impl Drop for Env {
                 None => std::env::remove_var(key),
             }
         }
-        put("HOME", &self.prev_home);
+        drop(self.home_override.take());
         put(
             "SCENERY_DISABLE_FILESYSTEM_RECONCILER",
             &self.prev_killswitch,

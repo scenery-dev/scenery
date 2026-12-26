@@ -15,7 +15,7 @@ struct Fx {
     home: PathBuf,
     state: Arc<AppState>,
     server: ServerGuard,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -29,8 +29,7 @@ impl Fx {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
-        let prev_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         let root = Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
         let state = Arc::new(AppState::bootstrap_in(root).unwrap());
         let server = Server::new_async().await;
@@ -41,7 +40,7 @@ impl Fx {
             home,
             state,
             server,
-            prev_home,
+            home_override,
             _lock: lock,
         }
     }
@@ -128,10 +127,7 @@ fn settle(root: &Path, home: &Path) -> Vec<String> {
 impl Drop for Fx {
     fn drop(&mut self) {
         std::env::remove_var("SCENERY_LOCAL_EDIT_SETTLE_SECS");
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
     }
 }
 

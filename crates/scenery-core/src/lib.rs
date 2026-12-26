@@ -32,6 +32,7 @@ pub mod crash;
 mod crash_redact;
 pub mod device_uninstall_outbox;
 pub mod governed_plugins;
+pub mod home;
 pub mod local_state;
 pub mod managed;
 pub mod model;

@@ -409,6 +409,7 @@ fn signed_in_daemon_does_no_client_file_work() {
         .env("SCENERY_TOKEN", "scn_pat_windows_test")
         .env("USERPROFILE", fake_home.path())
         .env("HOME", fake_home.path())
+        .env(scenery_core::home::TEST_HOME_ENV, fake_home.path())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let mut d = DaemonGuard {

@@ -16,7 +16,7 @@ struct Env {
     _tmp: tempfile::TempDir,
     home: PathBuf,
     state: Arc<AppState>,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
     prev_killswitch: Option<std::ffi::OsString>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
@@ -27,17 +27,16 @@ impl Env {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
-        let prev_home = std::env::var_os("HOME");
         let prev_killswitch = std::env::var_os("SCENERY_DISABLE_FILESYSTEM_RECONCILER");
         std::env::remove_var("SCENERY_DISABLE_FILESYSTEM_RECONCILER");
-        std::env::set_var("HOME", &home);
+        let home_override = Some(scenery_core::home::HomeOverride::set(&home));
         let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
         let state = Arc::new(AppState::bootstrap_in(root).unwrap());
         Self {
             _tmp: tmp,
             home,
             state,
-            prev_home,
+            home_override,
             prev_killswitch,
             _lock: lock,
         }
@@ -50,10 +49,7 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
         if let Some(v) = &self.prev_killswitch {
             std::env::set_var("SCENERY_DISABLE_FILESYSTEM_RECONCILER", v);
         }

@@ -2020,17 +2020,11 @@ mod tests {
         // would never be reported without this entry.
         let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let fake_home = tempfile::tempdir().unwrap();
-        let prev_home = std::env::var_os("HOME");
-        unsafe {
-            std::env::set_var("HOME", fake_home.path());
-        }
+        let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
 
         let roots = extra_roots();
 
-        match prev_home {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
+        drop(home_override);
 
         assert!(
             roots.contains(&fake_home.path().join(".agents").join("skills")),

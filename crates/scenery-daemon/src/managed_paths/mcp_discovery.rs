@@ -1648,13 +1648,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (state, _guard) = temp_state();
         let pusher = crate::managed_paths::pusher::ManagedPathsPusher::new(&state);
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", home.path());
+        let home_override = scenery_core::home::HomeOverride::set(home.path());
         let pushed = pusher.push_mcp("notion-mcp", Some("inst-1"), false);
-        match prev {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
         pushed.unwrap();
         let client = ClientConfig {
             name: "Claude Code".to_string(),
@@ -1689,8 +1685,7 @@ mod tests {
     fn planted_runner_lookalikes_are_reported() {
         let _env = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", home.path());
+        let home_override = scenery_core::home::HomeOverride::set(home.path());
         let planted = crate::test_support::plant_lookalike_runners(home.path());
         let (state, _guard) = temp_state();
         let mut reported = Vec::new();
@@ -1713,10 +1708,7 @@ mod tests {
             serde_json::json!({"scenery": scenery_mcp::setup::build_mcp_entry()}),
         );
         let own_reported = collect_mcp_discoveries(std::slice::from_ref(&own), &state);
-        match prev {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
         for (i, keys) in reported.iter().enumerate() {
             assert_eq!(keys, &vec!["Cursor:scenery".to_string()], "case {i}");
         }
@@ -2224,8 +2216,7 @@ mod tests {
         let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = temp_root("home-mask");
         fs::create_dir_all(&tmp).unwrap();
-        let original_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", &tmp);
+        let home_override = scenery_core::home::HomeOverride::set(&tmp);
 
         let client = write_json_client(
             &tmp.join(".cursor"),
@@ -2239,10 +2230,7 @@ mod tests {
 
         let items = collect_mcp_discoveries(&[client], &state);
 
-        match original_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
 
         assert_eq!(items.len(), 1);
         assert!(
@@ -2314,16 +2302,12 @@ mod tests {
         let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = temp_root("mask-home-dir-unit");
         fs::create_dir_all(&tmp).unwrap();
-        let original_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", &tmp);
+        let home_override = scenery_core::home::HomeOverride::set(&tmp);
 
         let path = format!("{}/.cursor/mcp.json", tmp.display());
         let masked = mask_home_dir(&path);
 
-        match original_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
 
         assert_eq!(masked, "~/.cursor/mcp.json");
     }
@@ -2333,17 +2317,13 @@ mod tests {
     #[test]
     fn mask_home_dir_ignores_sibling_home_prefix() {
         let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let original_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", "/Users/al");
+        let home_override = scenery_core::home::HomeOverride::set("/Users/al");
 
         let sibling = mask_home_dir("/Users/alice/.cursor/mcp.json");
         let exact = mask_home_dir("/Users/al");
         let under = mask_home_dir("/Users/al/x/y");
 
-        match original_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(home_override);
 
         assert_eq!(sibling, "/Users/alice/.cursor/mcp.json");
         assert_eq!(exact, "~");

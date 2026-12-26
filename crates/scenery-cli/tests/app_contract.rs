@@ -236,6 +236,7 @@ impl Recorder {
         cmd.args(argv)
             .env_clear()
             .env("HOME", home)
+            .env(scenery_core::home::TEST_HOME_ENV, home)
             .env("PATH", &self.path)
             .env("SCENERY_DISABLE_KEYCHAIN", "1")
             // Never post a real change notification from a test run.

@@ -192,9 +192,8 @@ fn quarantine_skill_moves_dir_aside() {
     fs::create_dir_all(&skill_dir).unwrap();
     fs::write(skill_dir.join("SKILL.md"), b"edited").unwrap();
 
-    let prev_home = std::env::var_os("HOME");
     // SAFETY: drift module's dirs::home_dir() reads HOME — set it for this test.
-    std::env::set_var("HOME", &fake_home);
+    let home_override = scenery_core::home::HomeOverride::set(&fake_home);
 
     let outcome = DriftOutcome {
         slug: "hello".to_string(),
@@ -214,11 +213,7 @@ fn quarantine_skill_moves_dir_aside() {
     assert!(dest.to_string_lossy().contains(".scenery-quarantine"));
 
     // Restore env so we don't poison parallel tests.
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 }
 
 #[test]
@@ -244,8 +239,7 @@ fn quarantine_mcp_writes_entry_snapshot_and_removes() {
     });
     fs::write(&claude_json, serde_json::to_vec_pretty(&root2).unwrap()).unwrap();
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &fake_home);
+    let home_override = scenery_core::home::HomeOverride::set(&fake_home);
 
     let virtual_path = format!("{}:fs", claude_json.display());
     let outcome = DriftOutcome {
@@ -269,11 +263,7 @@ fn quarantine_mcp_writes_entry_snapshot_and_removes() {
     assert!(after.get("mcpServers").unwrap().get("fs").is_none());
     assert!(after.get("mcpServers").unwrap().get("preserved").is_some());
 
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 }
 
 #[cfg(unix)]
@@ -362,25 +352,8 @@ fn policy_mode_parses_known_strings() {
 
 // ── Link integrity ────────────────────────────────────────────────────────────
 
-/// RAII guard restoring `$HOME` even if the test body panics.
-struct HomeGuard(Option<std::ffi::OsString>);
-
-impl HomeGuard {
-    fn set(path: &std::path::Path) -> Self {
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", path);
-        HomeGuard(prev)
-    }
-}
-
-impl Drop for HomeGuard {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
-    }
-}
+/// RAII guard restoring the home even if the test body panics.
+type HomeGuard = scenery_core::home::HomeOverride;
 
 // Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
 #[cfg(unix)]
@@ -612,8 +585,7 @@ fn quarantine_mcp_keeps_snapshot_and_claude_json_owner_only() {
     fs::write(&claude_json, serde_json::to_vec_pretty(&root).unwrap()).unwrap();
     fs::set_permissions(&claude_json, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &fake_home);
+    let home_override = scenery_core::home::HomeOverride::set(&fake_home);
     let outcome = DriftOutcome {
         slug: "fs".to_string(),
         kind: "mcp".to_string(),
@@ -623,11 +595,7 @@ fn quarantine_mcp_keeps_snapshot_and_claude_json_owner_only() {
         status: DriftStatus::Drifted,
     };
     let dest = quarantine_item(&outcome);
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     let dest = dest.unwrap();
 
     assert_eq!(mode_of(&dest), 0o600);
@@ -676,8 +644,7 @@ fn drift_refuses_to_quarantine_or_remove_external_plugin_in_official_marketplace
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let td = TempDir::new().unwrap();
     let (home, ext) = home_with_official_external_plugin(&td);
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
+    let home_override = scenery_core::home::HomeOverride::set(&home);
 
     let outcome = DriftOutcome {
         slug: "github".to_string(),
@@ -696,11 +663,7 @@ fn drift_refuses_to_quarantine_or_remove_external_plugin_in_official_marketplace
         source_sha256: "x".to_string(),
         migrated_at: "t".to_string(),
     });
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(q.is_err(), "quarantine must refuse");
     assert!(r.is_err(), "remove must refuse");
@@ -817,7 +780,7 @@ mod own_skill_guard {
         _tmp: TempDir,
         home: std::path::PathBuf,
         state: std::sync::Arc<AppState>,
-        prev: Option<std::ffi::OsString>,
+        home_override: Option<scenery_core::home::HomeOverride>,
         _lock: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -827,15 +790,14 @@ mod own_skill_guard {
             let tmp = TempDir::new().unwrap();
             let home = tmp.path().join("home");
             fs::create_dir_all(&home).unwrap();
-            let prev = std::env::var_os("HOME");
-            std::env::set_var("HOME", &home);
+            let home_override = Some(scenery_core::home::HomeOverride::set(&home));
             let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
             let state = std::sync::Arc::new(AppState::bootstrap_in(root).unwrap());
             Self {
                 _tmp: tmp,
                 home,
                 state,
-                prev,
+                home_override,
                 _lock: lock,
             }
         }
@@ -883,10 +845,7 @@ mod own_skill_guard {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            match &self.prev {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
+            drop(self.home_override.take());
         }
     }
 

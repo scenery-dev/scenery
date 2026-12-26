@@ -549,8 +549,7 @@ fn gap06_unmanaged_server_buffered_as_audit_event() {
     // Hold the shared ENV_MUTEX for the entire test body to prevent races with
     // other HOME-mutating tests across the crate when cargo runs tests in parallel.
     let _home_guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let original_home = std::env::var("HOME").ok();
-    std::env::set_var("HOME", fake_home.as_str());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.as_str());
 
     let mut server = Server::new();
     let registry_url = server.url();
@@ -582,11 +581,7 @@ fn gap06_unmanaged_server_buffered_as_audit_event() {
     }
 
     // Restore HOME before any assertions that might panic.
-    if let Some(h) = original_home {
-        std::env::set_var("HOME", h);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     // At least one `unmanaged_server_detected` audit event should be in the DB.
     let conn = Connection::open(&state.db_path).unwrap();
@@ -643,8 +638,7 @@ fn gap06_no_events_when_all_servers_managed() {
     .unwrap();
 
     let _home_guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let original_home = std::env::var("HOME").ok();
-    std::env::set_var("HOME", fake_home.as_str());
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.as_str());
 
     let mut server = Server::new();
     let registry_url = server.url();
@@ -671,11 +665,7 @@ fn gap06_no_events_when_all_servers_managed() {
     )
     .unwrap();
 
-    if let Some(h) = original_home {
-        std::env::set_var("HOME", h);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
     drop(_home_guard);
 
     let conn = Connection::open(&state.db_path).unwrap();

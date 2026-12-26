@@ -27,15 +27,12 @@ struct Fx {
     home: PathBuf,
     state: AppState,
     _lock: std::sync::MutexGuard<'static, ()>,
-    prev_home: Option<std::ffi::OsString>,
+    home_override: Option<scenery_core::home::HomeOverride>,
 }
 
 impl Drop for Fx {
     fn drop(&mut self) {
-        match &self.prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        drop(self.home_override.take());
     }
 }
 
@@ -68,8 +65,7 @@ fn live_own(synced: bool) -> Fx {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
+    let home_override = Some(scenery_core::home::HomeOverride::set(&home));
     let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
     let state = AppState::bootstrap_in(root).unwrap();
     let dir = home.join(".agents/skills").join(SLUG);
@@ -143,7 +139,7 @@ fn live_own(synced: bool) -> Fx {
         home,
         state,
         _lock: lock,
-        prev_home,
+        home_override,
     }
 }
 

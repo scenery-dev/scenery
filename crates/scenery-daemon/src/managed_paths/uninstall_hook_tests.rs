@@ -19,15 +19,11 @@ fn with_fake_home<T>(f: impl FnOnce(&std::path::Path, &AppState) -> T) -> T {
     let home = tempfile::tempdir().unwrap();
     let root = Utf8PathBuf::from_path_buf(home.path().join("state")).unwrap();
     let state = AppState::bootstrap_in(root).unwrap();
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", home.path());
+    let home_override = scenery_core::home::HomeOverride::set(home.path());
     std::env::remove_var("SCENERY_DISABLE_FILESYSTEM_RECONCILER");
     register_core_hooks();
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(home.path(), &state)));
-    match prev {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
     match r {
         Ok(v) => v,
         Err(e) => std::panic::resume_unwind(e),

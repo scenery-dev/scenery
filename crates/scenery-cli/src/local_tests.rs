@@ -390,8 +390,7 @@ fn enable_with_full_runner_keeps_conversion_intents() {
         .unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let env = env_with(RunnerPresence::FullRunner, tmp.path());
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &env.home);
+    let home_override = scenery_core::home::HomeOverride::set(&env.home);
     let skill = env.home.join(".claude/skills/a");
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(skill.join("SKILL.md"), "---\nname: a\n---\nbody\n").unwrap();
@@ -415,10 +414,7 @@ fn enable_with_full_runner_keeps_conversion_intents() {
     let agents = env.home.join(".agents/skills");
 
     let d = toggle(&["skill:shared:a".to_string()], true, &env);
-    match prev_home {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
     assert_eq!(
         d.results[0].result,
         LocalOutcome::Enabled,
@@ -1036,8 +1032,7 @@ fn an_own_skill_is_turned_off_and_on_under_a_runner() {
         .unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let env = env_with(RunnerPresence::FullRunner, tmp.path());
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &env.home);
+    let home_override = scenery_core::home::HomeOverride::set(&env.home);
     let (dir, _state) = runner_skill(&env, true);
     let ids = vec!["skill:shared:a".to_string()];
 
@@ -1045,10 +1040,7 @@ fn an_own_skill_is_turned_off_and_on_under_a_runner() {
     let off_exit = exit_code(&off.results, off.refused);
     let on = toggle(&ids, true, &env);
     let on_exit = exit_code(&on.results, on.refused);
-    match prev_home {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
 
     assert_eq!(
         off.results[0].result,
@@ -1071,15 +1063,11 @@ fn a_skill_that_is_not_the_users_own_stays_refused_under_a_runner() {
         .unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let env = env_with(RunnerPresence::FullRunner, tmp.path());
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &env.home);
+    let home_override = scenery_core::home::HomeOverride::set(&env.home);
     let (dir, _state) = runner_skill(&env, false);
 
     let d = toggle(&["skill:shared:a".to_string()], false, &env);
-    match prev_home {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(home_override);
 
     assert_eq!(d.results[0].result, LocalOutcome::Refused);
     assert_eq!(d.results[0].message, FULL_RUNNER_MSG);

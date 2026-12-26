@@ -38,6 +38,7 @@ impl Env {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_scenery"));
         cmd.args(args)
             .env("HOME", self.home.path())
+            .env(scenery_core::home::TEST_HOME_ENV, self.home.path())
             .env("XDG_DATA_HOME", self.home.path().join("xdg"))
             .env_remove("SCENERY_REGISTRY_URL")
             .stdin(Stdio::null())
@@ -108,6 +109,7 @@ fn non_https_and_pathful_registry_urls_are_refused() {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_scenery"));
     cmd.args(["doctor"])
         .env("HOME", env.home.path())
+        .env(scenery_core::home::TEST_HOME_ENV, env.home.path())
         .env("XDG_DATA_HOME", env.home.path().join("xdg"))
         .env("SCENERY_REGISTRY_URL", "http://evil.example")
         .stdin(Stdio::null());

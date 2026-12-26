@@ -62,6 +62,7 @@ fn logout_from(home: &Path, registry: &str) -> (i32, serde_json::Value) {
         .args(["auth", "logout", "--registry-url", registry, "--json"])
         .env_clear()
         .env("HOME", home)
+        .env(scenery_core::home::TEST_HOME_ENV, home)
         .env("PATH", "/usr/bin:/bin")
         .env("SCENERY_DISABLE_KEYCHAIN", "1")
         // Never post a real change notification from a test run.

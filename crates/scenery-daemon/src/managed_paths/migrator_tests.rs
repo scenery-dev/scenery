@@ -620,17 +620,12 @@ async fn external_plugin_in_official_marketplace_is_not_adopted_but_third_party_
     let custom = marketplace_plugin_item(&home, "acme-mp", "acme-tool");
 
     let (state, _g) = temp_state();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
+    let home_override = scenery_core::home::HomeOverride::set(&home);
     let client = reqwest::Client::new();
     let backup_root = tmp.path().join("backup");
     let off = migrate_item(&official, &backup_root, &state, "http://unused", &client).await;
     let cus = migrate_item(&custom, &backup_root, &state, "http://unused", &client).await;
-    if let Some(v) = prev_home {
-        std::env::set_var("HOME", v);
-    } else {
-        std::env::remove_var("HOME");
-    }
+    drop(home_override);
 
     assert!(
         !off.unwrap(),
