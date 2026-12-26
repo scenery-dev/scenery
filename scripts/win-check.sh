@@ -20,7 +20,11 @@
 # git sees it (tracked + untracked, not ignored: no target/, .git or build
 # output) goes over ssh as a tar stream into C:\scenery-build. Everything there
 # except target\ is deleted first, so removed files do not linger; target\ is
-# kept between runs and builds are incremental (tar keeps mtimes).
+# kept between runs, so unchanged crates are not rebuilt (tar keeps mtimes).
+#
+# DISK: every remote command runs with CARGO_INCREMENTAL=0 (check, clippy, test
+# and run --), so target\debug\incremental never grows: that cache filled the
+# box's disk once (12 GB). Unchanged crates are still reused from target\.
 # shellcheck disable=SC2016  # remote PowerShell snippets are intentionally single-quoted
 set -euo pipefail
 
@@ -73,7 +77,7 @@ tar -xzf - -C $d; exit $LASTEXITCODE'
 
 echo ">> $CMD"
 set +e
-rsh "Set-Location C:\\scenery-build; \$global:LASTEXITCODE = 0; $CMD; \$ok = \$?;
+rsh "Set-Location C:\\scenery-build; \$env:CARGO_INCREMENTAL = '0'; \$global:LASTEXITCODE = 0; $CMD; \$ok = \$?;
 if (\$LASTEXITCODE) { exit \$LASTEXITCODE }; if (-not \$ok) { exit 1 }; exit 0"
 rc=$?
 set -e
