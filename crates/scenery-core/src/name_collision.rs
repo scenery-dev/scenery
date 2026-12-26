@@ -36,7 +36,9 @@ impl Collisions {
     }
 
     /// Add one path (its components, in order). Errors when it, or a folder
-    /// above it, folds to a different spelling already seen.
+    /// above it, folds to a different spelling already seen. On Windows it
+    /// also errors on a component Windows cannot hold
+    /// (`win_names::check_component`), naming only the relative `/` path.
     pub fn add<S: AsRef<str>>(&mut self, components: &[S]) -> Result<()> {
         let mut exact = String::new();
         let mut folded = String::new();
@@ -46,6 +48,10 @@ impl Collisions {
                 folded.push('/');
             }
             exact.push_str(c.as_ref());
+            #[cfg(windows)]
+            if crate::win_names::check_component(c.as_ref()).is_err() {
+                bail!("this skill has a file name Windows cannot use: {exact}");
+            }
             folded.push_str(&fold_name(c.as_ref()));
             match self.seen.get(&folded) {
                 Some(first) if *first != exact => bail!(

@@ -25,10 +25,13 @@ pub enum SafePathError {
     NotNormal { what: String },
     #[error("{what}: resolves outside the install root")]
     Escapes { what: String },
+    #[error("{what}: is a name Windows cannot use")]
+    WindowsName { what: String },
 }
 
 /// Validate one name component: 1-128 bytes of `[A-Za-z0-9._~+-]`, no leading
-/// `.`, and exactly one `Component::Normal` when parsed as a path.
+/// `.`, and exactly one `Component::Normal` when parsed as a path. On Windows
+/// also not a name Windows cannot hold (`win_names::check_component`).
 pub fn validate_component(what: &str, s: &str) -> Result<(), SafePathError> {
     let w = || what.to_string();
     if s.is_empty() {
@@ -52,6 +55,10 @@ pub fn validate_component(what: &str, s: &str) -> Result<(), SafePathError> {
         if !ok {
             return Err(SafePathError::BadChar { what: w() });
         }
+    }
+    #[cfg(windows)]
+    if crate::win_names::check_component(s).is_err() {
+        return Err(SafePathError::WindowsName { what: w() });
     }
     let mut comps = Path::new(s).components();
     match (comps.next(), comps.next()) {
