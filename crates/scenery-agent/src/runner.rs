@@ -30,9 +30,10 @@ pub const RUNNER_EXE_NAME: &str = "scenery";
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const DOCTOR_TIMEOUT: Duration = Duration::from_secs(60);
-/// Just over the 5 minutes `auth login` (and `auth pair`) itself waits for
-/// the browser, so the runner, not the tray, decides when a sign-in failed.
+/// Just over the 5 minutes `auth login` itself waits for the browser, so
+/// the runner, not the tray, decides when a sign-in failed.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(310);
+/// Pairing opens no browser; it gets the same timeout as sign-in.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(310);
 const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESTART_TIMEOUT: Duration = Duration::from_secs(30);

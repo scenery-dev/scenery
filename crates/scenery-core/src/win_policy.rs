@@ -106,12 +106,14 @@ fn read_string(
         if rc != ERROR_SUCCESS {
             return None;
         }
-        buf.truncate((len as usize) / 2);
-        // An expanded value can report the unexpanded size: the string
-        // ends at its first NUL, whatever follows it.
-        if let Some(end) = buf.iter().position(|&u| u == 0) {
-            buf.truncate(end);
-        }
+        // An expanded value can report the unexpanded size in `len`, so it
+        // is not trusted: the string ends at the first NUL of the whole
+        // (zero-filled) buffer, else at `len`.
+        let end = match buf.iter().position(|&u| u == 0) {
+            Some(end) => end,
+            None => ((len as usize) / 2).min(buf.len()),
+        };
+        buf.truncate(end);
         return String::from_utf16(&buf).ok();
     }
     None
@@ -241,6 +243,28 @@ mod tests {
         assert_eq!(
             read_string(HKEY_CURRENT_USER, r"Software\SceneryTest-none", VALUE_NAME),
             None
+        );
+    }
+
+    /// An expandable value that grows when expanded is read whole: the size
+    /// RegGetValueW reports first is the stored one, not the expanded one.
+    /// Writes only under its own HKCU test key and sets a variable only this
+    /// test reads.
+    #[cfg(windows)]
+    #[test]
+    fn reads_an_expandable_value_that_grows() {
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_EXPAND_SZ};
+
+        let long = "a".repeat(300);
+        std::env::set_var("SCENERY_TEST_GROWS", &long);
+        let key = TestKey::with_value(
+            "grows",
+            REG_EXPAND_SZ,
+            "https://%SCENERY_TEST_GROWS%.example",
+        );
+        assert_eq!(
+            read_string(HKEY_CURRENT_USER, &key.subkey, VALUE_NAME),
+            Some(format!("https://{long}.example"))
         );
     }
 

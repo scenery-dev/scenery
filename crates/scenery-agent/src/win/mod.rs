@@ -4,7 +4,8 @@
 //! controller; every runner call runs on the worker thread.
 //!
 //! Nothing here wakes on a timer: the message loop waits on window
-//! messages and the per-user change event only.
+//! messages and the per-user change event, with a timeout only for the
+//! short waits that follow a click.
 
 mod dialogs;
 mod tray;

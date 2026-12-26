@@ -74,16 +74,46 @@ fn status_failure_gives_unknown_and_keeps_menu() {
     let effects = c.on(Event::StatusRead(None));
     assert_eq!(c.state(), &TrayState::Unknown);
     assert!(effects.contains(&Effect::Redraw));
-    assert_eq!(c.on(Event::MenuOpening), vec![Effect::ReadStatus]);
+    assert_eq!(
+        c.on(Event::MenuOpening),
+        vec![Effect::ReadStatus, Effect::StartMenuWait]
+    );
     assert!(c.on(Event::StatusRead(None)).contains(&Effect::ShowMenu));
 }
 
-/// The menu waits for a fresh status, so a daemon that died while nothing
-/// was watching it is shown on the first opening, not the second.
+fn menus(effects: &[Effect]) -> usize {
+    effects.iter().filter(|e| **e == Effect::ShowMenu).count()
+}
+
+/// (1) While an action runs the menu opens at once with its busy text: the
+/// status read would wait behind the action.
+#[test]
+fn menu_opens_at_once_while_busy() {
+    let mut c = controller_in("none");
+    c.on(Event::Clicked(Action::SignIn));
+    assert_eq!(
+        c.on(Event::MenuOpening),
+        vec![Effect::ReadStatus, Effect::ShowMenu]
+    );
+    let mut c = controller_in("ok");
+    c.on(Event::Clicked(Action::RunCheck));
+    assert_eq!(
+        c.on(Event::MenuOpening),
+        vec![Effect::ReadStatus, Effect::ShowMenu]
+    );
+    // The read that follows does not open a second menu.
+    assert_eq!(menus(&read(&mut c, "ok")), 0);
+}
+
+/// (2) Otherwise the menu waits for the fresh status, so a daemon that
+/// died while nothing was watching it shows on the first opening.
 #[test]
 fn menu_opens_after_a_fresh_status() {
     let mut c = controller_in("ok");
-    assert_eq!(c.on(Event::MenuOpening), vec![Effect::ReadStatus]);
+    assert_eq!(
+        c.on(Event::MenuOpening),
+        vec![Effect::ReadStatus, Effect::StartMenuWait]
+    );
     let effects = c.on(Event::StatusRead(Some(Status {
         daemon_running: false,
         ..status("ok")
@@ -92,8 +122,9 @@ fn menu_opens_after_a_fresh_status() {
     assert_eq!(effects.last(), Some(&Effect::ShowMenu));
     let redraw = effects.iter().position(|e| e == &Effect::Redraw);
     assert!(redraw.is_some_and(|i| i < effects.len() - 1), "{effects:?}");
-    // Shown once: the next read is not another menu.
-    assert!(!read(&mut c, "ok").contains(&Effect::ShowMenu));
+    // Shown once: the wait ending and the next read open nothing.
+    assert_eq!(c.on(Event::MenuWaitOver), vec![]);
+    assert_eq!(menus(&read(&mut c, "ok")), 0);
 }
 
 #[test]
@@ -105,16 +136,79 @@ fn menu_opens_after_a_failed_status_too() {
     assert_eq!(effects.last(), Some(&Effect::ShowMenu));
 }
 
+/// (2) A read slower than the wait: the menu opens with the last known
+/// state, and the late read only updates the state and the icon.
+#[test]
+fn slow_status_opens_the_menu_with_the_last_state() {
+    let mut c = controller_in("ok");
+    c.on(Event::MenuOpening);
+    assert_eq!(c.on(Event::MenuWaitOver), vec![Effect::ShowMenu]);
+    assert!(matches!(c.state(), TrayState::Working { .. }));
+    let late = c.on(Event::StatusRead(Some(Status {
+        daemon_running: false,
+        ..status("ok")
+    })));
+    assert_eq!(menus(&late), 0);
+    assert!(late.contains(&Effect::Redraw));
+    assert_eq!(c.state(), &TrayState::NotRunning);
+}
+
 #[test]
 fn a_second_menu_opening_while_waiting_shows_one_menu() {
     let mut c = controller_in("ok");
     c.on(Event::MenuOpening);
     assert_eq!(c.on(Event::MenuOpening), vec![Effect::ReadStatus]);
-    let effects = read(&mut c, "ok");
+    assert_eq!(menus(&read(&mut c, "ok")), 1);
+    assert_eq!(c.on(Event::MenuWaitOver), vec![]);
+}
+
+/// (3) A dialog queued while the menu waits drops the menu: it is never
+/// shown after the dialog.
+#[test]
+fn a_dialog_while_waiting_drops_the_menu() {
+    // A notification click that asks for the pairing code.
+    let mut c = controller_in("revoked");
+    c.on(Event::MenuOpening);
+    let effects = c.on(Event::NotificationClicked);
+    assert!(effects.contains(&Effect::AskPairCode));
+    assert_eq!(menus(&read(&mut c, "revoked")), 0);
+    assert_eq!(c.on(Event::MenuWaitOver), vec![]);
+
+    // An error dialog.
+    let mut c = controller_in("ok");
+    c.on(Event::MenuOpening);
+    let effects = c.on(Event::ActionDone {
+        action: Action::SignOut,
+        ok: false,
+        message: None,
+        timed_out: false,
+    });
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::ShowError { .. })));
+    assert_eq!(menus(&effects), 0);
+    assert_eq!(menus(&read(&mut c, "ok")), 0);
+    assert_eq!(c.on(Event::MenuWaitOver), vec![]);
+
+    // A double click that starts the state's fix.
+    let mut c = controller_in("none");
+    c.on(Event::MenuOpening);
     assert_eq!(
-        effects.iter().filter(|e| **e == Effect::ShowMenu).count(),
-        1
+        c.on(Event::DefaultClicked),
+        vec![Effect::Run(Action::SignIn)]
     );
+    assert_eq!(menus(&read(&mut c, "none")), 0);
+}
+
+/// (4) A menu never opens unasked.
+#[test]
+fn no_menu_without_a_click() {
+    let mut c = controller_in("ok");
+    assert_eq!(c.on(Event::MenuWaitOver), vec![]);
+    assert_eq!(menus(&read(&mut c, "ok")), 0);
+    assert_eq!(menus(&c.on(Event::StatusRead(None))), 0);
+    assert_eq!(menus(&c.on(Event::ChangeSignal)), 0);
+    assert_eq!(menus(&c.on(Event::DaemonSeen(DaemonSeen::Running))), 0);
 }
 
 #[test]

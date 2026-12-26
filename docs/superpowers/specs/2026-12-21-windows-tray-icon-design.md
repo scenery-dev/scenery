@@ -115,7 +115,7 @@ The MSI is the uninstaller (section 9 of the Windows runner design): it register
 
 ### Keeping the state fresh without a timer
 
-The tray re-reads `status` only on events: at supervisor start, when the daemon it supervises starts or exits (the supervisor calls the waker the tray installed through `DaemonControl::set_waker`), when the menu is about to open (the menu is shown after that read), after each action finishes, and when the daemon signals a change. For the last one the daemon needs a Windows counterpart of the Darwin `dev.scenery.agent.changed` notification: a named, per-user auto-reset event (`Local\scenery-agent-changed-<SID>`) that the daemon sets under the same fingerprint rule and the supervisor waits on in its existing message loop (`MsgWaitForMultipleObjects`). No polling timer.
+The tray re-reads `status` only on events: at supervisor start, when the daemon it supervises starts or exits (the supervisor calls the waker the tray installed through `DaemonControl::set_waker`), when the menu is about to open (while an action runs the menu opens at once; otherwise it waits up to 1 s for that read, then shows the last known state), after each action finishes, and when the daemon signals a change. For the last one the daemon needs a Windows counterpart of the Darwin `dev.scenery.agent.changed` notification: a named, per-user auto-reset event (`Local\scenery-agent-changed-<SID>`) that the daemon sets under the same fingerprint rule and the supervisor waits on in its existing message loop (`MsgWaitForMultipleObjects`). No polling timer.
 
 ### What changes in the Windows runner design
 
@@ -145,7 +145,7 @@ Found by reading the code; each is runner work the tray depends on, and belongs 
 
 - Icon artwork sizes and the attention-dot overlay (from the existing Scenery mark).
 - The input dialog for the pair code (a small dialog template is fine).
-- Exact timeouts for `status` and the actions: 5 s for status, as on the Mac; 310 s for sign-in and pairing, just over the 5 minutes `auth login` itself waits for the browser (the Mac app's 120 s cut a slow first sign-in short), and a timeout says the sign-in took too long, not "run a check".
+- Exact timeouts for `status` and the actions: 5 s for status, as on the Mac; 310 s for sign-in, just over the 5 minutes `auth login` itself waits for the browser, and the same for pairing (which opens no browser) (the Mac app's 120 s cut a slow first sign-in short), and a timeout says the sign-in took too long, not "run a check".
 - Behaviour when Explorer restarts (re-add the icon on `TaskbarCreated`).
 - Whether notifications use the tray balloon API or toast; the balloon API needs no app registration.
 

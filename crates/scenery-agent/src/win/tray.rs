@@ -78,6 +78,10 @@ const ICON_GUID: GUID = GUID::from_u128(0x5b3d23f1_590d_4ffd_953a_bd4992c50c81);
 const TRAY_ICO: &[u8] = include_bytes!("../../assets/tray.ico");
 const ATTENTION_ICO: &[u8] = include_bytes!("../../assets/tray-attention.ico");
 
+/// How long an opening menu waits for its fresh status read before it
+/// shows the last known state. Armed only by a click.
+const MENU_WAIT_MS: u64 = 1000;
+
 const FIRST_RUN_KEY: &str = "Software\\Scenery";
 const FIRST_RUN_VALUE: &str = "TrayFirstRunShown";
 
@@ -257,8 +261,9 @@ enum Modal {
 }
 
 /// A left click waits one double-click time before it opens the menu, so a
-/// double click can run the default item instead. This is the only wait
-/// with a timeout, and it exists only after a click.
+/// double click can run the default item instead. This and the menu's
+/// wait for its status read (`MENU_WAIT_MS`) are the only waits with a
+/// timeout, and both exist only after a click.
 #[derive(Clone, Copy)]
 struct PendingClick {
     due: u64,
@@ -281,6 +286,8 @@ struct App {
     status_running: bool,
     status_again: bool,
     pending_click: Option<PendingClick>,
+    /// When the menu's wait for its status read ends (`GetTickCount64`).
+    menu_wait_due: Option<u64>,
     /// The button-up that ends a double click opens nothing.
     skip_next_up: bool,
     menu_at: (i32, i32),
@@ -391,15 +398,17 @@ impl App {
         self.send(Job::Status)
     }
 
+    /// The loop's wait: until the earlier of the pending click and the
+    /// menu's status wait, else forever. Both exist only after a click.
     fn click_timeout(&self) -> u32 {
-        match self.pending_click {
-            Some(click) => {
-                // SAFETY: no preconditions.
-                let now = unsafe { GetTickCount64() };
-                click.due.saturating_sub(now).min(u64::from(u32::MAX - 1)) as u32
-            }
-            None => INFINITE,
-        }
+        let due = match (self.pending_click.map(|c| c.due), self.menu_wait_due) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => return INFINITE,
+        };
+        // SAFETY: no preconditions.
+        let now = unsafe { GetTickCount64() };
+        due.saturating_sub(now).min(u64::from(u32::MAX - 1)) as u32
     }
 }
 
@@ -421,7 +430,27 @@ fn apply(effect: Effect) {
             with_app(App::redraw);
             None
         }
-        Effect::ShowMenu => queue(Modal::Menu),
+        Effect::ShowMenu => {
+            // Never after a dialog: a menu that would wait behind one is
+            // dropped, not shown late.
+            let show = with_app(|app| {
+                app.menu_wait_due = None;
+                !app.in_modal && app.modals.is_empty()
+            });
+            if show == Some(true) {
+                queue(Modal::Menu)
+            } else {
+                None
+            }
+        }
+        Effect::StartMenuWait => {
+            with_app(|app| {
+                // SAFETY: no preconditions.
+                let now = unsafe { GetTickCount64() };
+                app.menu_wait_due = Some(now + MENU_WAIT_MS);
+            });
+            None
+        }
         Effect::Run(action) => with_app(|app| {
             let registry = app.controller.registry().map(str::to_string);
             let job = match action {
@@ -905,6 +934,7 @@ pub(crate) fn run(runner: Runner, daemon: Arc<dyn DaemonControl>) -> i32 {
         status_running: false,
         status_again: false,
         pending_click: None,
+        menu_wait_due: None,
         skip_next_up: false,
         menu_at: (0, 0),
         modals: VecDeque::new(),
@@ -945,6 +975,7 @@ fn message_loop(change: Option<&scenery_ipc::change_event::ChangeEvent>) -> i32 
             }
         }
         fire_due_click();
+        fire_due_menu_wait();
         let timeout = with_app(|app| app.click_timeout()).unwrap_or(INFINITE);
         let handles: Vec<HANDLE> = change_handle.into_iter().collect();
         // SAFETY: `handles` holds 0 or 1 open handle (the change event
@@ -964,10 +995,29 @@ fn message_loop(change: Option<&scenery_ipc::change_event::ChangeEvent>) -> i32 
             sync_daemon(false);
         } else if r == WAIT_TIMEOUT {
             fire_due_click();
+            fire_due_menu_wait();
         } else if r == WAIT_FAILED {
             // Never spin on a broken handle: stop waiting on it.
             change_handle = None;
         }
+    }
+}
+
+/// Ends the menu's wait for its status read once it is due.
+fn fire_due_menu_wait() {
+    let due = with_app(|app| {
+        let due = app.menu_wait_due?;
+        // SAFETY: no preconditions.
+        let now = unsafe { GetTickCount64() };
+        if now < due {
+            return None;
+        }
+        app.menu_wait_due = None;
+        Some(())
+    })
+    .flatten();
+    if due.is_some() {
+        feed(Event::MenuWaitOver);
     }
 }
 

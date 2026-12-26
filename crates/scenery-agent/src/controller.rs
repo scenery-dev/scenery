@@ -5,8 +5,9 @@
 //!
 //! It never asks to be woken: the state is re-read only on the events the
 //! shell feeds it (start, menu opening, change signal, daemon seen, action
-//! done), never on a timer. The menu is shown after the status read that
-//! its opening asked for.
+//! done), never on a timer. While nothing runs, the menu is shown after the
+//! status read its opening asked for, or after the shell's short post-click
+//! wait (`MenuWaitOver`); while an action runs it is shown at once.
 
 use std::fmt;
 
@@ -19,6 +20,8 @@ use crate::support::{check_dialog_text, support_text, Doctor};
 pub enum Event {
     Started,
     MenuOpening,
+    /// The shell's short wait for the menu's status read is over.
+    MenuWaitOver,
     ChangeSignal,
     DaemonSeen(DaemonSeen),
     Clicked(Action),
@@ -47,15 +50,28 @@ pub enum Effect {
     ReadStatus,
     Redraw,
     ShowMenu,
+    /// Start the short wait (about 1 s) after which the shell feeds
+    /// `MenuWaitOver`.
+    StartMenuWait,
     Run(Action),
-    RunPair { code: String },
+    RunPair {
+        code: String,
+    },
     RunDoctor,
     AskPairCode,
     ConfirmSignOut,
     OpenUrl(String),
-    Notify { text: String },
-    ShowError { text: String, retry: Option<Action> },
-    ShowCheck { text: String, support: String },
+    Notify {
+        text: String,
+    },
+    ShowError {
+        text: String,
+        retry: Option<Action>,
+    },
+    ShowCheck {
+        text: String,
+        support: String,
+    },
     RememberFirstRunShown,
 }
 
@@ -66,6 +82,7 @@ impl fmt::Debug for Event {
         match self {
             Event::Started => f.write_str("Started"),
             Event::MenuOpening => f.write_str("MenuOpening"),
+            Event::MenuWaitOver => f.write_str("MenuWaitOver"),
             Event::ChangeSignal => f.write_str("ChangeSignal"),
             Event::DaemonSeen(d) => f.debug_tuple("DaemonSeen").field(d).finish(),
             Event::Clicked(a) => f.debug_tuple("Clicked").field(a).finish(),
@@ -100,6 +117,7 @@ impl fmt::Debug for Effect {
             Effect::ReadStatus => f.write_str("ReadStatus"),
             Effect::Redraw => f.write_str("Redraw"),
             Effect::ShowMenu => f.write_str("ShowMenu"),
+            Effect::StartMenuWait => f.write_str("StartMenuWait"),
             Effect::Run(a) => f.debug_tuple("Run").field(a).finish(),
             Effect::RunPair { .. } => f
                 .debug_struct("RunPair")
@@ -141,8 +159,9 @@ pub struct Controller {
     /// Set once the give-up notice was shown, until the daemon is seen in
     /// another state.
     gave_up_notified: bool,
-    /// The menu was asked for: it is shown after the next status read, so
-    /// it never shows a state older than the click.
+    /// The menu was asked for while nothing ran: it is shown after the next
+    /// status read, or when the shell's short wait is over, whichever comes
+    /// first, and dropped when anything else is started meanwhile.
     menu_waiting: bool,
 }
 
@@ -184,11 +203,25 @@ impl Controller {
     }
 
     pub fn on(&mut self, e: Event) -> Vec<Effect> {
+        let out = self.handle(e);
+        if self.menu_waiting && out.iter().any(starts_something) {
+            // A dialog, an action or the browser comes first: the menu is
+            // never shown after it.
+            self.menu_waiting = false;
+        }
+        out
+    }
+
+    fn handle(&mut self, e: Event) -> Vec<Effect> {
         match e {
             Event::Started | Event::ChangeSignal => vec![Effect::ReadStatus],
-            Event::MenuOpening => {
-                self.menu_waiting = true;
-                vec![Effect::ReadStatus]
+            Event::MenuOpening => self.on_menu_opening(),
+            Event::MenuWaitOver => {
+                if std::mem::take(&mut self.menu_waiting) {
+                    vec![Effect::ShowMenu]
+                } else {
+                    Vec::new()
+                }
             }
             Event::DaemonSeen(daemon) => self.on_daemon(daemon),
             Event::Clicked(action) => self.on_click(action),
@@ -204,6 +237,21 @@ impl Controller {
             Event::PairCodeEntered(code) => self.on_pair_code(code),
             Event::SignOutConfirmed(yes) => self.on_sign_out_confirmed(yes),
         }
+    }
+
+    /// While an action runs the status read would wait behind it on the
+    /// worker, so the menu opens at once, with the busy text. Otherwise it
+    /// waits for the read, for a short while at most.
+    fn on_menu_opening(&mut self) -> Vec<Effect> {
+        if self.busy != Busy::No {
+            self.menu_waiting = false;
+            return vec![Effect::ReadStatus, Effect::ShowMenu];
+        }
+        if self.menu_waiting {
+            return vec![Effect::ReadStatus];
+        }
+        self.menu_waiting = true;
+        vec![Effect::ReadStatus, Effect::StartMenuWait]
     }
 
     fn on_daemon(&mut self, daemon: DaemonSeen) -> Vec<Effect> {
@@ -414,6 +462,26 @@ impl Controller {
         }
         self.busy = Busy::No;
         Vec::new()
+    }
+}
+
+/// An effect after which a waiting menu would open unasked.
+fn starts_something(effect: &Effect) -> bool {
+    match effect {
+        Effect::Run(_)
+        | Effect::RunPair { .. }
+        | Effect::RunDoctor
+        | Effect::AskPairCode
+        | Effect::ConfirmSignOut
+        | Effect::OpenUrl(_)
+        | Effect::ShowError { .. }
+        | Effect::ShowCheck { .. } => true,
+        Effect::ReadStatus
+        | Effect::Redraw
+        | Effect::ShowMenu
+        | Effect::StartMenuWait
+        | Effect::Notify { .. }
+        | Effect::RememberFirstRunShown => false,
     }
 }
 

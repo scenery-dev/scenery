@@ -39,8 +39,8 @@ pub const CHECK_CLOSE: &str = "Close";
 pub const CHECK_TRY_AGAIN: &str = "Try again";
 pub const CHECK_FAILED: &str = "Scenery could not run the check.";
 
-/// Shown when a sign-in or a pairing ran out of time (the runner waits up
-/// to 5 minutes for the browser).
+/// Shown when a sign-in or a pairing ran out of time (`auth login` waits
+/// up to 5 minutes for the browser; pairing has the same timeout).
 pub const SIGN_IN_TOO_LONG: &str = "The sign-in took too long. Try again.";
 pub const PAIR_TOO_LONG: &str = "Pairing took too long. Try again.";
 
