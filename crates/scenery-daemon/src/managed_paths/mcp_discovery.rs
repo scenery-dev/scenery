@@ -516,7 +516,17 @@ fn infer_transport(
 /// needs to see. Falls back to masking `$HOME` with `~` in the rare case a
 /// path has no extractable file name at all (e.g. it ends in `/` or `..`),
 /// as a last-resort safety net rather than ever emitting the raw string.
-fn command_basename_of(command: &str) -> String {
+///
+/// A Windows path (`C:\Program Files\nodejs\node.exe`, on any host) is cut at
+/// its last `\` or `/`; when that leaves no file name it is masked like an
+/// argument ([`super::mcp_args::mask_path`]), never sent raw.
+pub(super) fn command_basename_of(command: &str) -> String {
+    if super::mcp_args::windows_path(command).is_some() {
+        return match command.rsplit(['\\', '/']).next() {
+            Some(name) if !name.is_empty() && name != "." && name != ".." => name.to_string(),
+            _ => super::mcp_args::mask_path(command),
+        };
+    }
     match std::path::Path::new(command)
         .file_name()
         .and_then(|n| n.to_str())
@@ -534,18 +544,43 @@ fn command_basename_of(command: &str) -> String {
 /// (module docs) treats the same as any other locally-identifying detail:
 /// mask it rather than transmit it.
 pub(crate) fn mask_home_dir(value: &str) -> String {
-    let Some(home) = scenery_core::home::home_dir() else {
+    mask_home_dir_in(value, scenery_core::home::home_dir().as_deref())
+}
+
+/// [`mask_home_dir`] against an explicit `home`.
+///
+/// Compared through `path_key::starts_with` (whole components; on Windows
+/// case-insensitive, `\\?\` and `/` normalised, never across a `..`). The
+/// rest after `~` is written with `/` on Windows (`path_key::rel_slash`) and
+/// as before on Unix.
+pub(super) fn mask_home_dir_in(value: &str, home: Option<&std::path::Path>) -> String {
+    use scenery_core::path_key;
+    let Some(home) = home else {
         return value.to_string();
     };
     if home.as_os_str().is_empty() {
         return value.to_string();
     }
+    let path = std::path::Path::new(value);
     // Component-wise, so a sibling such as `/Users/al` never matches
     // `/Users/alice/...`.
-    match std::path::Path::new(value).strip_prefix(&home) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-        Ok(rest) => format!("~/{}", rest.to_string_lossy()),
-        Err(_) => value.to_string(),
+    if !path_key::starts_with(path, home) {
+        return value.to_string();
+    }
+    let rest = if cfg!(windows) {
+        let skip = path_key::normalize(home).components().count();
+        let rest: std::path::PathBuf = path_key::normalize(path).components().skip(skip).collect();
+        path_key::rel_slash(&rest)
+    } else {
+        match path.strip_prefix(home) {
+            Ok(rest) => rest.to_string_lossy().into_owned(),
+            Err(_) => return value.to_string(),
+        }
+    };
+    if rest.is_empty() {
+        "~".to_string()
+    } else {
+        format!("~/{rest}")
     }
 }
 
@@ -1017,7 +1052,6 @@ fn hex_sha256_of(detail: &McpDiscoveryDetail) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use crate::managed_paths::ENV_MUTEX;
     use camino::Utf8PathBuf;
     use scenery_mcp::setup::ConfigFormat;
@@ -2331,6 +2365,53 @@ mod tests {
         assert_eq!(sibling, "/Users/alice/.cursor/mcp.json");
         assert_eq!(exact, "~");
         assert_eq!(under, "~/x/y");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mask_home_dir_ignores_case_and_prefix() {
+        // Pure: an explicit home, nothing read from or written to the disk.
+        let home = std::path::Path::new(r"C:\Users\Alice");
+        assert_eq!(mask_home_dir_in(r"c:\users\alice\x", Some(home)), "~/x");
+        assert_eq!(
+            mask_home_dir_in(r"\\?\C:\Users\ALICE\a\b", Some(home)),
+            "~/a/b"
+        );
+        assert_eq!(mask_home_dir_in("C:/Users/Alice/a/b", Some(home)), "~/a/b");
+        assert_eq!(mask_home_dir_in(r"C:\Users\alice", Some(home)), "~");
+        assert_eq!(
+            mask_home_dir_in(r"C:\Users\Alice2\x", Some(home)),
+            r"C:\Users\Alice2\x"
+        );
+        // Never across a `..`.
+        assert_eq!(
+            mask_home_dir_in(r"C:\Users\Alice\..\Bob\x", Some(home)),
+            r"C:\Users\Alice\..\Bob\x"
+        );
+
+        // The current home, moved to a temp folder by HomeOverride.
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = temp_root("mask-home-case").join("Alice");
+        fs::create_dir_all(&tmp).unwrap();
+        let home_override = scenery_core::home::HomeOverride::set(&tmp);
+        let value = format!(r"\\?\{}\x", tmp.display()).to_lowercase();
+        let masked = mask_home_dir(&value);
+        drop(home_override);
+        let _ = fs::remove_dir_all(tmp.parent().unwrap());
+        assert_eq!(masked, "~/x");
+    }
+
+    #[test]
+    fn command_basename_of_a_windows_path_on_any_host() {
+        assert_eq!(
+            command_basename_of(r"C:\Program Files\nodejs\node.exe"),
+            "node.exe"
+        );
+        assert_eq!(command_basename_of("c:/tools/npx.cmd"), "npx.cmd");
+        assert_eq!(command_basename_of(r"\\fs01\share\tool.exe"), "tool.exe");
+        // No file name left: masked like an argument, never raw.
+        assert_eq!(command_basename_of(r"C:\Users\alice\"), "~/");
+        assert_eq!(command_basename_of(r"\\fs01\share\x\.."), "<redacted>");
     }
 
     // ── Review round 3: unknown flags must fail closed, not fall through ──────

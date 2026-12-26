@@ -42,6 +42,7 @@
 //! `mcp_args_golden.json`).
 
 use scenery_core::skill_tree::looks_like_secret_token;
+use std::path::Path;
 
 pub const REDACTED: &str = "<redacted>";
 
@@ -116,6 +117,108 @@ fn looks_like_path(a: &str) -> bool {
         || a.starts_with("../")
         || a.starts_with("~/")
         || a == "~"
+        || windows_path(a).is_some()
+}
+
+/// An absolute path written the Windows way, read as text on every host (the
+/// golden vectors are the same on macOS, Linux, Windows and the backend).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WindowsPath<'a> {
+    /// `X:\...` or `X:/...`, the verbatim `\\?\` prefix dropped; starts at
+    /// the drive letter.
+    Drive(&'a str),
+    /// `\\server\...`, `\\?\UNC\...`, `\\.\...` or another verbatim form.
+    Unc,
+}
+
+fn is_win_sep(b: u8) -> bool {
+    b == b'\\' || b == b'/'
+}
+
+fn is_drive_root(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && is_win_sep(b[2])
+}
+
+/// `X:\`, `X:/`, `\\?\X:\` or `\\` at the start of `a` (see [`WindowsPath`]).
+pub(super) fn windows_path(a: &str) -> Option<WindowsPath<'_>> {
+    if let Some(rest) = a.strip_prefix(r"\\?\") {
+        return Some(if is_drive_root(rest) {
+            WindowsPath::Drive(rest)
+        } else {
+            WindowsPath::Unc
+        });
+    }
+    if is_drive_root(a) {
+        return Some(WindowsPath::Drive(a));
+    }
+    a.starts_with(r"\\").then_some(WindowsPath::Unc)
+}
+
+/// Folders under `X:\Users` that Windows itself keeps; they name no person.
+const WINDOWS_SYSTEM_USERS: &[&str] = &["public", "default", "default user", "all users"];
+
+/// `X:/a/b` from a [`WindowsPath::Drive`] text: `/` separators, the drive
+/// upper-case, repeated separators, `.` and `..` resolved lexically (`..` at
+/// the root stays at the root), a trailing separator kept.
+fn normalize_windows_drive(p: &str) -> String {
+    let drive = p[..1].to_ascii_uppercase();
+    let mut out: Vec<&str> = Vec::new();
+    for seg in p[2..].split(['\\', '/']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    let trailing = if p.ends_with(['\\', '/']) && !out.is_empty() {
+        "/"
+    } else {
+        ""
+    };
+    format!("{drive}:/{}{trailing}", out.join("/"))
+}
+
+/// Each `/` segment's SID (`S-1-5-21-...`) becomes `<sid>`. A segment holds
+/// no separator, so `mask_paths_with` with an empty context applies only its
+/// SID rule to it.
+fn mask_sids_in_segments(p: &str) -> String {
+    let none = scenery_core::mask_context::MaskContext::default();
+    p.split('/')
+        .map(|seg| scenery_core::path_mask::mask_paths_with(seg, &none))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// [`mask_path`] for a Windows path. `home` is the device's own home (the
+/// current one in production; explicit so a test needs no environment).
+pub(super) fn mask_windows_path(a: &str, kind: WindowsPath<'_>, home: Option<&Path>) -> String {
+    let out = match kind {
+        // A UNC path's server name can be this computer's name: redacted
+        // whole unless it is under the device's own home.
+        WindowsPath::Unc => match super::mcp_discovery::mask_home_dir_in(a, home) {
+            m if m == "~" || m.starts_with("~/") => m,
+            _ => return REDACTED.to_string(),
+        },
+        WindowsPath::Drive(p) => {
+            let norm = normalize_windows_drive(p);
+            let parts: Vec<&str> = norm.split('/').collect();
+            let user_home = parts.len() >= 3
+                && parts[1].eq_ignore_ascii_case("users")
+                && !parts[2].is_empty()
+                && !WINDOWS_SYSTEM_USERS.contains(&parts[2].to_lowercase().as_str());
+            if user_home {
+                let mut out = vec!["~"];
+                out.extend_from_slice(&parts[3..]);
+                out.join("/")
+            } else {
+                super::mcp_discovery::mask_home_dir_in(&norm, home)
+            }
+        }
+    };
+    mask_sids_in_segments(&out)
 }
 
 /// Directories under `/Users` or `/home` that are not a person's home.
@@ -166,7 +269,17 @@ fn normalize_path(a: &str) -> String {
 /// home and are kept. The current `$HOME` is masked as well (a home outside
 /// these layouts). Same rules as the backend's `_mask_home`, tested by the
 /// shared golden vectors.
+///
+/// A Windows path (see [`windows_path`]) is masked by [`mask_windows_path`]:
+/// normalised to `X:/...`, `X:/Users/<u>/rest` becomes `~/rest` unless `<u>`
+/// is a Windows system folder (Public, Default, Default User, All Users), a
+/// UNC path is `<redacted>` unless it is under the current home, and a SID in
+/// a segment becomes `<sid>`.
 pub(super) fn mask_path(a: &str) -> String {
+    if let Some(kind) = windows_path(a) {
+        let home = scenery_core::home::home_dir();
+        return mask_windows_path(a, kind, home.as_deref());
+    }
     if !a.starts_with('/') {
         return a.to_string();
     }
@@ -495,23 +608,35 @@ fn is_env_assignment(w: &str) -> bool {
 /// with no whitespace is returned unchanged with no extras. The executable is
 /// empty when nothing usable is left (only assignments, or a name that looks
 /// like a credential); the caller then has no launcher context.
+///
+/// A Windows executable path may hold spaces (`C:\Program Files\nodejs\node.exe`):
+/// a quoted Windows path (`"C:\Program Files\...\node.exe" srv.js`) is the
+/// executable; an unquoted one runs to the first word that ends in `.exe`,
+/// `.cmd`, `.bat` or `.com` (any case). With spaces and no such word the
+/// program cannot be told from its arguments (a word of it could be part of
+/// the account name), so the executable is empty.
 pub fn split_command(command: &str) -> (String, Vec<String>) {
-    let mut words = command.split_whitespace().peekable();
+    let mut rest_text = command.trim_start();
     let mut extras: Vec<String> = Vec::new();
-    while let Some(w) = words.peek() {
-        if !is_env_assignment(w) {
+    loop {
+        let (w, after) = next_word(rest_text);
+        if w.is_empty() || !is_env_assignment(w) {
             break;
         }
-        extras.push((*w).to_string());
-        words.next();
+        extras.push(w.to_string());
+        rest_text = after.trim_start();
     }
-    let Some(first) = words.next() else {
+    let Some((first, after)) = take_executable(rest_text) else {
+        // A Windows path with spaces and no program extension.
+        return (String::new(), Vec::new());
+    };
+    if first.is_empty() {
         if extras.is_empty() {
             return (command.to_string(), Vec::new());
         }
         return (String::new(), extras);
-    };
-    let rest: Vec<String> = words.map(str::to_string).collect();
+    }
+    let rest: Vec<String> = after.split_whitespace().map(str::to_string).collect();
     let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
     // A token-shaped executable name (`/Users/a/bin/ghp_...`) is no executable,
     // with or without arguments next to it.
@@ -519,11 +644,57 @@ pub fn split_command(command: &str) -> (String, Vec<String>) {
         extras.extend(rest);
         return (String::new(), extras);
     }
-    if rest.is_empty() && extras.is_empty() {
-        return (command.trim().to_string(), Vec::new());
-    }
     extras.extend(rest);
     (first.to_string(), extras)
+}
+
+/// The first whitespace-separated word of `s` (which starts with no
+/// whitespace) and what follows it.
+fn next_word(s: &str) -> (&str, &str) {
+    let end = s.find(char::is_whitespace).unwrap_or(s.len());
+    s.split_at(end)
+}
+
+const PROGRAM_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
+
+/// The executable at the start of `s` and the text after it (see
+/// [`split_command`]). `None`: a Windows path with spaces and no word ending
+/// in a program extension.
+fn take_executable(s: &str) -> Option<(&str, &str)> {
+    if let Some(inner) = s.strip_prefix('"') {
+        if let Some(close) = inner.find('"') {
+            let path = &inner[..close];
+            if windows_path(path).is_some() {
+                return Some((path, &inner[close + 1..]));
+            }
+        }
+    }
+    let (word, after) = next_word(s);
+    if windows_path(word).is_none() || after.trim().is_empty() {
+        return Some((word, after));
+    }
+    let ends_in_program = |w: &str| {
+        let lower = w.to_ascii_lowercase();
+        PROGRAM_EXTENSIONS.iter().any(|e| lower.ends_with(e))
+    };
+    if ends_in_program(word) {
+        return Some((word, after));
+    }
+    // Grow the executable word by word until one ends in a program
+    // extension.
+    let mut end = word.len();
+    loop {
+        let tail = &s[end..];
+        let skip = tail.len() - tail.trim_start().len();
+        if skip == tail.len() {
+            return None;
+        }
+        let (w, _) = next_word(&s[end + skip..]);
+        end += skip + w.len();
+        if ends_in_program(w) {
+            return Some((&s[..end], &s[end..]));
+        }
+    }
 }
 
 /// Public package a launcher invocation names, split for the registry fetch.

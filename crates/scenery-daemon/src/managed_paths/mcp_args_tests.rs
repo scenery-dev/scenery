@@ -23,11 +23,7 @@ fn run(command: &str, args: &[String]) -> (String, Vec<String>) {
         return (String::new(), Vec::new());
     }
     extra.extend(args.iter().cloned());
-    let base = std::path::Path::new(&exe)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(&exe)
-        .to_string();
+    let base = super::super::mcp_discovery::command_basename_of(&exe);
     let out = redact_args(&base, &extra);
     (base, out)
 }
@@ -86,6 +82,86 @@ fn no_golden_expected_value_contains_a_secret_input() {
             );
         }
     }
+}
+
+#[test]
+fn windows_paths_are_recognised_by_shape_only() {
+    assert_eq!(windows_path(r"C:\x"), Some(WindowsPath::Drive(r"C:\x")));
+    assert_eq!(windows_path("c:/x"), Some(WindowsPath::Drive("c:/x")));
+    assert_eq!(windows_path(r"\\?\D:\x"), Some(WindowsPath::Drive(r"D:\x")));
+    assert_eq!(windows_path(r"\\?\UNC\s\sh"), Some(WindowsPath::Unc));
+    assert_eq!(windows_path(r"\\s\sh"), Some(WindowsPath::Unc));
+    for not_windows in ["C:", "C:x", "/Users/a", "//Users/a", "node", r"a\b", "~/x"] {
+        assert_eq!(windows_path(not_windows), None, "{not_windows}");
+    }
+}
+
+#[test]
+fn a_unc_path_is_redacted_without_a_unc_home() {
+    let home = std::path::Path::new(if cfg!(windows) {
+        r"C:\Users\alice"
+    } else {
+        "/Users/alice"
+    });
+    for unc in [
+        r"\\fs01\share\t.js",
+        r"\\?\UNC\fs01\share\t.js",
+        r"\\.\pipe\x",
+    ] {
+        let kind = windows_path(unc).unwrap();
+        assert_eq!(mask_windows_path(unc, kind, Some(home)), REDACTED, "{unc}");
+        assert_eq!(mask_windows_path(unc, kind, None), REDACTED, "{unc}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_unc_path_under_the_unc_home_is_masked() {
+    let home = std::path::Path::new(r"\\fs01\home\alice");
+    let cases = [
+        (r"\\fs01\home\alice\mcp\x.js", "~/mcp/x.js"),
+        (r"\\FS01\Home\Alice\x.js", "~/x.js"),
+        (r"\\?\UNC\fs01\home\alice\x.js", "~/x.js"),
+        (r"\\fs01\home\alice", "~"),
+        (r"\\fs01\home\bob\x.js", REDACTED),
+        (r"\\fs01\home\alice\..\bob\x.js", REDACTED),
+    ];
+    for (input, want) in cases {
+        let kind = windows_path(input).unwrap();
+        assert_eq!(mask_windows_path(input, kind, Some(home)), want, "{input}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_home_outside_users_is_masked() {
+    let home = std::path::Path::new(r"D:\Profiles\Alice");
+    let input = r"d:\profiles\alice\mcp\x.js";
+    let kind = windows_path(input).unwrap();
+    assert_eq!(mask_windows_path(input, kind, Some(home)), "~/mcp/x.js");
+}
+
+#[test]
+fn a_unix_command_string_splits_as_before() {
+    let cases: [(&str, &str, &[&str]); 5] = [
+        ("node", "node", &[]),
+        ("  node  ", "node", &[]),
+        ("TOKEN=x node srv.js", "node", &["TOKEN=x", "srv.js"]),
+        ("\"/opt/my app/node\" x", "\"/opt/my", &["app/node\"", "x"]),
+        ("/usr/bin/sshpass -p pw", "/usr/bin/sshpass", &["-p", "pw"]),
+    ];
+    for (command, exe, extras) in cases {
+        let (e, x) = split_command(command);
+        assert_eq!(
+            (e.as_str(), x),
+            (exe, extras.iter().map(|s| s.to_string()).collect())
+        );
+    }
+    assert_eq!(
+        split_command("A=1 B=2"),
+        (String::new(), vec!["A=1".into(), "B=2".into()])
+    );
+    assert_eq!(split_command("   "), ("   ".to_string(), Vec::new()));
 }
 
 #[test]
