@@ -309,10 +309,12 @@ fn choosable_managed(conn: &Connection, slug: &str, canonical: &Path) -> bool {
 /// The marker row at `canonical`, for an undo to put back. Read-only.
 fn read_prior_marker(conn: &Connection, canonical: &Path) -> Result<super::record::PriorMarker> {
     let key = skey(canonical);
+    let row_key = crate::managed_paths::marker::marker_key(conn, &key)
+        .context("could not read the ownership record of the shared copy")?;
     let (source_sha256, migrated_at, installation_id): (String, String, Option<String>) = conn
         .query_row(
             "SELECT source_sha256, migrated_at, installation_id FROM managed_path_markers WHERE path = ?1",
-            [crate::managed_paths::marker::marker_key(conn, &key)],
+            [row_key],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .context("could not read the ownership record of the shared copy")?;

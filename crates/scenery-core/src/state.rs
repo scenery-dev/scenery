@@ -1007,26 +1007,79 @@ impl AppState {
 /// listed in [`crate::path_key`]): the stored text of a row that already
 /// names the same place, else [`crate::path_key::stored`]`(path)`.
 ///
-/// Unix: always `stored(path)` (the identity), with no query. Windows: the
-/// exact stored text first; when no row holds it, the first row whose path is
-/// [`crate::path_key::same_place`] as `path` (two spellings that differ only
-/// in the case of a name). A failed query answers `stored(path)`.
+/// Unix: always `Ok(stored(path))` (the identity), with no query. Windows: the
+/// exact stored text first; when no row holds it, the first row (lowest
+/// `rowid`) that is [`same_stored_entry`] as `path` (two spellings that
+/// differ only in the case of a name). A table that does not exist yet has no
+/// rows; any other failed query is returned, never read as "no row" (a wrong
+/// miss would make the caller write a second spelling of one place).
 /// `table` and `column` must be constants, never user text.
-pub fn path_row_key(conn: &Connection, table: &str, column: &str, path: &str) -> String {
+pub fn path_row_key(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    path: &str,
+) -> rusqlite::Result<String> {
     let key = crate::path_key::stored(std::path::Path::new(path));
     #[cfg(windows)]
     {
-        if let Some(found) = same_place_row(conn, table, column, &key) {
-            return found;
+        match same_place_row(conn, table, column, &key) {
+            Ok(Some(found)) => return Ok(found),
+            Ok(None) => {}
+            Err(e) if e.to_string().contains("no such table") => {}
+            Err(e) => return Err(e),
         }
     }
     #[cfg(not(windows))]
     let _ = (conn, table, column);
-    key
+    Ok(key)
+}
+
+/// Do two stored path texts name the same row? A text may be a place or, for
+/// an MCP marker, `<config path>:<key>`: the writer joins the config file's
+/// path and the JSON key with `:`. Windows: a file name never holds a `:`, so
+/// the first `:` after the drive letter is that join; the paths are compared with
+/// [`crate::path_key::same_place`] and the keys byte for byte (JSON keys are
+/// case-sensitive), and a text with a key never matches one without. Unix:
+/// byte equality.
+pub fn same_stored_entry(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let (pa, ka) = split_entry(a);
+        let (pb, kb) = split_entry(b);
+        ka == kb && crate::path_key::same_place(std::path::Path::new(pa), std::path::Path::new(pb))
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+/// `(path, Some(key))` for `<config path>:<key>`, else `(text, None)`.
+#[cfg(windows)]
+fn split_entry(text: &str) -> (&str, Option<&str>) {
+    // Only a drive letter's colon can be part of a stored path (a stored
+    // path has no `\\?\` prefix), so the first other `:` is the join; the
+    // key after it may hold any character, `:` and `\` included.
+    let b = text.as_bytes();
+    let skip = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        2
+    } else {
+        0
+    };
+    match text[skip..].find(':') {
+        Some(i) => (&text[..skip + i], Some(&text[skip + i + 1..])),
+        None => (text, None),
+    }
 }
 
 #[cfg(windows)]
-fn same_place_row(conn: &Connection, table: &str, column: &str, key: &str) -> Option<String> {
+fn same_place_row(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    key: &str,
+) -> rusqlite::Result<Option<String>> {
     use rusqlite::OptionalExtension;
     let exact = conn
         .query_row(
@@ -1034,20 +1087,19 @@ fn same_place_row(conn: &Connection, table: &str, column: &str, key: &str) -> Op
             [key],
             |r| r.get::<_, String>(0),
         )
-        .optional()
-        .ok()?;
+        .optional()?;
     if exact.is_some() {
-        return None;
+        return Ok(None);
     }
-    let mut stmt = conn
-        .prepare(&format!("SELECT DISTINCT {column} FROM {table}"))
-        .ok()?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).ok()?;
-    let want = std::path::Path::new(key);
-    let found = rows
-        .flatten()
-        .find(|p| crate::path_key::same_place(std::path::Path::new(p), want));
-    found
+    let mut stmt = conn.prepare(&format!("SELECT {column} FROM {table} ORDER BY rowid"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let p: String = row.get(0)?;
+        if same_stored_entry(&p, key) {
+            return Ok(Some(p));
+        }
+    }
+    Ok(None)
 }
 
 /// Apply the full schema (base tables plus every additive migration) to
@@ -1790,6 +1842,105 @@ mod tests {
 
     fn cleanup(path: &Utf8Path) {
         let _ = fs::remove_dir_all(path);
+    }
+
+    /// A `managed_path_markers`-shaped table with `rows` inserted in order.
+    fn rows_db(rows: &[&str]) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (path TEXT PRIMARY KEY)")
+            .unwrap();
+        for r in rows {
+            conn.execute("INSERT INTO t (path) VALUES (?1)", [r])
+                .unwrap();
+        }
+        conn
+    }
+
+    /// Windows: an MCP row `<config path>:<key>` is found for the same file
+    /// spelled in another case, but never for a key in another case (JSON
+    /// keys are case-sensitive).
+    #[cfg(windows)]
+    #[test]
+    fn path_row_key_matches_an_mcp_row_by_place_and_exact_key() {
+        let row = r"C:\Users\u\.claude.json:Foo";
+        let conn = rows_db(&[row]);
+        let k = |p: &str| path_row_key(&conn, "t", "path", p).unwrap();
+        assert_eq!(k(r"c:\Users\u\.CLAUDE.json:Foo"), row);
+        assert_eq!(
+            k(r"C:\Users\u\.claude.json:foo"),
+            r"C:\Users\u\.claude.json:foo"
+        );
+        assert_eq!(k(r"C:\Users\u\.claude.json"), r"C:\Users\u\.claude.json");
+        // A key holding a `:` or a `\` is still compared exactly.
+        let conn = rows_db(&[r"C:\u\.claude.json:a:B\c"]);
+        let k = |p: &str| path_row_key(&conn, "t", "path", p).unwrap();
+        assert_eq!(k(r"c:\U\.claude.json:a:B\c"), r"C:\u\.claude.json:a:B\c");
+        assert_eq!(k(r"C:\u\.claude.json:a:b\c"), r"C:\u\.claude.json:a:b\c");
+    }
+
+    /// Windows: a row for one place is never matched for another place.
+    #[cfg(windows)]
+    #[test]
+    fn path_row_key_does_not_match_a_different_place() {
+        let row = r"C:\Users\u\.claude\skills\x";
+        let conn = rows_db(&[row]);
+        let k = |p: &str| path_row_key(&conn, "t", "path", p).unwrap();
+        assert_eq!(
+            k(r"C:\Users\u\.claude\skills\x2"),
+            r"C:\Users\u\.claude\skills\x2"
+        );
+        assert_eq!(
+            k(r"C:\Users\u\.claude\skills\y"),
+            r"C:\Users\u\.claude\skills\y"
+        );
+        assert_eq!(
+            k(r"C:\Users\u\.agents\skills\X"),
+            r"C:\Users\u\.agents\skills\X"
+        );
+        assert_eq!(k(r"c:\users\U\.CLAUDE\skills\X"), row);
+    }
+
+    /// Windows: of several rows naming one place, the oldest (lowest rowid)
+    /// answers, whatever order the table's index keeps.
+    #[cfg(windows)]
+    #[test]
+    fn path_row_key_fallback_answers_the_lowest_rowid() {
+        let conn = rows_db(&[r"C:\s\b\X", r"C:\s\B\x"]);
+        assert_eq!(
+            path_row_key(&conn, "t", "path", r"c:\S\b\x").unwrap(),
+            r"C:\s\b\X"
+        );
+        let conn = rows_db(&[r"C:\s\B\x", r"C:\s\b\X"]);
+        assert_eq!(
+            path_row_key(&conn, "t", "path", r"c:\S\b\x").unwrap(),
+            r"C:\s\B\x"
+        );
+    }
+
+    /// Windows: a failed query is an error, never "no row". A table not
+    /// created yet has no rows.
+    #[cfg(windows)]
+    #[test]
+    fn path_row_key_reports_a_failed_query() {
+        let conn = rows_db(&[]);
+        assert!(path_row_key(&conn, "t", "no_such_column", r"C:\a").is_err());
+        assert_eq!(
+            path_row_key(&conn, "missing", "path", r"C:\a").unwrap(),
+            r"C:\a"
+        );
+    }
+
+    /// Unix: the text as given, with no query (a bad column is never read).
+    #[cfg(unix)]
+    #[test]
+    fn path_row_key_is_the_identity_on_unix() {
+        let conn = rows_db(&["/h/.claude.json:Foo", "/h/skills/X"]);
+        let k = |p: &str| path_row_key(&conn, "t", "no_such_column", p).unwrap();
+        assert_eq!(k("/h/.claude.json:foo"), "/h/.claude.json:foo");
+        assert_eq!(k("/h/skills/x"), "/h/skills/x");
+        assert_eq!(k("/h/skills/X/"), "/h/skills/X/");
+        assert!(!same_stored_entry("/h/skills/X", "/h/skills/x"));
+        assert!(same_stored_entry("/h/a:K", "/h/a:K"));
     }
 
     /// A data folder that cannot be restricted: bootstrap fails before

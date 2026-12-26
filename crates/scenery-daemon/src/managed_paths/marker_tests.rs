@@ -199,6 +199,37 @@ fn db_owns_link_copy_requires_an_owned_canonical_and_a_matching_copy() {
     assert!(!db_owns_link_copy(&conn, &canonical, &link));
 }
 
+/// Unix: a recorded link copy proves ownership only when its canonical text
+/// is byte for byte the one asked for, as before stored paths were compared
+/// as places (`same_place` is Windows only).
+#[cfg(unix)]
+#[test]
+fn db_owns_link_copy_compares_the_recorded_canonical_exactly_on_unix() {
+    let (conn, dir) = temp_db();
+    let canonical = dir.path().join("agents/demo");
+    let link = dir.path().join("claude/demo");
+    std::fs::create_dir_all(&canonical).unwrap();
+    std::fs::create_dir_all(&link).unwrap();
+    std::fs::write(canonical.join("SKILL.md"), b"v1").unwrap();
+    // The copy differs, so only the recorded row can prove ownership.
+    std::fs::write(link.join("SKILL.md"), b"edited").unwrap();
+    skill_row(&conn, &canonical, "unrelated-hash", Some("inst-1"));
+    let spelled = |s: &str| {
+        conn.execute("DELETE FROM skill_link_copies", []).unwrap();
+        conn.execute(
+            "INSERT INTO skill_link_copies (path, canonical) VALUES (?1, ?2)",
+            [link.to_string_lossy().to_string(), s.to_string()],
+        )
+        .unwrap();
+        db_owns_link_copy(&conn, &canonical, &link)
+    };
+    let c = canonical.to_string_lossy().to_string();
+    assert!(spelled(&c));
+    assert!(!spelled(&format!("{c}/")));
+    assert!(!spelled(&c.replace("/agents/", "/agents/./")));
+    assert!(!spelled(&c.replace("/agents/demo", "/agents/Demo")));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_marker_index_finds_rows_by_exact_and_by_canonical_path() {
@@ -382,4 +413,34 @@ fn a_marker_written_verbatim_is_found_by_the_plain_spelling() {
         .query_row("SELECT COUNT(*) FROM skill_link_copies", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 0);
+}
+
+/// Windows: an MCP marker row is found for its config file spelled in
+/// another case, never for its key in another case.
+#[cfg(windows)]
+#[test]
+fn an_mcp_marker_keeps_its_key_exact_on_windows() {
+    let (conn, _db) = temp_db();
+    let row = r"C:\Users\u\.claude.json:Foo";
+    insert_db_marker(
+        &conn,
+        &ManagedPathMarker {
+            path: row.into(),
+            kind: "mcp".into(),
+            slug: "Foo".into(),
+            installation_id: Some("inst-1".into()),
+            source_sha256: "h".into(),
+            migrated_at: "2026-12-26T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    assert!(is_already_marked(&conn, r"c:\Users\u\.CLAUDE.json:Foo").unwrap());
+    assert!(!is_already_marked(&conn, r"C:\Users\u\.claude.json:foo").unwrap());
+    let idx = MarkerIndex::load(&conn, "mcp").unwrap();
+    assert!(idx
+        .lookup(Path::new(r"c:\Users\u\.CLAUDE.json:Foo"))
+        .is_some());
+    assert!(idx
+        .lookup(Path::new(r"C:\Users\u\.claude.json:foo"))
+        .is_none());
 }

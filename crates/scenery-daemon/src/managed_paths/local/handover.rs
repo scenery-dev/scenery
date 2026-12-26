@@ -575,11 +575,12 @@ fn finish_sidecar(conn: &Connection, root: &Path, home: &Path, row: &LocalItem) 
 /// folder: only Scenery's own file is ever written.
 fn write_sidecar_from_row(conn: &Connection, canonical: &Path) -> anyhow::Result<()> {
     let key = skey(canonical);
+    let row_key = crate::managed_paths::marker::marker_key(conn, &key)?;
     let (installation_id, sha, migrated_at): (Option<String>, String, String) = conn
         .query_row(
             "SELECT installation_id, source_sha256, migrated_at FROM managed_path_markers \
              WHERE path = ?1",
-            [crate::managed_paths::marker::marker_key(conn, &key)],
+            [row_key],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?

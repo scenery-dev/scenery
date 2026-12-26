@@ -509,12 +509,14 @@ impl ManagedPathsPusher {
         let conn = self.gate_conn().map_err(|_| busy())?;
         let row = scenery_core::local_state::get(&conn, &format!("skill:shared:{slug}"))
             .map_err(|_| busy())?;
-        let origin: Option<String> = conn
-            .query_row(
-                "SELECT origin FROM managed_path_markers WHERE path = ?1",
-                [super::marker::marker_key(&conn, &dir.to_string_lossy())],
-                |r| r.get(0),
-            )
+        let origin: Option<String> = super::marker::marker_key(&conn, &dir.to_string_lossy())
+            .and_then(|key| {
+                conn.query_row(
+                    "SELECT origin FROM managed_path_markers WHERE path = ?1",
+                    [key],
+                    |r| r.get(0),
+                )
+            })
             .optional()
             .map_err(|_| busy())?
             .flatten();
@@ -1120,13 +1122,17 @@ impl ManagedPathsPusher {
                 None => match Connection::open(&self.db_path) {
                     Ok(c) => (
                         marker_provenance(&c, &path_key),
-                        c.query_row(
-                            "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-                            [super::marker::marker_key(&c, &path_key)],
-                            |r| r.get::<_, Option<String>>(0),
-                        )
-                        .ok()
-                        .flatten(),
+                        super::marker::marker_key(&c, &path_key)
+                            .and_then(|key| {
+                                c.query_row(
+                                    "SELECT installation_id FROM managed_path_markers \
+                                     WHERE path = ?1",
+                                    [key],
+                                    |r| r.get::<_, Option<String>>(0),
+                                )
+                            })
+                            .ok()
+                            .flatten(),
                     ),
                     Err(_) => (Provenance::default(), None),
                 },
@@ -1408,12 +1414,14 @@ impl ManagedPathsPusher {
         let Ok(conn) = Connection::open(&self.db_path) else {
             return false;
         };
-        let baseline: Option<String> = conn
-            .query_row(
-                "SELECT source_sha256 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
-                [super::marker::marker_key(&conn, &path_key)],
-                |r| r.get(0),
-            )
+        let baseline: Option<String> = super::marker::marker_key(&conn, &path_key)
+            .and_then(|key| {
+                conn.query_row(
+                    "SELECT source_sha256 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
+                    [key],
+                    |r| r.get(0),
+                )
+            })
             .ok();
         let Some(baseline) = baseline else {
             return false;
@@ -1764,11 +1772,14 @@ impl ManagedPathsPusher {
         if already {
             // Refresh the hash: Scenery just wrote this content, and the
             // path+hash ownership check (F13) must keep recognising it.
-            conn.execute(
-                "UPDATE managed_path_markers SET source_sha256 = ?1 WHERE path = ?2",
-                rusqlite::params![sha256, super::marker::marker_key(&conn, path)],
-            )
-            .context("pusher: failed to refresh source_sha256 in managed_path_markers")?;
+            super::marker::marker_key(&conn, path)
+                .and_then(|key| {
+                    conn.execute(
+                        "UPDATE managed_path_markers SET source_sha256 = ?1 WHERE path = ?2",
+                        rusqlite::params![sha256, key],
+                    )
+                })
+                .context("pusher: failed to refresh source_sha256 in managed_path_markers")?;
             // Update installation_id if provided.
             if let Some(id) = installation_id {
                 update_db_marker_installation_id(&conn, path, id)
@@ -1794,11 +1805,13 @@ impl ManagedPathsPusher {
     fn delete_db_marker(&self, path: &str) -> Result<bool> {
         let conn = Connection::open(&self.db_path)
             .context("pusher: failed to open state DB for marker deletion")?;
-        let n = conn
-            .execute(
-                "DELETE FROM managed_path_markers WHERE path = ?1",
-                rusqlite::params![super::marker::marker_key(&conn, path)],
-            )
+        let n = super::marker::marker_key(&conn, path)
+            .and_then(|key| {
+                conn.execute(
+                    "DELETE FROM managed_path_markers WHERE path = ?1",
+                    rusqlite::params![key],
+                )
+            })
             .context("pusher: failed to delete managed_path_markers row")?;
         Ok(n > 0)
     }

@@ -953,9 +953,10 @@ fn accept_local(
         }
     }
     let conn = Connection::open(state.db_path.as_std_path())?;
+    let key = super::marker::marker_key(&conn, &marker.path)?;
     conn.execute(
         "UPDATE managed_path_markers SET source_sha256 = ?1 WHERE path = ?2",
-        rusqlite::params![current, super::marker::marker_key(&conn, &marker.path)],
+        rusqlite::params![current, key],
     )?;
     if kind == "skill" {
         // The whole-tree baseline moves with it, or the next scan would see the
@@ -1652,12 +1653,14 @@ pub(crate) fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bo
     let Ok(conn) = Connection::open(state.db_path.as_std_path()) else {
         return false;
     };
-    let row_present: bool = conn
-        .query_row(
-            "SELECT 1 FROM managed_path_markers WHERE path = ?1",
-            rusqlite::params![super::marker::marker_key(&conn, &outcome.path)],
-            |_| Ok(true),
-        )
+    let row_present: bool = super::marker::marker_key(&conn, &outcome.path)
+        .and_then(|key| {
+            conn.query_row(
+                "SELECT 1 FROM managed_path_markers WHERE path = ?1",
+                rusqlite::params![key],
+                |_| Ok(true),
+            )
+        })
         .unwrap_or(false);
     let confirmed = row_present && !Path::new(&outcome.path).join("SKILL.md").exists();
     if confirmed && outcome.kind == "skill" {
@@ -1687,9 +1690,10 @@ const NOTE_DELETED_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from
 
 fn drop_marker(state: &AppState, path: &str) -> Result<()> {
     let conn = Connection::open(state.db_path.as_std_path())?;
+    let key = super::marker::marker_key(&conn, path)?;
     conn.execute(
         "DELETE FROM managed_path_markers WHERE path = ?1",
-        rusqlite::params![super::marker::marker_key(&conn, path)],
+        rusqlite::params![key],
     )?;
     Ok(())
 }

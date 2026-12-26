@@ -433,19 +433,19 @@ fn forget_hold(env: &ChooseEnv, item: &InventoryItem) {
         return;
     };
     let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
-    if let Err(e) = conn.execute(
-        "DELETE FROM auto_manage_attempts \
-         WHERE slug = ?1 AND source_path = ?2 AND status = 'held' AND reason = 'slug_collision'",
-        rusqlite::params![
-            item.name,
-            scenery_core::state::path_row_key(
-                &conn,
-                "auto_manage_attempts",
-                "source_path",
-                &path.to_string_lossy()
-            )
-        ],
-    ) {
+    let key = scenery_core::state::path_row_key(
+        &conn,
+        "auto_manage_attempts",
+        "source_path",
+        &path.to_string_lossy(),
+    );
+    if let Err(e) = key.and_then(|key| {
+        conn.execute(
+            "DELETE FROM auto_manage_attempts \
+             WHERE slug = ?1 AND source_path = ?2 AND status = 'held' AND reason = 'slug_collision'",
+            rusqlite::params![item.name, key],
+        )
+    }) {
         tracing::warn!(error = %e, "sync choose: could not clear the set-aside copy's hold row");
     }
 }

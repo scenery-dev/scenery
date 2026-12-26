@@ -150,7 +150,7 @@ fn open(state: &AppState) -> Result<Connection> {
 /// `auto_manage_attempts.source_path` for `source_path`: the stored form, or
 /// on Windows the row naming the same place whatever the case
 /// (`state::path_row_key`).
-fn attempt_key(conn: &Connection, source_path: &str) -> String {
+fn attempt_key(conn: &Connection, source_path: &str) -> rusqlite::Result<String> {
     scenery_core::state::path_row_key(conn, "auto_manage_attempts", "source_path", source_path)
 }
 
@@ -163,10 +163,11 @@ fn attempt_path_is(row: &str, path: &str) -> bool {
 
 pub fn get_attempt(state: &AppState, slug: &str, source_path: &str) -> Option<Attempt> {
     let conn = open(state).ok()?;
+    let key = attempt_key(&conn, source_path).ok()?;
     conn.query_row(
         "SELECT slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at \
          FROM auto_manage_attempts WHERE slug = ?1 AND source_path = ?2",
-        [slug, &attempt_key(&conn, source_path)],
+        [slug, &key],
         |r| {
             Ok(Attempt {
                 slug: r.get(0)?,
@@ -242,25 +243,27 @@ pub fn record_attempt(
     } else {
         (0, 0)
     };
-    if let Err(e) = conn.execute(
-        "INSERT INTO auto_manage_attempts \
+    if let Err(e) = attempt_key(&conn, source_path).and_then(|key| {
+        conn.execute(
+            "INSERT INTO auto_manage_attempts \
              (slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
          ON CONFLICT(slug, source_path) DO UPDATE SET last_hash = excluded.last_hash, \
              status = excluded.status, reason = excluded.reason, \
              fail_count = excluded.fail_count, last_try = excluded.last_try, \
              next_try_at = excluded.next_try_at",
-        rusqlite::params![
-            slug,
-            attempt_key(&conn, source_path),
-            hash,
-            status.as_str(),
-            reason,
-            fails,
-            scenery_core::timefmt::now_rfc3339(),
-            next
-        ],
-    ) {
+            rusqlite::params![
+                slug,
+                key,
+                hash,
+                status.as_str(),
+                reason,
+                fails,
+                scenery_core::timefmt::now_rfc3339(),
+                next
+            ],
+        )
+    }) {
         warn!(slug, error = %e, "auto-manage: could not record attempt");
     }
 }

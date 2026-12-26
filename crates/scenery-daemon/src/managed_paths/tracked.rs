@@ -102,6 +102,7 @@ pub fn upsert(
     tree_hash: &str,
 ) -> Result<()> {
     let conn = open(state)?;
+    let key = tracked_key(&conn, path).context("tracked: failed to look up tracked_skills")?;
     conn.execute(
         "INSERT INTO tracked_skills \
              (path, slug, reason, skill_id, skill_uuid, version, last_tree_hash, last_upload_at) \
@@ -113,7 +114,7 @@ pub fn upsert(
              last_tree_hash = excluded.last_tree_hash, \
              last_upload_at = excluded.last_upload_at",
         rusqlite::params![
-            tracked_key(&conn, path),
+            key,
             slug,
             reason,
             skill_id,
@@ -142,19 +143,22 @@ pub fn list(state: &AppState) -> Result<Vec<TrackedRow>> {
 
 /// `tracked_skills.path` for `path`: the stored form, or on Windows the row
 /// naming the same place whatever the case (`state::path_row_key`).
-fn tracked_key(conn: &Connection, path: &str) -> String {
+fn tracked_key(conn: &Connection, path: &str) -> rusqlite::Result<String> {
     scenery_core::state::path_row_key(conn, "tracked_skills", "path", path)
 }
 
 pub fn get(state: &AppState, path: &str) -> Result<Option<TrackedRow>> {
     let conn = open(state)?;
-    conn.query_row(
-        &format!("SELECT {COLS} FROM tracked_skills WHERE path = ?1"),
-        [tracked_key(&conn, path)],
-        map_row,
-    )
-    .optional()
-    .context("tracked: get")
+    tracked_key(&conn, path)
+        .and_then(|key| {
+            conn.query_row(
+                &format!("SELECT {COLS} FROM tracked_skills WHERE path = ?1"),
+                [key],
+                map_row,
+            )
+        })
+        .optional()
+        .context("tracked: get")
 }
 
 /// Is any tracked skill (neutralized or not) using folder `slug`? The

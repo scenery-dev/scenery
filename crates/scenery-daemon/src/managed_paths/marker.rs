@@ -206,8 +206,9 @@ fn open_removal_lock(db_path: &Path) -> Result<std::fs::File> {
 
 /// The text bound for `path` in `managed_path_markers.path`: the stored text
 /// of the row naming the same place, else `path_key::stored(path)` (see
-/// [`scenery_core::state::path_row_key`]; Unix: `path` as given).
-pub fn marker_key(conn: &Connection, path: &str) -> String {
+/// [`scenery_core::state::path_row_key`]; Unix: `path` as given). A query
+/// that fails is an error, never "no row".
+pub fn marker_key(conn: &Connection, path: &str) -> rusqlite::Result<String> {
     scenery_core::state::path_row_key(conn, "managed_path_markers", "path", path)
 }
 
@@ -216,12 +217,13 @@ pub fn marker_key(conn: &Connection, path: &str) -> String {
 /// Uses `INSERT OR IGNORE` so this is idempotent on the primary key (`path`).
 /// The path is bound in its stored form ([`marker_key`]).
 pub fn insert_db_marker(conn: &Connection, marker: &ManagedPathMarker) -> Result<()> {
+    let key = marker_key(conn, &marker.path).context("failed to look up managed_path_markers")?;
     conn.execute(
         "INSERT OR IGNORE INTO managed_path_markers \
          (path, kind, slug, installation_id, source_sha256, migrated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         rusqlite::params![
-            marker_key(conn, &marker.path),
+            key,
             marker.kind,
             marker.slug,
             marker.installation_id,
@@ -236,10 +238,11 @@ pub fn insert_db_marker(conn: &Connection, marker: &ManagedPathMarker) -> Result
 /// Delete the `managed_path_markers` row at exactly `path`. Returns whether a
 /// row was removed. Free mode uses it to undo a row it created.
 pub(crate) fn delete_marker_row(conn: &Connection, path: &str) -> Result<bool> {
+    let key = marker_key(conn, path).context("failed to look up managed_path_markers")?;
     let n = conn
         .execute(
             "DELETE FROM managed_path_markers WHERE path = ?1",
-            rusqlite::params![marker_key(conn, path)],
+            rusqlite::params![key],
         )
         .context("failed to delete managed_path_markers row")?;
     Ok(n > 0)
@@ -247,12 +250,17 @@ pub(crate) fn delete_marker_row(conn: &Connection, path: &str) -> Result<bool> {
 
 /// Read the provenance columns of the marker row at exactly `path`.
 /// Missing row, or a row written before 2.3.0, yields the default (legacy).
+///
+/// A failed lookup also yields the default, as a failed query always has here.
 pub fn marker_provenance(conn: &Connection, path: &str) -> Provenance {
     use rusqlite::OptionalExtension;
+    let Ok(key) = marker_key(conn, path) else {
+        return Provenance::default();
+    };
     conn.query_row(
         "SELECT origin, skill_id, skill_uuid, tree_hash, hash_version \
          FROM managed_path_markers WHERE path = ?1",
-        [marker_key(conn, path)],
+        [key],
         |row| {
             Ok(Provenance {
                 origin: row.get(0)?,
@@ -272,6 +280,7 @@ pub fn marker_provenance(conn: &Connection, path: &str) -> Provenance {
 /// Write the provenance columns of the marker row at `path` (the row must
 /// exist; insert it first).
 pub fn set_marker_provenance(conn: &Connection, path: &str, prov: &Provenance) -> Result<()> {
+    let key = marker_key(conn, path).context("failed to look up managed_path_markers")?;
     conn.execute(
         "UPDATE managed_path_markers \
          SET origin = ?1, skill_id = ?2, skill_uuid = ?3, tree_hash = ?4, hash_version = ?5 \
@@ -282,7 +291,7 @@ pub fn set_marker_provenance(conn: &Connection, path: &str, prov: &Provenance) -
             prov.skill_uuid,
             prov.tree_hash,
             prov.hash_version.map(i64::from),
-            marker_key(conn, path)
+            key
         ],
     )
     .context("failed to write managed_path_markers provenance")?;
@@ -305,6 +314,7 @@ pub fn set_tree_baseline(
     tree_hash: &str,
     skill_md_sha256: &str,
 ) -> Result<()> {
+    let key = marker_key(conn, path).context("failed to look up managed_path_markers")?;
     conn.execute(
         "UPDATE managed_path_markers \
          SET tree_hash = ?1, hash_version = ?2, source_sha256 = ?3 \
@@ -313,7 +323,7 @@ pub fn set_tree_baseline(
             tree_hash,
             i64::from(HASH_VERSION_TREE),
             skill_md_sha256,
-            marker_key(conn, path)
+            key
         ],
     )
     .context("failed to write the tree baseline")?;
@@ -370,9 +380,10 @@ pub fn update_db_marker_installation_id(
     path: &str,
     installation_id: &str,
 ) -> Result<()> {
+    let key = marker_key(conn, path).context("failed to look up managed_path_markers")?;
     conn.execute(
         "UPDATE managed_path_markers SET installation_id = ?1 WHERE path = ?2",
-        rusqlite::params![installation_id, marker_key(conn, path)],
+        rusqlite::params![installation_id, key],
     )
     .context("failed to update managed_path_markers installation_id")?;
     Ok(())
@@ -381,10 +392,11 @@ pub fn update_db_marker_installation_id(
 /// Return `true` if `path` already has a row in `managed_path_markers`.
 pub fn is_already_marked(conn: &Connection, path: &str) -> Result<bool> {
     use rusqlite::OptionalExtension;
+    let key = marker_key(conn, path).context("failed to query managed_path_markers")?;
     let result = conn
         .query_row(
             "SELECT 1 FROM managed_path_markers WHERE path = ?1",
-            [marker_key(conn, path)],
+            [key],
             |_row| Ok(()),
         )
         .optional()
@@ -473,10 +485,12 @@ pub fn is_legacy_row(conn: &Connection, row: &ManagedPathMarker, skill_dir: &Pat
 /// dir is a real directory inside `scanned_root` (a symlinked or outside-root
 /// skill is the user's own tree: leave it alone). Best effort.
 pub fn drop_legacy_row(conn: &Connection, row_path: &str, skill_dir: &Path, scanned_root: &Path) {
-    if let Err(e) = conn.execute(
-        "DELETE FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
-        [marker_key(conn, row_path)],
-    ) {
+    if let Err(e) = marker_key(conn, row_path).and_then(|key| {
+        conn.execute(
+            "DELETE FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
+            [key],
+        )
+    }) {
         warn!(path = row_path, error = %e, "managed_paths/marker: could not drop legacy row");
         return;
     }
@@ -540,11 +554,17 @@ pub struct MarkerIndex {
 
 impl MarkerIndex {
     pub fn load(conn: &Connection, kind: &str) -> Result<Self> {
+        // Windows reads the rows in a fixed order, so the case-tolerant
+        // fallback in `lookup` always answers the same (lowest rowid) row.
+        // Unix keeps its query as it was.
+        #[cfg(windows)]
+        const SQL: &str = "SELECT path, kind, slug, installation_id, source_sha256, migrated_at \
+                           FROM managed_path_markers WHERE kind = ?1 ORDER BY rowid";
+        #[cfg(not(windows))]
+        const SQL: &str = "SELECT path, kind, slug, installation_id, source_sha256, migrated_at \
+                           FROM managed_path_markers WHERE kind = ?1";
         let mut stmt = conn
-            .prepare(
-                "SELECT path, kind, slug, installation_id, source_sha256, migrated_at \
-                 FROM managed_path_markers WHERE kind = ?1",
-            )
+            .prepare(SQL)
             .context("failed to prepare managed_path_markers lookup")?;
         let rows = stmt
             .query_map([kind], |row| {
@@ -599,9 +619,10 @@ impl MarkerIndex {
     /// The row for `dir`: see [`tracked_marker_for_path`].
     ///
     /// The exact stored text first (`path_key::stored(dir)`, as rows are
-    /// stored). On Windows then the first row that is the same place by
-    /// `path_key::same_place` (a spelling that differs only in name case),
-    /// and the canonical comparison is case-tolerant the same way.
+    /// stored). On Windows then the first row (lowest rowid) that is
+    /// `state::same_stored_entry` as `dir` (a spelling that differs only in
+    /// name case; an MCP row's `:<key>` compared exactly), and the canonical
+    /// comparison is case-tolerant the same way.
     pub fn lookup(&self, dir: &Path) -> Option<ManagedPathMarker> {
         let raw = scenery_core::path_key::stored(dir);
         if let Some(&i) = self.by_raw.get(raw.as_str()) {
@@ -611,7 +632,7 @@ impl MarkerIndex {
         if let Some(r) = self
             .rows
             .iter()
-            .find(|r| scenery_core::path_key::same_place(Path::new(&r.path), dir))
+            .find(|r| scenery_core::state::same_stored_entry(&r.path, &raw))
         {
             return Some(r.clone());
         }
@@ -798,27 +819,24 @@ fn tree_is_exactly_recorded(dir: &Path, row: &ManagedPathMarker, prov: &Provenan
 
 /// Remember that `link` is a copy Scenery materialised from `canonical`.
 pub fn record_link_copy(conn: &Connection, link: &Path, canonical: &Path) {
-    if let Err(e) = conn.execute(
-        "INSERT OR REPLACE INTO skill_link_copies (path, canonical) VALUES (?1, ?2)",
-        [
-            link_copy_key(conn, link),
-            scenery_core::path_key::stored(canonical),
-        ],
-    ) {
+    if let Err(e) = link_copy_key(conn, link).and_then(|key| {
+        conn.execute(
+            "INSERT OR REPLACE INTO skill_link_copies (path, canonical) VALUES (?1, ?2)",
+            [key, scenery_core::path_key::stored(canonical)],
+        )
+    }) {
         warn!(path = %link.display(), error = %e, "managed_paths/marker: could not record link copy");
     }
 }
 
 /// Forget a recorded link copy (it was removed or became a symlink).
 pub fn forget_link_copy(conn: &Connection, link: &Path) {
-    let _ = conn.execute(
-        "DELETE FROM skill_link_copies WHERE path = ?1",
-        [link_copy_key(conn, link)],
-    );
+    let _ = link_copy_key(conn, link)
+        .and_then(|key| conn.execute("DELETE FROM skill_link_copies WHERE path = ?1", [key]));
 }
 
 /// `skill_link_copies.path` for `link` (see [`marker_key`]).
-fn link_copy_key(conn: &Connection, link: &Path) -> String {
+fn link_copy_key(conn: &Connection, link: &Path) -> rusqlite::Result<String> {
     scenery_core::state::path_row_key(conn, "skill_link_copies", "path", &link.to_string_lossy())
 }
 
@@ -832,15 +850,19 @@ pub fn db_owns_link_copy(conn: &Connection, canonical: &Path, link: &Path) -> bo
     if !db_owns_path(conn, "skill", canonical) {
         return false;
     }
-    let recorded = conn
-        .query_row(
-            "SELECT canonical FROM skill_link_copies WHERE path = ?1",
-            [link_copy_key(conn, link)],
-            |r| r.get::<_, String>(0),
-        )
+    // Unix: the recorded canonical byte for byte, as before. Windows: also
+    // the same place spelled in another case.
+    let recorded = link_copy_key(conn, link)
+        .and_then(|key| {
+            conn.query_row(
+                "SELECT canonical FROM skill_link_copies WHERE path = ?1",
+                [key],
+                |r| r.get::<_, String>(0),
+            )
+        })
         .is_ok_and(|c| {
             c == scenery_core::path_key::stored(canonical)
-                || scenery_core::path_key::same_place(Path::new(&c), canonical)
+                || (cfg!(windows) && scenery_core::path_key::same_place(Path::new(&c), canonical))
         });
     if recorded {
         return true;

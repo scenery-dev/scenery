@@ -356,12 +356,15 @@ fn is_scenery_installed(conn: &Connection, virtual_path: &str, key: &str) -> boo
 /// Does `state.db` hold a kind `mcp` marker row at `virtual_path`
 /// (`<config path>:<key>`)? A DB error reads as no.
 pub(crate) fn has_mcp_marker(conn: &Connection, virtual_path: &str) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
-        [crate::managed_paths::marker::marker_key(conn, virtual_path)],
-        |_| Ok(()),
-    )
-    .is_ok()
+    crate::managed_paths::marker::marker_key(conn, virtual_path)
+        .and_then(|key| {
+            conn.query_row(
+                "SELECT 1 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
+                [key],
+                |_| Ok(()),
+            )
+        })
+        .is_ok()
 }
 
 /// The daemon's recorded local MCP HTTP port, if `state.db` holds one.

@@ -649,18 +649,20 @@ fn has_native_copy(conn: &Connection, dir: &Path) -> bool {
     if !dir.join("SKILL.md").is_file() {
         return false;
     }
-    let recorded = conn
-        .query_row(
+    let recorded = scenery_core::state::path_row_key(
+        conn,
+        "skill_link_copies",
+        "path",
+        &dir.to_string_lossy(),
+    )
+    .and_then(|key| {
+        conn.query_row(
             "SELECT 1 FROM skill_link_copies WHERE path = ?1",
-            [scenery_core::state::path_row_key(
-                conn,
-                "skill_link_copies",
-                "path",
-                &dir.to_string_lossy(),
-            )],
+            [key],
             |_| Ok(()),
         )
-        .is_ok();
+    })
+    .is_ok();
     if recorded {
         return true;
     }

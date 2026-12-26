@@ -422,17 +422,17 @@ fn put_back_source(
     canonical: &Path,
 ) -> Result<String> {
     let (skill_md, files) = read_source(src)?;
-    let installation_id: Option<String> = conn
-        .query_row(
-            "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-            [crate::managed_paths::marker::marker_key(
-                conn,
-                &skey(canonical),
-            )],
-            |r| r.get(0),
-        )
-        .ok()
-        .flatten();
+    let installation_id: Option<String> =
+        crate::managed_paths::marker::marker_key(conn, &skey(canonical))
+            .and_then(|key| {
+                conn.query_row(
+                    "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
+                    [key],
+                    |r| r.get(0),
+                )
+            })
+            .ok()
+            .flatten();
     pusher.push_user_source(local, installation_id.as_deref(), &skill_md, &files)?;
     marker_provenance(conn, &skey(canonical))
         .tree_hash

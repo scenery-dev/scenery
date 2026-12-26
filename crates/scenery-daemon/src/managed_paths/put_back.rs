@@ -112,13 +112,14 @@ fn provenance_conn(state: &AppState) -> Result<Connection> {
 
 fn save_provenance(state: &AppState, copy: &Path, o: &Origin) -> Result<()> {
     let conn = provenance_conn(state)?;
+    let key = provenance_key(&conn, copy)?;
     conn.execute(
         "INSERT OR REPLACE INTO quarantine_provenance \
              (copy_path, kind, slug, original_path, current_hash, tree_hash, installation_id, \
               origin, skill_id, skill_uuid, quarantined_at_ns, recorded_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         rusqlite::params![
-            provenance_key(&conn, copy),
+            key,
             o.kind,
             o.slug,
             path_key::stored(Path::new(&o.original_path)),
@@ -168,7 +169,7 @@ fn load_provenance(state: &AppState, kind: &str, slug: &str) -> Result<Vec<(Path
 
 /// `quarantine_provenance.copy_path` for `copy` (stored form; on Windows the
 /// row naming the same place whatever the case, see `state::path_row_key`).
-fn provenance_key(conn: &Connection, copy: &Path) -> String {
+fn provenance_key(conn: &Connection, copy: &Path) -> rusqlite::Result<String> {
     scenery_core::state::path_row_key(
         conn,
         "quarantine_provenance",
@@ -179,11 +180,14 @@ fn provenance_key(conn: &Connection, copy: &Path) -> String {
 
 fn forget_provenance(state: &AppState, copy: &Path) {
     let res = provenance_conn(state).and_then(|c| {
-        c.execute(
-            "DELETE FROM quarantine_provenance WHERE copy_path = ?1",
-            [provenance_key(&c, copy)],
-        )
-        .map_err(anyhow::Error::from)
+        provenance_key(&c, copy)
+            .and_then(|key| {
+                c.execute(
+                    "DELETE FROM quarantine_provenance WHERE copy_path = ?1",
+                    [key],
+                )
+            })
+            .map_err(anyhow::Error::from)
     });
     if let Err(e) = res {
         warn!(error = %e, "put_back: could not drop the quarantine record");
@@ -248,7 +252,7 @@ fn installation_id_at(state: &AppState, path: &str) -> Option<String> {
     let conn = Connection::open(state.db_path.as_std_path()).ok()?;
     conn.query_row(
         "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-        [marker_key(&conn, path)],
+        [marker_key(&conn, path).ok()?],
         |r| r.get::<_, Option<String>>(0),
     )
     .ok()
@@ -623,7 +627,9 @@ fn own_untouched_skill(state: &AppState, dest: &Path, kind: &str, slug: &str) ->
     let Ok(conn) = Connection::open(state.db_path.as_std_path()) else {
         return false;
     };
-    let path = marker_key(&conn, &dest.to_string_lossy());
+    let Ok(path) = marker_key(&conn, &dest.to_string_lossy()) else {
+        return false;
+    };
     let row: Option<(String, String)> = conn
         .query_row(
             "SELECT slug, source_sha256 FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
@@ -881,7 +887,7 @@ fn record_baselines(
     };
     marker.source_sha256 = hash.clone();
     let conn = Connection::open(state.db_path.as_std_path())?;
-    let path = marker_key(&conn, &dest.to_string_lossy());
+    let path = marker_key(&conn, &dest.to_string_lossy())?;
     marker.path = path.clone();
     insert_db_marker(&conn, &marker)?;
     conn.execute(
@@ -909,12 +915,15 @@ fn marker_row_exists(state: &AppState, dest: &Path) -> bool {
     let Ok(conn) = Connection::open(state.db_path.as_std_path()) else {
         return false;
     };
-    conn.query_row(
-        "SELECT 1 FROM managed_path_markers WHERE path = ?1",
-        [marker_key(&conn, &dest.to_string_lossy())],
-        |_| Ok(()),
-    )
-    .is_ok()
+    marker_key(&conn, &dest.to_string_lossy())
+        .and_then(|key| {
+            conn.query_row(
+                "SELECT 1 FROM managed_path_markers WHERE path = ?1",
+                [key],
+                |_| Ok(()),
+            )
+        })
+        .is_ok()
 }
 
 /// Settle a put-back that was cut short between writing the marker and the
@@ -969,10 +978,8 @@ pub(crate) fn settle_interrupted(state: &AppState) {
 
 fn drop_marker_row(state: &AppState, dest: &Path) -> Result<()> {
     let conn = Connection::open(state.db_path.as_std_path())?;
-    conn.execute(
-        "DELETE FROM managed_path_markers WHERE path = ?1",
-        [marker_key(&conn, &dest.to_string_lossy())],
-    )?;
+    let key = marker_key(&conn, &dest.to_string_lossy())?;
+    conn.execute("DELETE FROM managed_path_markers WHERE path = ?1", [key])?;
     Ok(())
 }
 

@@ -129,7 +129,7 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
     .flatten()
     {
         let p = if by_place {
-            key("auto_manage_attempts", "source_path", p)
+            key("auto_manage_attempts", "source_path", p)?
         } else {
             p.clone()
         };
@@ -188,7 +188,7 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
     }
     let mut marker: Option<(Option<String>, Option<String>)> = None;
     for p in &marker_paths {
-        let p = key("managed_path_markers", "path", p);
+        let p = key("managed_path_markers", "path", p)?;
         let row = found(db.query_row(
             "SELECT origin, skill_id FROM managed_path_markers \
              WHERE kind = ?1 AND slug = ?2 AND path = ?3",

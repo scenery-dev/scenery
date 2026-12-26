@@ -380,36 +380,33 @@ fn registry_identity(state: &AppState, dir: &Path) -> Option<(String, String)> {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| key.clone());
     for k in [&key, &canon] {
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
-            .query_row(
-                "SELECT origin, skill_id, skill_uuid FROM managed_path_markers \
-                 WHERE path = ?1 AND kind = 'skill'",
-                [scenery_core::state::path_row_key(
-                    &conn,
-                    "managed_path_markers",
-                    "path",
-                    k,
-                )],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .ok();
+        // A failed lookup is read like a failed query here: no identity.
+        let row: Option<(Option<String>, Option<String>, Option<String>)> =
+            scenery_core::state::path_row_key(&conn, "managed_path_markers", "path", k)
+                .and_then(|key| {
+                    conn.query_row(
+                        "SELECT origin, skill_id, skill_uuid FROM managed_path_markers \
+                         WHERE path = ?1 AND kind = 'skill'",
+                        [key],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                })
+                .ok();
         if let Some((Some(origin), Some(id), Some(uuid))) = row {
             if origin == "auto_managed" && !uuid.is_empty() {
                 return Some((id, uuid));
             }
         }
-        let tracked: Option<(Option<String>, Option<String>)> = conn
-            .query_row(
-                "SELECT skill_id, skill_uuid FROM tracked_skills WHERE path = ?1",
-                [scenery_core::state::path_row_key(
-                    &conn,
-                    "tracked_skills",
-                    "path",
-                    k,
-                )],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok();
+        let tracked: Option<(Option<String>, Option<String>)> =
+            scenery_core::state::path_row_key(&conn, "tracked_skills", "path", k)
+                .and_then(|key| {
+                    conn.query_row(
+                        "SELECT skill_id, skill_uuid FROM tracked_skills WHERE path = ?1",
+                        [key],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                })
+                .ok();
         if let Some((Some(id), Some(uuid))) = tracked {
             if !uuid.is_empty() {
                 return Some((id, uuid));
@@ -423,18 +420,20 @@ fn is_builtin_dir(state: &AppState, dir: &Path) -> bool {
     let Ok(conn) = Connection::open(&state.db_path) else {
         return false;
     };
-    let origin: Option<Option<String>> = conn
-        .query_row(
+    let origin: Option<Option<String>> = scenery_core::state::path_row_key(
+        &conn,
+        "managed_path_markers",
+        "path",
+        &dir.to_string_lossy(),
+    )
+    .and_then(|key| {
+        conn.query_row(
             "SELECT origin FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
-            [scenery_core::state::path_row_key(
-                &conn,
-                "managed_path_markers",
-                "path",
-                &dir.to_string_lossy(),
-            )],
+            [key],
             |r| r.get(0),
         )
-        .ok();
+    })
+    .ok();
     matches!(origin, Some(Some(o)) if o == "builtin")
 }
 
@@ -450,19 +449,17 @@ fn is_local_managed_dir(state: &AppState, dir: &Path) -> bool {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| key.clone());
     let free = [&key, &canon].into_iter().any(|k| {
-        conn.query_row(
-            "SELECT origin FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
-            [scenery_core::state::path_row_key(
-                &conn,
-                "managed_path_markers",
-                "path",
-                k,
-            )],
-            |r| r.get::<_, Option<String>>(0),
-        )
-        .ok()
-        .flatten()
-        .as_deref()
+        scenery_core::state::path_row_key(&conn, "managed_path_markers", "path", k)
+            .and_then(|key| {
+                conn.query_row(
+                    "SELECT origin FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
+                    [key],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+            })
+            .ok()
+            .flatten()
+            .as_deref()
             == Some("local_managed")
     });
     free
@@ -863,19 +860,19 @@ fn refusal(what: &str, r: &scenery_core::registry::AuthoringRefusal) -> ToolCall
 /// after sharing then has no unuploaded edits to back up. Best effort.
 fn note_uploaded(state: &AppState, dir: &Path, tree_hash: &str) {
     if let Ok(conn) = Connection::open(&state.db_path) {
-        let _ = conn.execute(
-            "UPDATE managed_path_markers SET tree_hash = ?1 \
-             WHERE path = ?2 AND kind = 'skill' AND origin = 'auto_managed'",
-            rusqlite::params![
-                tree_hash,
-                scenery_core::state::path_row_key(
-                    &conn,
-                    "managed_path_markers",
-                    "path",
-                    &dir.to_string_lossy()
-                )
-            ],
-        );
+        let _ = scenery_core::state::path_row_key(
+            &conn,
+            "managed_path_markers",
+            "path",
+            &dir.to_string_lossy(),
+        )
+        .and_then(|key| {
+            conn.execute(
+                "UPDATE managed_path_markers SET tree_hash = ?1 \
+                 WHERE path = ?2 AND kind = 'skill' AND origin = 'auto_managed'",
+                rusqlite::params![tree_hash, key],
+            )
+        });
     }
 }
 

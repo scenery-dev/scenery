@@ -197,8 +197,8 @@ fn off_by_user(conn: &Connection, slug: &str) -> rusqlite::Result<bool> {
 fn has_local_skill_record(conn: &Connection, slug: &str, stored: &str, abs: &Path) -> Result<bool> {
     let abs = abs.to_string_lossy();
     let abs_attempt =
-        scenery_core::state::path_row_key(conn, "auto_manage_attempts", "source_path", &abs);
-    let abs_marker = scenery_core::state::path_row_key(conn, "managed_path_markers", "path", &abs);
+        scenery_core::state::path_row_key(conn, "auto_manage_attempts", "source_path", &abs)?;
+    let abs_marker = scenery_core::state::path_row_key(conn, "managed_path_markers", "path", &abs)?;
     let q = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<bool> {
         match conn.query_row(sql, params, |r| r.get::<_, i64>(0)) {
             Ok(n) => Ok(n > 0),
