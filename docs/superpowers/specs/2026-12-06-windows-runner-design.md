@@ -20,7 +20,7 @@ Only the enterprise runner matters here: the paired, IT-governed daemon. The fre
 
 ## Non-goals
 
-- Free local mode on Windows, and a full Windows app. A tray icon is in scope: see the tray icon design (`2026-12-21-windows-tray-icon-design.md`).
+- Free local mode on Windows, and a full Windows app. A tray icon is in scope: see the tray icon design (`2026-12-21-windows-tray-icon-design.md`). On Windows `scenery local`, `scenery market`, `scenery sync choose`, `scenery sync compare`, `scenery sync attention` and the runnerless `scenery scan` answer "not offered on Windows" for good; the tray icon and the portal are the Windows surfaces. (owner, 2026-12-26)
 - The runnerless scan (`scan.sh`, `scan-mdm.sh`) on Windows.
 - Windows on ARM. x64 only.
 - Clients running inside WSL. The Windows runner governs native Windows clients. A developer who runs Claude Code inside WSL is not covered by it (they could install the Linux runner inside WSL, untested).
@@ -166,6 +166,9 @@ Today the canonical skill lives in `~/.agents/skills/<slug>` and Claude Code get
 - `LinkMode` becomes `Link` or `Copy`. `Link` covers Unix symlinks and Windows junctions. `Copy` remains the fallback when creating the junction fails (for example the target is on a network share). The attempt is the test; there is no up-front volume check.
 - The same module provides the `active` version link used by the installer and reconciler.
 - Copy mode is fixed so it can ship: backups are kept to the newest three per skill and older ones are pruned, and Copy-mode drift compares the whole tree, not only `SKILL.md`. This closes the "prune link_dir/unlink_dir backups" card.
+- The newest-three pruning applies on macOS and Linux too: it is the one intended Unix change of the Windows work besides the case rule below. (owner, 2026-12-26)
+- Folders above the skills roots (the profile, `.claude`, `.agents`) may be junctions, symlinks or redirected folders; Scenery works through them as macOS works through a linked `~/.claude`. The no-follow rule applies inside skill trees and to the link at `~/.claude/skills/<slug>` itself. (owner, 2026-12-26)
+- A removal that meets a non-link reparse point (an online-only OneDrive file, a deduplicated file) moves the whole tool folder into Scenery's backups instead of deleting anything. (owner, 2026-12-26)
 - A symlink found inside a skill tree during copy or backup must not hard-fail the operation for lack of privilege. **(builder)**: copy the target's content when it is inside the tree, otherwise skip and record it.
 
 Confirmed: Rust's `is_symlink` and `read_link` treat a junction as a link (finding 1). Claude Code on Windows lists and uses a skill reached only through a junction in `~/.claude/skills` (finding 2).
@@ -186,10 +189,15 @@ Confirmed: Rust's `is_symlink` and `read_link` treat a junction as a link (findi
 - Matching the home folder is case-insensitive on Windows and handles the `\\?\` prefix.
 - A masked path is uploaded with forward slashes (`~/.claude/skills/x`), so the portal shows one form for every platform.
 - The backend's own safety-net masking becomes case-insensitive for `\Users\`.
+- The Windows account name and profile folder name are replaced only inside file paths and free-text error fields (error messages, crash text), never inside tool names, slugs or keys. (owner, 2026-12-26)
+- The computer name is the device label in the portal, sent at registration as on macOS; everywhere else it is masked as `<host>`. (owner, 2026-12-26)
+- Last step before an upload leaves a Windows machine, any string that still names the home, the account, a SID or the computer name is replaced by a fixed text and the rest is sent; the device logs the field, never the value. (owner, 2026-12-26)
 
 **Stored paths.** Paths used as keys in `state.db` go through one normalizing function (no `\\?\` prefix, consistent separators and drive-letter case) before they are stored or compared.
 
 **Names.** A skill file whose name is not valid on Windows (reserved names, `:`, trailing dot or space) fails that skill's install cleanly, with an error reported to the portal. It never leaves a partial install.
+
+A catalog skill whose folder name matches a folder of the user's own except for capital letters is not installed, on every platform: the user's folder wins, nothing is written, and the install is reported failed with a message naming the folder. (owner, 2026-12-26)
 
 **Long paths.** The machine-wide long-path setting is off by default and needs admin, so the runner cannot rely on it. Rust's standard library already handles long absolute paths. Every direct Windows API call the runner makes itself (file replace, junction create, access lists) passes `\\?\`-prefixed paths.
 
@@ -255,7 +263,7 @@ Pairing is unchanged and is not part of the MSI: the user clicks Authenticate in
 
 ### 12. Backend, portal and docs
 
-- Backend: the masking change in section 7. Nothing else.
+- Backend: the masking change in section 7. Nothing else. It goes to prod as soon as it passes on dev, independent of any runner release. (owner, 2026-12-26)
 - `install.scenery.dev/windows` redirects to the current release's MSI. `deploy.sh` sets it from `SCENERY_RUNNER_TAG`.
 - Portal onboarding detects Windows and shows a download button and the pairing command. The "reinstall the agent" hint on a stale Windows device stops showing the brew command.
 - The IT admin runbook and user quickstart get Windows sections, including the Intune steps and the `RegistryURL` policy key.
@@ -263,7 +271,7 @@ Pairing is unchanged and is not part of the MSI: the user clicks Authenticate in
 ### 13. Test machines
 
 - **CI** catches compile and unit regressions.
-- **A Windows E2E box on EC2**, same VPC and security group pattern as dev, defined in CloudFormation, stopped when idle and started by `devbox.sh`. SSH on Windows runs commands in session 0 with no interactive logon, where the `Run` key never fires, the daemon refuses to start and Credential Manager is unreliable. So the box logs a test user on automatically, and SSH is only the trigger: checks are launched into that user's interactive session.
+- **A Windows E2E box on EC2**, same VPC and security group pattern as dev, defined in CloudFormation, stopped when idle and started by `devbox.sh`. SSH on Windows runs commands in session 0 with no interactive logon, where the `Run` key never fires, the daemon refuses to start and Credential Manager is unreliable. So the box logs a test user on automatically, and SSH is only the trigger: checks are launched into that user's interactive session. The automatic logon is a local standard user `scntest` whose password is generated on the box at setup and kept only as the LSA `DefaultPassword` secret, never in the template, user data, the registry or git. Checks reach that user's session through a scheduled task. The Windows resource budgets are measured there, signed in to dev. (owner, 2026-12-26)
 - **A Windows 11 desktop VM** for client acceptance, because Claude Desktop, Cursor and the Store packaging need a desktop OS. See the decisions at the end.
 
 ### 14. Order of work
@@ -294,6 +302,7 @@ Steps 3, 4 and 5 can overlap once step 2 lands.
 - **Windows 11 test machine:** a local Windows 11 VM. The development Mac is Apple silicon, so a local VM runs Windows 11 on ARM, where the x64 runner runs under emulation and the AI clients are their ARM builds. That is good for functional acceptance. Native x64 behavior and the resource budgets are measured on the x64 EC2 box.
 - **WSL:** the design assumes native Windows clients. Clients inside WSL stay out of scope.
 - **Distribution (2026-12-21):** Scenery is distributed on Windows only as the MSI; there is no Microsoft Store package of Scenery.
+- **Plan 3 answers (2026-12-26):** all ten recommendations accepted; the amendments are marked (owner, 2026-12-26).
 
 ## Findings (2026-12-21)
 
