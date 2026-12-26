@@ -213,7 +213,7 @@ impl Runner {
 pub struct ActionResult { pub ok: bool, pub message: Option<String> }
 ```
 
-- `run` starts the child with no console window on Windows (`CREATE_NO_WINDOW`), stdin closed, and kills it at the timeout. `ok` is exit code 0. `message` on failure is the last stderr line that starts with `scenery: error:`, with that prefix removed; else `None`.
+- `run` starts the child with no console window on Windows (`CREATE_NO_WINDOW`), stdin closed, and kills it at the timeout. `ok` is exit code 0. `message` on failure: for a `--json` action (`sign_out`, `restart`) the non-empty `message` of the JSON report on stdout first, then the last stderr line that starts with `scenery: error:`, with that prefix removed; for `sign_in` and `pair` only that stderr line; else `None`.
 - `examples/fake-scenery.rs` is the test double: it reads `FAKE_SCENERY_DIR`, writes its arguments and the value of `SCN_PAIR_CODE` to `calls.log` there, prints the file `<dir>/<first-arg>-<second-arg>.json` if present, sleeps `FAKE_SCENERY_SLEEP_MS` if set, and exits with `FAKE_SCENERY_EXIT` (default 0). It is also what Task 6's hand checks run against.
 
 - [ ] **Step 1: Failing tests** in `tests/fake_runner.rs`, each finding the fake next to the test binary (`cargo test` builds examples; from `std::env::current_exe()` it is `../examples/fake-scenery[.exe]`), with a temp dir as `FAKE_SCENERY_DIR`: `status_parses_the_fixture`; `status_bad_json_is_none`; `run_times_out_and_kills_child` (sleep 5000, timeout 300 ms: `timed_out`, returns within 2 s, the child is gone); `pair_code_goes_in_env_not_argv` (`calls.log` args lack the code, env line has it); `failure_message_is_the_runner_error_line`; `registry_is_passed_only_when_known`.
