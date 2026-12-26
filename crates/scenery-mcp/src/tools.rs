@@ -791,11 +791,16 @@ fn annotate_with_upgrade(
     result
 }
 
-/// Built-in tools whose work lands in AI-client folders or configs.
-const CLIENT_FILE_TOOLS: [&str; 6] = [
+/// Built-in tools whose work lands in AI-client folders or configs, or
+/// writes a folder at a caller-chosen path (the working directory when none
+/// is given).
+const CLIENT_FILE_TOOLS: [&str; 9] = [
+    "scenery_author",
+    "scenery_author_confirm",
     "scenery_install",
     "scenery_mcp_install",
     "scenery_mcp_uninstall",
+    "scenery_plugin_export",
     "scenery_plugin_import",
     "scenery_uninstall",
     "scenery_update",
@@ -4440,6 +4445,125 @@ mod tests {
             .text
             .contains("Could not detect plugin format"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Windows: calls `name` once with `output_dir` set to an empty temp
+    /// folder and once with it omitted (the default is the working
+    /// directory, which the test never changes), and asserts both answer the
+    /// not-ready error and write nothing into either folder.
+    #[cfg(windows)]
+    fn assert_held_and_writes_nothing(name: &str, label: &str, args: serde_json::Value) {
+        let root = temp_root(label);
+        let out = root.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let state = AppState::bootstrap_in(root.join("state")).unwrap();
+        let policy = scenery_core::policy::MockPolicyClient::new();
+        let cwd = std::env::current_dir().unwrap();
+        let listing = |dir: &std::path::Path| -> Vec<std::ffi::OsString> {
+            let mut v: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            v.sort();
+            v
+        };
+        let cwd_before = listing(&cwd);
+        let mut with_out = args.clone();
+        with_out["output_dir"] = serde_json::json!(out.as_str());
+        for call in [with_out, args] {
+            let result = handle_tool_call(
+                name,
+                &call,
+                &state,
+                &policy,
+                None,
+                &None,
+                &empty_cache(),
+                None,
+                None,
+            );
+            assert_eq!(
+                result.is_error,
+                Some(true),
+                "{name}: {}",
+                result.content[0].text
+            );
+            assert!(
+                result.content[0]
+                    .text
+                    .contains(scenery_core::platform::WINDOWS_NOT_READY),
+                "{name}: {}",
+                result.content[0].text
+            );
+            assert!(
+                listing(out.as_std_path()).is_empty(),
+                "{name} wrote into output_dir"
+            );
+            assert_eq!(
+                listing(&cwd),
+                cwd_before,
+                "{name} wrote into the working directory"
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plugin_export_tool_is_held_on_windows_and_writes_nothing() {
+        let plugin = temp_root("pe-held-src");
+        let skill = plugin.join("skills").join("my-skill");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: My Skill\ndescription: A test skill.\nlicense: MIT\n---\n\nDo the thing.\n",
+        )
+        .unwrap();
+        fs::write(
+            plugin.join("plugin.json"),
+            r#"{"schema_version": "1.0", "id": "held-export", "name": "Held Export",
+                "version": "0.1.0", "publisher": "test-publisher",
+                "description": "A test plugin", "category": "testing", "tags": ["test"],
+                "skills": [{"path": "./skills/my-skill"}]}"#,
+        )
+        .unwrap();
+        assert_held_and_writes_nothing(
+            "scenery_plugin_export",
+            "pe-held",
+            serde_json::json!({"path": plugin.as_str(), "format": "claude-code"}),
+        );
+        let _ = fs::remove_dir_all(&plugin);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn author_tool_is_held_on_windows_in_every_mode_and_writes_nothing() {
+        for mode in ["skip_metadata", "accept_suggestions", "interactive"] {
+            assert_held_and_writes_nothing(
+                "scenery_author",
+                "author-held",
+                serde_json::json!({
+                    "name": "held-author",
+                    "system_prompt": "Do the thing.",
+                    "mode": mode,
+                }),
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn author_confirm_tool_is_held_on_windows_and_writes_nothing() {
+        assert_held_and_writes_nothing(
+            "scenery_author_confirm",
+            "author-confirm-held",
+            serde_json::json!({
+                "skill_id": "held-confirm",
+                "system_prompt": "Do the thing.",
+                "publisher_id": "acme",
+            }),
+        );
     }
 
     /// Windows: the plugin import tool writes a folder at a caller-chosen
