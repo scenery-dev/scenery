@@ -792,10 +792,11 @@ fn annotate_with_upgrade(
 }
 
 /// Built-in tools whose work lands in AI-client folders or configs.
-const CLIENT_FILE_TOOLS: [&str; 5] = [
+const CLIENT_FILE_TOOLS: [&str; 6] = [
     "scenery_install",
     "scenery_mcp_install",
     "scenery_mcp_uninstall",
+    "scenery_plugin_import",
     "scenery_uninstall",
     "scenery_update",
 ];
@@ -4438,6 +4439,48 @@ mod tests {
         assert!(result.content[0]
             .text
             .contains("Could not detect plugin format"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Windows: the plugin import tool writes a folder at a caller-chosen
+    /// path, so it is held with the other client file tools and writes
+    /// nothing into its `output_dir`.
+    #[cfg(windows)]
+    #[test]
+    fn plugin_import_tool_is_held_on_windows_and_writes_nothing() {
+        let root = temp_root("pi-held");
+        let plugin = root.join("plugin");
+        fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
+        fs::write(
+            plugin.join(".claude-plugin").join("plugin.json"),
+            r#"{"name": "held-plugin", "version": "1.0.0"}"#,
+        )
+        .unwrap();
+        let out = root.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let state = AppState::bootstrap_in(root.join("state")).unwrap();
+        let policy = scenery_core::policy::MockPolicyClient::new();
+        let result = handle_tool_call(
+            "scenery_plugin_import",
+            &serde_json::json!({"path": plugin.as_str(), "output_dir": out.as_str()}),
+            &state,
+            &policy,
+            None,
+            &None,
+            &empty_cache(),
+            None,
+            None,
+        );
+        assert_eq!(result.is_error, Some(true), "{}", result.content[0].text);
+        assert!(
+            result.content[0]
+                .text
+                .contains(scenery_core::platform::WINDOWS_NOT_READY),
+            "{}",
+            result.content[0].text
+        );
+        let written: Vec<_> = fs::read_dir(&out).unwrap().flatten().collect();
+        assert!(written.is_empty(), "wrote {written:?}");
         let _ = fs::remove_dir_all(&root);
     }
 
