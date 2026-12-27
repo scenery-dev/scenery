@@ -1872,3 +1872,154 @@ fn snapshot_reinstalls_after_a_crash_between_the_active_renames() {
     );
     cleanup(&root);
 }
+
+/// Runs `handle_deactivate` (an IT revoke) on a pushed skill `demo` whose
+/// `active` entry is made by `make_active`; returns (changed, deactivated
+/// flag, client folders gone, install root).
+#[allow(clippy::await_holding_lock)]
+async fn deactivate_with_active(
+    label: &str,
+    make_active: impl FnOnce(&std::path::Path),
+) -> (bool, i64, bool, Utf8PathBuf, Utf8PathBuf) {
+    use std::sync::Arc;
+    let _guard = crate::managed_paths::ENV_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fake_home = tempfile::tempdir().unwrap();
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
+    let root = temp_root(label);
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    {
+        let conn = Connection::open(&state.db_path).unwrap();
+        seed_skill(&conn, "demo", "1.0.0", false);
+    }
+    let install_root = state.root_dir.join("skills").join("demo");
+    std::fs::create_dir_all(install_root.as_std_path()).unwrap();
+    make_active(install_root.join("active").as_std_path());
+    let state_arc = Arc::new(state.clone());
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&state);
+    pusher
+        .push_skill("demo", Some("inst-1"), b"---\nname: demo\n---\n", &[])
+        .unwrap();
+    let canonical = fake_home.path().join(".agents/skills/demo");
+    let link = fake_home.path().join(".claude/skills/demo");
+    assert!(canonical.is_dir(), "precondition: pushed");
+
+    let mut mock_server = mockito::Server::new_async().await;
+    let iid = install_id();
+    let url_path = format!("/api/installations/{iid}");
+    let _m = mock_server
+        .mock("PATCH", url_path.as_str())
+        .with_status(200)
+        .with_body("{}")
+        .create_async()
+        .await;
+    let changed =
+        super::handle_deactivate(iid, "demo", &state_arc, &mock_server.url(), Some(&pusher)).await;
+    let torn_down = !canonical.exists() && !link.exists() && !link.is_symlink();
+    drop(home_override);
+    let conn = Connection::open(&state.db_path).unwrap();
+    let flag: i64 = conn
+        .query_row(
+            "SELECT deactivated FROM installed_skills WHERE skill_id = 'demo'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (changed, flag, torn_down, install_root, root)
+}
+
+/// A kill switch never stops on what sits at `active`: an entry Scenery will
+/// not move (here a FIFO, like an online-only file on Windows) is left as it
+/// is, and the skill is still deactivated and taken out of every client.
+#[tokio::test]
+async fn deactivate_goes_on_when_active_cannot_be_cleared() {
+    let (changed, flag, torn_down, install_root, root) =
+        deactivate_with_active("deactivate-fifo-active", |active| {
+            let c = std::ffi::CString::new(active.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: `c` is a NUL-terminated path alive for the call.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        })
+        .await;
+
+    assert!(changed, "the revoke must report success");
+    assert_eq!(flag, 1, "the row must be marked deactivated");
+    assert!(torn_down, "the client folders must be torn down");
+    assert_eq!(
+        scenery_core::reparse::classify(install_root.join("active").as_std_path()).unwrap(),
+        scenery_core::reparse::Entry::OtherReparse { tag: 0 },
+        "the entry is left as it was"
+    );
+    cleanup(&root);
+}
+
+/// A real folder at `active` is moved aside whole (never deleted) and the
+/// skill is deactivated.
+#[tokio::test]
+async fn deactivate_moves_a_real_folder_at_active_aside() {
+    let (changed, flag, torn_down, install_root, root) =
+        deactivate_with_active("deactivate-folder-active", |active| {
+            std::fs::create_dir(active).unwrap();
+            std::fs::write(active.join("keep.txt"), b"keep").unwrap();
+        })
+        .await;
+
+    assert!(changed && flag == 1 && torn_down);
+    assert!(!install_root.join("active").exists());
+    let aside: Vec<_> = std::fs::read_dir(install_root.as_std_path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| scenery_core::links::is_side_name(&e.file_name()))
+        .collect();
+    assert_eq!(aside.len(), 1);
+    assert_eq!(
+        std::fs::read(aside[0].path().join("keep.txt")).unwrap(),
+        b"keep"
+    );
+    cleanup(&root);
+}
+
+/// After such a deactivation the next snapshot does not ask again for an
+/// entry it cannot clear, so a revoke is not repeated forever.
+#[test]
+fn snapshot_does_not_redo_a_deactivation_it_cannot_finish() {
+    let root = temp_root("snapshot-fifo-active");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    {
+        let conn = Connection::open(&state.db_path).unwrap();
+        seed_skill(&conn, "demo", "1.0.0", true);
+    }
+    let install_root = state.root_dir.join("skills").join("demo");
+    std::fs::create_dir_all(install_root.as_std_path()).unwrap();
+    let c = std::ffi::CString::new(install_root.join("active").as_str()).unwrap();
+    // SAFETY: `c` is a NUL-terminated path alive for the call.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let record = |state: &str| InstallationRecord {
+        installation_id: install_id(),
+        skill_id: "demo".to_string(),
+        version: "1.0.0".to_string(),
+        state: state.to_string(),
+        source: None,
+        local_slug: None,
+        authorship: None,
+        branch_state: None,
+        base_version: None,
+        desired_at: None,
+    };
+
+    assert!(build_derived_events_blocking(vec![record("deactivated")], &state).is_empty());
+
+    // A link left there is still cleared on the next snapshot.
+    std::fs::remove_file(install_root.join("active").as_std_path()).unwrap();
+    std::fs::create_dir_all(install_root.join("versions/1.0.0").as_std_path()).unwrap();
+    scenery_core::links::create_dir_link(
+        install_root.join("versions/1.0.0").as_std_path(),
+        install_root.join("active").as_std_path(),
+    )
+    .unwrap();
+    assert!(matches!(
+        build_derived_events_blocking(vec![record("deactivated")], &state).as_slice(),
+        [SyncEvent::Deactivate { .. }]
+    ));
+    cleanup(&root);
+}

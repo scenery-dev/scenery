@@ -1023,22 +1023,31 @@ fn handle_info(arguments: &serde_json::Value, state: &AppState) -> ToolCallResul
         Err(e) => return ToolCallResult::error_result(format!("Failed to open state DB: {e}")),
     };
 
-    let row: Option<(String, String, String)> = match conn.query_row(
-        "SELECT skill_id, active_version, install_root FROM installed_skills WHERE skill_id = ?1",
+    let row: Option<(String, String, String, bool)> = match conn.query_row(
+        "SELECT skill_id, active_version, install_root, \
+         current_status = 'deactivated' OR COALESCE(deactivated, 0) != 0 \
+         FROM installed_skills WHERE skill_id = ?1",
         [skill_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     ) {
         Ok(r) => Some(r),
         Err(rusqlite::Error::QueryReturnedNoRows) => None,
         Err(e) => return ToolCallResult::error_result(format!("Failed to query skill: {e}")),
     };
 
-    let (_, version, install_root) = match row {
+    let (_, version, install_root, deactivated) = match row {
         Some(r) => r,
         None => {
             return ToolCallResult::error_result(format!("Skill '{skill_id}' is not installed"))
         }
     };
+    // The row decides: a deactivation may have left an entry at `active`
+    // that must never be read.
+    if deactivated {
+        return ToolCallResult::error_result(format!(
+            "The skill '{skill_id}' has been deactivated by your organisation's administrator."
+        ));
+    }
 
     let active_path = format!("{}/active", install_root);
     match SkillPackage::load_from_dir(&active_path) {
@@ -4264,6 +4273,31 @@ mod tests {
         assert!(text.contains("0.3.0"), "got: {text}");
 
         let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+    }
+
+    #[test]
+    fn handle_info_refuses_a_deactivated_skill() {
+        let state_root = temp_root("info-deactivated");
+        let skill_root = temp_root("info-deactivated-bundle");
+        let state = AppState::bootstrap_in(state_root.clone()).unwrap();
+        write_test_skill(&skill_root);
+        let pkg = SkillPackage::load_from_dir(&skill_root).unwrap();
+        install_unpacked_skill(&state, &pkg, InstallMode::Copy).unwrap();
+        let args = serde_json::json!({"skill_id": "test-skill"});
+        assert_eq!(handle_info(&args, &state).is_error, None);
+
+        let conn = Connection::open(&state.db_path).unwrap();
+        conn.execute(
+            "UPDATE installed_skills SET deactivated = 1 WHERE skill_id = 'test-skill'",
+            [],
+        )
+        .unwrap();
+        let result = handle_info(&args, &state);
+        assert_eq!(result.is_error, Some(true));
+        assert!(result.content[0].text.contains("deactivated"));
+
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]

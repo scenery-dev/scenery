@@ -181,6 +181,11 @@ fn junction_past_max_path() {
     assert!(target.join("SKILL.md").exists());
 }
 
+thread_local! {
+    /// Makes `create_dir_link` fail on this thread.
+    pub(super) static FAIL_DIR_LINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[cfg(windows)]
 thread_local! {
     /// Makes `set_active`'s second rename fail on this thread.
@@ -280,9 +285,16 @@ fn set_active_adds_a_counter_when_the_side_name_is_taken() {
 
 /// Windows: the folder is moved aside, the junction to a missing target
 /// fails, and the folder is moved back. Unix: the parent folder cannot be
-/// written, so the move aside fails and nothing is touched.
+/// written, so the move aside fails and nothing is touched (skipped as root,
+/// who can write it anyway).
 #[test]
 fn set_active_leaves_the_folder_when_it_cannot_finish() {
+    #[cfg(unix)]
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root can write a read-only folder");
+        return;
+    }
     let t = tempfile::tempdir().unwrap();
     let active = t.path().join("active");
     fs::create_dir(&active).unwrap();
@@ -308,6 +320,27 @@ fn set_active_leaves_the_folder_when_it_cannot_finish() {
     assert_eq!(fs::read(active.join("keep.txt")).unwrap(), b"keep");
     #[cfg(windows)]
     assert_eq!(names_in(t.path()), ["active"]);
+}
+
+/// Every platform: the move aside succeeds, the link fails, and the folder
+/// is moved back to `active` with nothing left beside it.
+#[test]
+fn set_active_moves_the_folder_back_when_the_link_fails() {
+    let t = tempfile::tempdir().unwrap();
+    let v = t.path().join("v");
+    fs::create_dir(&v).unwrap();
+    let active = t.path().join("active");
+    fs::create_dir(&active).unwrap();
+    fs::write(active.join("keep.txt"), b"keep").unwrap();
+
+    FAIL_DIR_LINK.with(|f| f.set(true));
+    let result = set_active(&v, &active);
+    FAIL_DIR_LINK.with(|f| f.set(false));
+
+    assert!(result.is_err());
+    assert_eq!(classify(&active).unwrap(), Entry::Dir);
+    assert_eq!(fs::read(active.join("keep.txt")).unwrap(), b"keep");
+    assert_eq!(names_in(t.path()), ["active", "v"]);
 }
 
 #[test]

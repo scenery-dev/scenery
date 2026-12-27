@@ -57,16 +57,23 @@ pub fn resolve_skill(
 
     let conn = Connection::open(&state.db_path)?;
 
-    let row: Option<(String, String)> = conn
+    let row: Option<(String, String, String, i64)> = conn
         .query_row(
-            "SELECT active_version, install_root \
+            "SELECT active_version, install_root, current_status, deactivated \
              FROM installed_skills WHERE skill_id = ?1",
             [skill_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                ))
+            },
         )
         .optional()?;
 
-    let (active_version_str, install_root) = match row {
+    let (active_version_str, install_root, status, deactivated) = match row {
         None => {
             return Ok(ResolveOutcome::NotInstalled {
                 skill_id: skill_id.to_string(),
@@ -74,6 +81,14 @@ pub fn resolve_skill(
         }
         Some(r) => r,
     };
+    // The row decides, never what sits at `active`: a deactivation that could
+    // not clear `active` leaves the entry there.
+    if status == "deactivated" || deactivated != 0 {
+        return Ok(ResolveOutcome::Blocked {
+            skill_id: skill_id.to_string(),
+            reason: "This skill has been deactivated on this device.".to_string(),
+        });
+    }
 
     let policy = policy_client.fetch_policy(skill_id)?;
 
@@ -143,6 +158,30 @@ mod tests {
             params![skill_id, version, install_root],
         )
         .expect("seed row should insert");
+    }
+
+    #[test]
+    fn resolve_blocks_a_deactivated_skill_whatever_sits_at_active() {
+        let root = temp_root("deactivated");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let conn = Connection::open(&state.db_path).expect("open db");
+        let install_root = root.join("skills/demo");
+        // A deactivation that could not clear `active` leaves a folder there.
+        std::fs::create_dir_all(install_root.join("active")).expect("active");
+        seed_installed(&conn, "demo", "1.0.0", install_root.as_str());
+        let client = MockPolicyClient::new();
+        for set in [
+            "UPDATE installed_skills SET current_status = 'deactivated'",
+            "UPDATE installed_skills SET current_status = 'active', deactivated = 1",
+        ] {
+            conn.execute(set, []).expect("deactivate");
+            let outcome = resolve_skill(&state, &client, "demo", None).expect("resolve");
+            assert!(
+                matches!(outcome, ResolveOutcome::Blocked { .. }),
+                "{set}: {outcome:?}"
+            );
+        }
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]

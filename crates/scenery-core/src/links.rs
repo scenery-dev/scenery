@@ -51,6 +51,10 @@ fn links_turned_off_for_test() -> bool {
 /// Nothing at `link` is ever replaced: when anything is there the call
 /// fails. On Windows the target must be an existing folder.
 pub fn create_dir_link(target: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::FAIL_DIR_LINK.with(|f| f.get()) {
+        return Err(io::Error::other("no link can be made (test)"));
+    }
     if links_turned_off_for_test() {
         return Err(io::Error::from_raw_os_error(PRIVILEGE_NOT_HELD));
     }
@@ -188,7 +192,14 @@ pub fn set_active(version_dir: &Path, active: &Path) -> io::Result<()> {
             let aside = move_aside(active)?;
             if let Err(e) = set_active(version_dir, active) {
                 if classify(active).ok() == Some(Entry::Missing) {
-                    let _ = crate::fs_retry::rename(&aside, active);
+                    if let Err(back) = crate::fs_retry::rename(&aside, active) {
+                        tracing::warn!(
+                            path = %active.display(),
+                            moved_to = %aside.display(),
+                            error = %back,
+                            "links: the link could not be made and the entry could not be moved back; it stays under its side name"
+                        );
+                    }
                 }
                 return Err(e);
             }

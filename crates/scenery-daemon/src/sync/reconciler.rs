@@ -4368,20 +4368,36 @@ fn skill_install_root(state: &AppState, skill_id: &str) -> Result<camino::Utf8Pa
         .map_err(|p| anyhow::anyhow!("non-UTF-8 skill path: {}", p.display()))
 }
 
+/// Takes `active` out of the way for a deactivation: a link is removed as a
+/// link, a real folder or file is moved aside (never deleted). A kill switch
+/// never stops on what sits there: when that fails, for any reason (an
+/// online-only file, a mounted volume, a FIFO, a locked folder), a warning
+/// names the folder, the entry is left as it is (never deleted, never read),
+/// and the deactivation goes on. What keeps a deactivated skill from running
+/// is its `installed_skills` row, not the absence of `active`.
+fn clear_active_for_deactivate(active: &std::path::Path, skill_id: &str) {
+    use scenery_core::links;
+    let cleared = match scenery_core::reparse::classify(active) {
+        Ok(scenery_core::reparse::Entry::Missing) => Ok(()),
+        Ok(scenery_core::reparse::Entry::Link(_)) => links::remove_link(active),
+        Ok(_) => links::move_aside(active).map(|_| ()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = cleared {
+        warn!(
+            skill_id,
+            path = %active.display(),
+            error = %e,
+            "reconciler: could not clear the active entry; it is left as it is and the skill is deactivated anyway"
+        );
+    }
+}
+
 fn deactivate_skill_blocking(state: &AppState, skill_id: &str) -> Result<()> {
     let install_root = skill_install_root(state, skill_id)?;
     let active_dir = install_root.join("active");
 
-    // Remove the active link (removed as a link, never followed); keep files
-    // on disk.
-    if scenery_core::links::is_link(active_dir.as_std_path()) {
-        scenery_core::links::remove_link(active_dir.as_std_path())
-            .with_context(|| format!("failed to remove active symlink for {skill_id}"))?;
-    } else if active_dir.exists() {
-        // A real folder or file there is moved aside, never deleted.
-        scenery_core::links::move_aside(active_dir.as_std_path())
-            .with_context(|| format!("failed to move {active_dir} aside for {skill_id}"))?;
-    }
+    clear_active_for_deactivate(active_dir.as_std_path(), skill_id);
 
     let now = scenery_core::timefmt::now_rfc3339();
     let conn = rusqlite::Connection::open(&state.db_path)
@@ -4731,12 +4747,23 @@ pub(crate) fn build_derived_events_blocking(
                     .get(&record.skill_id)
                     .map(|(_, deactivated)| !deactivated)
                     .unwrap_or(false);
-                let fs_active = state
-                    .root_dir
-                    .join("skills")
-                    .join(&record.skill_id)
-                    .join("active")
-                    .exists();
+                // Something the deactivation can clear: a link, or a real
+                // folder or file. An entry it cannot clear (an online-only
+                // file, a FIFO) was already left in place by a deactivation
+                // that marked the row; asking again would never end.
+                let fs_active = matches!(
+                    scenery_core::reparse::classify(
+                        state
+                            .root_dir
+                            .join("skills")
+                            .join(&record.skill_id)
+                            .join("active")
+                            .as_std_path()
+                    ),
+                    Ok(scenery_core::reparse::Entry::Link(_)
+                        | scenery_core::reparse::Entry::Dir
+                        | scenery_core::reparse::Entry::File)
+                );
 
                 if db_active || fs_active {
                     events.push(SyncEvent::Deactivate {
