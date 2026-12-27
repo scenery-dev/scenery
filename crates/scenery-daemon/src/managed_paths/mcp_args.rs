@@ -529,14 +529,10 @@ pub fn mask_secret_text(text: &str) -> String {
 /// shape (any argument on a Windows host) also has this device's names
 /// masked ([`mask_path_for_device`], with [`MaskContext::current`]).
 ///
-/// The computer names (3+ characters, whole word, any case) then become
-/// `<host>` in EVERY uploaded argument, URLs included, whatever rule made it.
+/// The computer name is masked in every field of the upload body in one
+/// place, `mcp_discovery::mask_item_hosts`, not here.
 pub fn redact_args_for_upload(command_basename: &str, args: &[String]) -> Vec<String> {
-    let ctx = MaskContext::current();
-    redact_args_with(command_basename, args, Some(&ctx))
-        .into_iter()
-        .map(|a| mask_host_words(&a, &ctx.host_names))
-        .collect()
+    redact_args_with(command_basename, args, Some(&MaskContext::current()))
 }
 
 /// This device's names in an already masked path `masked` (from `original`):
@@ -578,60 +574,82 @@ fn windows_switch(a: &str) -> Option<(&str, char, &str)> {
     (end > 0 && (sep == ':' || sep == '=')).then(|| (&rest[..end], sep, &rest[end + 1..]))
 }
 
-/// A Windows path argument: masked, then judged high-entropy (`<redacted>`)
-/// when any one of its `\` or `/` segments is, or when the whole masked path
-/// is once the masks put in (`~`, `<sid>`, `<host>`) are taken out. Masking
-/// first means a home or SID is not counted, and only what remains is judged.
+/// A Windows path argument. `<redacted>` whenever its Unix spelling (see
+/// [`unix_spelling`]) would be redacted by the Unix rule (high-entropy, judged
+/// on the raw text before any masking), or when any one of its raw `\\` or
+/// `/` segments is high-entropy; otherwise masked.
 fn mask_windows_value(a: &str, ctx: Option<&MaskContext>) -> String {
-    if a.split(['\\', '/']).any(high_entropy) {
+    if high_entropy(&unix_spelling(a)) || a.split(['\\', '/']).any(high_entropy) {
         return REDACTED.to_string();
     }
     let masked = mask_path(a);
-    let masked = match ctx {
+    match ctx {
         Some(ctx) => mask_path_for_device(a, masked, ctx),
         None => masked,
+    }
+}
+
+/// The Unix spelling of a Windows path, before any masking: the verbatim
+/// prefix (`\\?\`, `//?/`) and the drive (`X:`) dropped, every `\\` written
+/// `/`. `C:\Users\alice\x` is `/Users/alice/x`, `\\srv\sh\x` is `//srv/sh/x`.
+fn unix_spelling(a: &str) -> String {
+    let rest = a
+        .strip_prefix(r"\\?\")
+        .or_else(|| a.strip_prefix("//?/"))
+        .unwrap_or(a);
+    let rest = if is_drive_root(rest) {
+        &rest[2..]
+    } else {
+        rest
     };
-    if masked == REDACTED {
-        return masked;
+    rest.replace('\\', "/")
+}
+
+/// [`mask_host_words`] over every string in `value` (object keys left as
+/// they are), for a saved MCP upload item `scenery scan --from-file` re-posts.
+pub fn mask_host_words_in_json(value: &mut serde_json::Value, hosts: &[String]) {
+    match value {
+        serde_json::Value::String(s) => *s = mask_host_words(s, hosts),
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|v| mask_host_words_in_json(v, hosts)),
+        serde_json::Value::Object(o) => o
+            .values_mut()
+            .for_each(|v| mask_host_words_in_json(v, hosts)),
+        _ => {}
     }
-    let remains = masked.replace("<sid>", "").replace("<host>", "");
-    let remains = remains
-        .strip_prefix("~/")
-        .or_else(|| remains.strip_prefix('~'))
-        .unwrap_or(&remains);
-    let remains = remains.replace("/~/", "/");
-    if high_entropy(&remains) {
-        return REDACTED.to_string();
-    }
-    masked
 }
 
 /// Each of `hosts` (3+ characters) as a whole word (a word joins letters,
-/// digits, `_` and `-`), any case, becomes `<host>`.
-fn mask_host_words(text: &str, hosts: &[String]) -> String {
+/// digits, `_` and `-`), any case (Unicode lower-case, compared character by
+/// character), becomes `<host>`. A non-ASCII name is also matched in its IDNA
+/// (punycode) form, which a parsed URL holds.
+pub(super) fn mask_host_words(text: &str, hosts: &[String]) -> String {
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    let mut hosts: Vec<Vec<char>> = hosts
-        .iter()
-        .filter(|h| h.chars().count() >= 3)
-        .map(|h| h.chars().flat_map(char::to_lowercase).collect())
-        .collect();
-    if hosts.is_empty() {
+    let mut names: Vec<Vec<char>> = Vec::new();
+    for h in hosts.iter().filter(|h| h.chars().count() >= 3) {
+        names.push(h.chars().collect());
+        if !h.is_ascii() {
+            if let Some(idna) = reqwest::Url::parse(&format!("http://{h}/"))
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+            {
+                names.push(idna.chars().collect());
+            }
+        }
+    }
+    if names.is_empty() {
         return text.to_string();
     }
-    hosts.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    names.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
     let chars: Vec<char> = text.chars().collect();
-    let lower: Vec<char> = chars
-        .iter()
-        .map(|c| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     'scan: while i < chars.len() {
         if i == 0 || !is_word(chars[i - 1]) {
-            for h in &hosts {
+            for h in &names {
                 let end = i + h.len();
-                if end <= lower.len()
-                    && lower[i..end] == h[..]
+                if end <= chars.len()
+                    && chars[i..end].iter().zip(h).all(|(a, b)| same(*a, *b))
                     && !chars.get(end).copied().is_some_and(is_word)
                 {
                     out.push_str("<host>");
@@ -818,17 +836,36 @@ fn is_env_assignment(w: &str) -> bool {
 /// empty when nothing usable is left (only assignments, or a name that looks
 /// like a credential); the caller then has no launcher context.
 ///
-/// A Windows executable path may hold spaces (`C:\Program Files\nodejs\node.exe`):
-/// a quoted Windows path (`"C:\Program Files\...\node.exe" srv.js`) is the
-/// executable; an unquoted one joins the following words only while they
-/// continue that one path up to a word that ends in `.exe`, `.cmd`, `.bat` or
-/// `.com` (any case). A word that starts with `-` or `/`, or a new path (`X:\`,
-/// `X:/`, `\\`, `//`), or the end of the text comes first: the first word alone
-/// is the executable, and when that word is a person's home
-/// (`C:\Users\Alice` of `C:\Users\Alice Smith\bin\tool`) the executable is
-/// empty, since its file name would be the account name. An executable whose
-/// file name holds a word starting with `-` is never used.
+/// A quoted Windows path (`"C:\Program Files\...\node.exe" srv.js`) is the
+/// executable. An UNQUOTED command whose first word is a Windows path (not a
+/// `//` one): see [`take_executable`]; when it is ambiguous the result has no
+/// executable and every word of the command (assignments included) is kept as
+/// an extra, for the caller to upload as `<redacted>` each. An executable
+/// whose file name holds a word starting with `-` is never used.
 pub fn split_command(command: &str) -> (String, Vec<String>) {
+    let split = split_command_full(command);
+    (split.exe, split.extras)
+}
+
+/// What [`split_command`] makes of a command string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitCommand {
+    /// The executable; empty when there is no usable one.
+    pub exe: String,
+    pub extras: Vec<String>,
+    /// An unquoted Windows command whose program cannot be told from its
+    /// arguments: `exe` is empty and the caller uploads every word of the
+    /// command and every arg as `<redacted>`.
+    pub ambiguous: bool,
+}
+
+/// [`split_command`] with the ambiguous case told apart.
+pub fn split_command_full(command: &str) -> SplitCommand {
+    let done = |exe: String, extras: Vec<String>| SplitCommand {
+        exe,
+        extras,
+        ambiguous: false,
+    };
     let mut rest_text = command.trim_start();
     let mut extras: Vec<String> = Vec::new();
     loop {
@@ -840,14 +877,19 @@ pub fn split_command(command: &str) -> (String, Vec<String>) {
         rest_text = after.trim_start();
     }
     let Some((first, after)) = take_executable(rest_text) else {
-        // A Windows path with spaces and no program extension.
-        return (String::new(), Vec::new());
+        // Ambiguous: every word is kept, to be redacted.
+        extras.extend(rest_text.split_whitespace().map(str::to_string));
+        return SplitCommand {
+            exe: String::new(),
+            extras,
+            ambiguous: true,
+        };
     };
     if first.is_empty() {
         if extras.is_empty() {
-            return (command.to_string(), Vec::new());
+            return done(command.to_string(), Vec::new());
         }
-        return (String::new(), extras);
+        return done(String::new(), extras);
     }
     let rest: Vec<String> = after.split_whitespace().map(str::to_string).collect();
     let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
@@ -857,10 +899,10 @@ pub fn split_command(command: &str) -> (String, Vec<String>) {
     // a flag never rides in the command name.
     if secret_shaped(base) || base.split_whitespace().any(|w| w.starts_with('-')) {
         extras.extend(rest);
-        return (String::new(), extras);
+        return done(String::new(), extras);
     }
     extras.extend(rest);
-    (first.to_string(), extras)
+    done(first.to_string(), extras)
 }
 
 /// The first whitespace-separated word of `s` (which starts with no
@@ -872,9 +914,67 @@ fn next_word(s: &str) -> (&str, &str) {
 
 const PROGRAM_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 
+fn ends_in_program(w: &str) -> bool {
+    let lower = w.to_ascii_lowercase();
+    PROGRAM_EXTENSIONS.iter().any(|e| lower.ends_with(e))
+}
+
+/// `words` start under `<drive>:\Program Files`, `<drive>:\Program Files (x86)`
+/// or `<drive>:\ProgramData` (any case, either separator), the folders where a
+/// program's path holds spaces by design.
+fn under_program_root(words: &[&str]) -> bool {
+    let is_sep = |c: char| c == '\\' || c == '/';
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if !is_drive_root(first) {
+        return false;
+    }
+    let after_drive = &first[3..];
+    let lower = after_drive.to_ascii_lowercase();
+    if lower
+        .strip_prefix("programdata")
+        .is_some_and(|r| r.starts_with(is_sep))
+    {
+        return true;
+    }
+    if lower != "program" {
+        return false;
+    }
+    let Some(second) = words.get(1).map(|w| w.to_ascii_lowercase()) else {
+        return false;
+    };
+    if second
+        .strip_prefix("files")
+        .is_some_and(|r| r.starts_with(is_sep))
+    {
+        return true;
+    }
+    second == "files"
+        && words
+            .get(2)
+            .map(|w| w.to_ascii_lowercase())
+            .is_some_and(|w| {
+                w.strip_prefix("(x86)")
+                    .is_some_and(|r| r.starts_with(is_sep))
+            })
+}
+
 /// The executable at the start of `s` and the text after it (see
-/// [`split_command`]). `None`: a Windows path with spaces and no word ending
-/// in a program extension.
+/// [`split_command`]). `None`: an ambiguous unquoted Windows command.
+///
+/// Unquoted, with a Windows path (not a `//` one) as the first word:
+/// - the first word is the executable when it ends in `.exe`, `.cmd`, `.bat`
+///   or `.com`, when it is the last word, or when the next word starts with
+///   `-` or `/` or starts a new path (`X:\`, `X:/`, `\\`, `//`);
+/// - otherwise words are joined across spaces only when the first words lie
+///   under `X:\Program Files`, `X:\Program Files (x86)` or `X:\ProgramData`:
+///   up to the first word that ends in a program extension, no joined word
+///   holding `=` or starting with `-` (or `/`, or a new path);
+/// - anything else is ambiguous (`None`): a word may be part of an account
+///   name or a secret.
+///
+/// Whitespace of any kind (tabs too) separates words.
 fn take_executable(s: &str) -> Option<(&str, &str)> {
     // `//...` stays a Unix command here, split as before.
     let windows_exe = |w: &str| windows_path(w).is_some() && !w.starts_with("//");
@@ -887,34 +987,27 @@ fn take_executable(s: &str) -> Option<(&str, &str)> {
         }
     }
     let (word, after) = next_word(s);
-    if !windows_exe(word) || after.trim().is_empty() {
+    if !windows_exe(word) || after.trim().is_empty() || ends_in_program(word) {
         return Some((word, after));
     }
-    let ends_in_program = |w: &str| {
-        let lower = w.to_ascii_lowercase();
-        PROGRAM_EXTENSIONS.iter().any(|e| lower.ends_with(e))
-    };
-    if ends_in_program(word) {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let next = words.get(1).copied().unwrap_or_default();
+    if next.starts_with(['-', '/']) || starts_new_path(next) {
         return Some((word, after));
     }
-    // The first word alone is the executable, unless it is a person's home
-    // (`C:\Users\Alice` of `C:\Users\Alice Smith\bin\tool`): its file name
-    // would be the account name, so the command is unusable.
-    let first_alone = || (mask_path(word) != "~").then_some((word, after));
-    // Grow the executable word by word while each word continues the one
-    // unfinished path, until a word ends in a program extension. A word that
-    // starts with `-` or `/`, or starts a new path, ends the growth, and so
-    // does running out of words: the first word is then the executable.
+    if !under_program_root(&words) {
+        return None;
+    }
     let mut end = word.len();
     loop {
         let tail = &s[end..];
         let skip = tail.len() - tail.trim_start().len();
         if skip == tail.len() {
-            return first_alone();
+            return None;
         }
         let (w, _) = next_word(&s[end + skip..]);
-        if w.starts_with(['-', '/']) || starts_new_path(w) {
-            return first_alone();
+        if w.contains('=') || w.starts_with(['-', '/']) || starts_new_path(w) {
+            return None;
         }
         end += skip + w.len();
         if ends_in_program(w) {

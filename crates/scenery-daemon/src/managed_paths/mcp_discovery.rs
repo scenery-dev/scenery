@@ -317,7 +317,7 @@ fn collect_mcp_entries(
 
             let masked_config_path = mask_home_dir(&client.config_path.display().to_string());
 
-            items.push(McpDiscoveryItem {
+            let mut item = McpDiscoveryItem {
                 kind: "mcp".to_string(),
                 // The key is user-chosen text: a credential-shaped token in it
                 // is masked here too (nothing dereferences an MCP slug or
@@ -338,11 +338,60 @@ fn collect_mcp_entries(
                 check_input: raw_check_input(&entry.value),
                 scenery_entry,
                 db_managed,
-            });
+            };
+            // What is uploaded (not the local inventory view) has this
+            // computer's names masked, in every field, in one place.
+            if !keep_all {
+                mask_item_hosts(
+                    &mut item,
+                    &scenery_core::mask_context::MaskContext::current().host_names,
+                );
+            }
+            items.push(item);
         }
     }
 
     items
+}
+
+/// The ONE place the computer name is masked in an MCP upload: each of
+/// `hosts` (3+ characters, whole word, any case, also in IDNA form) becomes
+/// `<host>` in every string field of `item` that derives from the client
+/// config: `slug`, `source_path`, and in `detail` the client name, server key,
+/// `command`, `command_basename`, `package_identifier`, every `package` field,
+/// `args`, `url`, `env_keys` and `header_keys`. `transport` and `source_kind`
+/// are fixed words and `arg_count` a number. The hash is recomputed over the
+/// masked detail, so it is the hash of what is uploaded.
+pub(super) fn mask_item_hosts(item: &mut McpDiscoveryItem, hosts: &[String]) {
+    if hosts.is_empty() {
+        return;
+    }
+    let m = |s: &mut String| *s = super::mcp_args::mask_host_words(s, hosts);
+    let mo = |s: &mut Option<String>| {
+        if let Some(s) = s {
+            *s = super::mcp_args::mask_host_words(s, hosts);
+        }
+    };
+    m(&mut item.slug);
+    m(&mut item.source_path);
+    let d = &mut item.detail;
+    m(&mut d.client_name);
+    m(&mut d.server_key);
+    mo(&mut d.command);
+    mo(&mut d.command_basename);
+    mo(&mut d.package_identifier);
+    mo(&mut d.url);
+    if let Some(p) = &mut d.package {
+        m(&mut p.ecosystem);
+        m(&mut p.name);
+        mo(&mut p.version);
+    }
+    for a in d.args.iter_mut().flatten() {
+        m(a);
+    }
+    d.env_keys.iter_mut().for_each(m);
+    d.header_keys.iter_mut().for_each(m);
+    item.canonical_hash = hex_sha256_of(&item.detail);
 }
 
 /// True when Scenery itself installed the entry at `virtual_path` (see rule 2
@@ -418,10 +467,14 @@ fn build_detail(
     // A `command` that carries its own arguments (`npx -y pkg --api-key ..`)
     // is split: the executable is the command, the rest are ordinary args and
     // get the same redaction.
+    // An ambiguous Windows command (its program cannot be told from its
+    // arguments) has no command, and every word and arg goes up redacted.
+    let mut ambiguous = false;
     let (exe, mut from_command) = match command {
         Some(c) => {
-            let (e, rest) = super::mcp_args::split_command(c);
-            ((!e.is_empty()).then_some(e), rest)
+            let split = super::mcp_args::split_command_full(c);
+            ambiguous = split.ambiguous;
+            ((!split.exe.is_empty()).then_some(split.exe), split.extras)
         }
         None => (None, Vec::new()),
     };
@@ -446,12 +499,16 @@ fn build_detail(
         ("stdio", None) => Some("local_path"),
         _ => None,
     };
-    let args = (include_args && command_basename.is_some()).then(|| {
-        super::mcp_args::redact_args_for_upload(
-            command_basename.as_deref().unwrap_or_default(),
-            &raw_args,
-        )
-    });
+    let args = if ambiguous {
+        include_args.then(|| vec![super::mcp_args::REDACTED.to_string(); raw_args.len()])
+    } else {
+        (include_args && command_basename.is_some()).then(|| {
+            super::mcp_args::redact_args_for_upload(
+                command_basename.as_deref().unwrap_or_default(),
+                &raw_args,
+            )
+        })
+    };
 
     McpDiscoveryDetail {
         client_name: super::mcp_args::mask_secret_text(&client.name),
@@ -2485,6 +2542,110 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn an_ambiguous_windows_command_uploads_no_command_and_only_redacted_words() {
+        let tmp = temp_root("ambiguous-cmd");
+        let client = write_json_client(
+            &tmp,
+            "Cursor",
+            "mcpServers",
+            serde_json::json!({
+                "run": {"command": r"C:\tools\run TOKEN=hunter2 api.example.com", "args": ["--x"]},
+                "smith": {"command": r"D:\Profiles\Alice Smith\bin\tool --stdio"}
+            }),
+        );
+        let (state, _guard) = temp_state();
+        let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+        let items = collect_mcp_discoveries_in(&conn, &[client], true);
+        assert_eq!(items.len(), 2);
+        for item in &items {
+            assert_eq!(item.detail.command, None);
+            assert_eq!(item.detail.command_basename, None);
+            let args = item.detail.args.as_deref().unwrap();
+            assert!(args.iter().all(|a| a == "<redacted>"), "{args:?}");
+            for leak in ["hunter2", "TOKEN", "api.example", "Alice", "Smith"] {
+                assert_never_leaks(item, leak);
+            }
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_computer_name_is_masked_in_every_field_of_the_upload_body() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _ctx = scenery_core::mask_context::MaskContext::set_for_test(
+            scenery_core::mask_context::MaskContext {
+                homes: vec![r"C:\Users\alice".to_string()],
+                user_names: vec!["alice".to_string()],
+                host_names: vec!["PC-ALICE".to_string(), "büro-pc".to_string()],
+            },
+        );
+        let tmp = temp_root("host-fields");
+        let client = write_json_client(
+            &tmp,
+            "Cursor",
+            "mcpServers",
+            serde_json::json!({
+                "docker-local": {"command": "docker", "args": ["run", "pc-alice:5000/mcp/img"]},
+                "fqdn": {"command": "docker", "args": ["run", "PC-ALICE.corp.example.com:5000/img:1"]},
+                "remote": {"url": "http://PC-ALICE:3000/mcp"},
+                "unicode": {"url": "http://büro-pc:3000/mcp"},
+                "args": {"command": "node", "args": [
+                    "srv.js", "http://PC-ALICE:3000/mcp", "file://PC-ALICE/c$/Users/alice/x",
+                    r"C:\ProgramData\PC-ALICE\x.js", "user@pc-alice", "pc-alice$"
+                ]},
+                "uvx": {"command": "uvx", "args": ["--from=git+https://pc-alice/x", "pkg"]},
+                "pc-alice": {"command": "pc-alice.exe", "env": {"X": "pc-alice"}},
+                "tools": {"command": "npx", "args": ["-y", "pc-alice-tools"]}
+            }),
+        );
+        let (state, _guard) = temp_state();
+        let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+        let items = collect_mcp_discoveries_in(&conn, &[client], true);
+        assert_eq!(items.len(), 8);
+        for item in &items {
+            let body = serde_json::to_string(item).unwrap().to_lowercase();
+            let without_tools = body.replace("pc-alice-tools", "");
+            assert!(!without_tools.contains("pc-alice"), "{body}");
+            assert!(!body.contains("büro-pc"), "{body}");
+            assert!(!body.contains("xn--bro-pc"), "{body}");
+        }
+        let by_key = |k: &str| {
+            items
+                .iter()
+                .find(|i| {
+                    i.detail.server_key == k || i.detail.server_key == "<host>" && k == "pc-alice"
+                })
+                .unwrap()
+        };
+        let docker = by_key("docker-local");
+        assert_eq!(
+            docker.detail.args.as_deref(),
+            Some(&["run".to_string(), "<host>:5000/mcp/img".to_string()][..])
+        );
+        assert_eq!(
+            docker.detail.package_identifier.as_deref(),
+            Some("<host>:5000/mcp/img")
+        );
+        assert_eq!(
+            docker.detail.package.as_ref().unwrap().name,
+            "<host>:5000/mcp/img"
+        );
+        assert_eq!(
+            by_key("remote").detail.url.as_deref(),
+            Some("http://<host>:3000")
+        );
+        assert_eq!(
+            by_key("pc-alice").detail.command_basename.as_deref(),
+            Some("<host>.exe")
+        );
+        assert_eq!(
+            by_key("tools").detail.args.as_deref(),
+            Some(&["-y".to_string(), "pc-alice-tools".to_string()][..])
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

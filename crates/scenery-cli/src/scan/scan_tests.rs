@@ -318,3 +318,30 @@ fn scan_skips_with_an_agent_and_says_it_is_installed() {
         .unwrap()
         .contains("already installed"));
 }
+
+#[test]
+fn a_saved_report_has_the_computer_name_masked_in_every_mcp_field() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let _ctx = scenery_core::mask_context::MaskContext::set_for_test(
+        scenery_core::mask_context::MaskContext {
+            homes: vec![],
+            user_names: vec![],
+            host_names: vec!["PC-ALICE".to_string()],
+        },
+    );
+    let mut report = serde_json::json!({"items": [{
+        "kind": "mcp",
+        "slug": "Cursor:pc-alice",
+        "source_path": "~/.cursor/mcp.json#pc-alice",
+        "detail": {
+            "command_basename": "docker",
+            "args": ["run", "pc-alice:5000/mcp/img"],
+            "package_identifier": "pc-alice:5000/mcp/img",
+            "package": {"ecosystem": "oci", "name": "pc-alice:5000/mcp/img"},
+            "url": "http://PC-ALICE:3000"
+        }
+    }]});
+    super::from_file::redact_items(&mut report);
+    let text = report.to_string().to_lowercase();
+    assert!(!text.contains("pc-alice"), "{text}");
+}

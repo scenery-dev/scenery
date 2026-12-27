@@ -1,13 +1,14 @@
 //! `--from-file`: upload a previously saved report. The file stays in place.
 //!
 //! A saved file may have been edited, or written by another build, so its MCP
-//! args go through `redact_args_for_upload` again before anything is posted.
+//! args go through `redact_args_for_upload` again, and this computer's names
+//! are masked in every string of each MCP item, before anything is posted.
 
 use super::flow::{print_receipt, runner_present};
 use super::report;
 use super::upload::{self, Pacing, Uplink, UploadError};
 use anyhow::Result;
-use scenery_daemon::managed_paths::mcp_args::redact_args_for_upload;
+use scenery_daemon::managed_paths::mcp_args::{mask_host_words_in_json, redact_args_for_upload};
 use serde_json::{Map, Value};
 use std::path::Path;
 
@@ -64,7 +65,8 @@ pub(super) async fn run(
     }
 }
 
-/// Re-apply `redact_args_for_upload` to every MCP item's `detail.args`.
+/// Re-apply `redact_args_for_upload` to every MCP item's `detail.args`, then
+/// mask this computer's names in every string of the item.
 pub(super) fn redact_items(report: &mut Value) {
     let Some(items) = report.get_mut("items").and_then(Value::as_array_mut) else {
         return;
@@ -76,6 +78,8 @@ pub(super) fn redact_items(report: &mut Value) {
         if let Some(detail) = item.get_mut("detail").and_then(Value::as_object_mut) {
             redact_detail(detail);
         }
+        let ctx = scenery_core::mask_context::MaskContext::current();
+        mask_host_words_in_json(item, &ctx.host_names);
     }
 }
 

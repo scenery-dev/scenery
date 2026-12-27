@@ -17,7 +17,13 @@ fn strings(v: &serde_json::Value) -> Vec<String> {
 
 /// What the runner does to a config entry's `command` + `args`.
 fn run(command: &str, args: &[String]) -> (String, Vec<String>) {
-    let (exe, mut extra) = split_command(command);
+    let split = split_command_full(command);
+    if split.ambiguous {
+        // An ambiguous command: no command, every word and arg redacted.
+        let n = split.extras.len() + args.len();
+        return (String::new(), vec![REDACTED.to_string(); n]);
+    }
+    let (exe, mut extra) = (split.exe, split.extras);
     if exe.is_empty() {
         // No usable executable: the runner sends neither command nor args.
         return (String::new(), Vec::new());
@@ -246,20 +252,15 @@ fn the_upload_path_masks_this_devices_home_host_and_account_name() {
             &[r"D:\Profiles\alice\mcp\srv.js"],
             &["~/mcp/srv.js"],
         ),
-        (
-            "node",
-            &[r"d:/profiles/ALICE/mcp/srv.js"],
-            &["~/mcp/srv.js"],
-        ),
+        ("node", &[r"d:/profiles/ALICE/srv.js"], &["~/srv.js"]),
+        // Rule E: its Unix spelling (`/profiles/ALICE/mcp/srv.js`) is
+        // high-entropy, so it is redacted before any masking.
+        ("node", &[r"d:/profiles/ALICE/mcp/srv.js"], &["<redacted>"]),
         // The account name as a whole path component, outside X:\Users.
         ("node", &[r"D:\alice\mcp\srv.js"], &["D:/~/mcp/srv.js"]),
         ("node", &[r"D:\tools\Alice"], &["D:/tools/~"]),
         // The computer name.
-        (
-            "node",
-            &[r"C:\ProgramData\PC-ALICE\x.js"],
-            &["C:/ProgramData/<host>/x.js"],
-        ),
+        ("node", &[r"C:\srv\PC-ALICE\x.js"], &["C:/srv/<host>/x.js"]),
         // A --from path value is a path too.
         ("uvx", &[r"--from=D:\alice\pkg"], &["--from=D:/~/pkg"]),
         // Never a longer word, a short name, a package, a flag value or a key.
@@ -308,36 +309,6 @@ fn the_upload_path_leaves_unix_paths_as_the_golden_rules_give_them() {
 }
 
 #[test]
-fn the_upload_path_masks_the_computer_name_in_every_argument() {
-    let _env = crate::managed_paths::ENV_MUTEX
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _ctx = scenery_core::mask_context::MaskContext::set_for_test(device_context());
-    let cases: &[(&str, &[&str], &[&str])] = &[
-        (
-            "node",
-            &["srv.js", "http://PC-ALICE:3000/mcp"],
-            &["<redacted>", "http://<host>:3000"],
-        ),
-        (
-            "node",
-            &["file://PC-ALICE/c$/Users/alice/x"],
-            &["file://<host>"],
-        ),
-        (
-            "uvx",
-            &["--from=git+https://pc-alice/x"],
-            &["--from=git+https://<host>"],
-        ),
-        // A longer word holding the name stays.
-        ("npx", &["-y", "pc-alice-tools"], &["-y", "pc-alice-tools"]),
-    ];
-    for (command, args, want) in cases {
-        assert_eq!(&upload(command, args), want, "{command} {args:?}");
-    }
-}
-
-#[test]
 fn a_command_basename_never_holds_a_flag_word() {
     for command in [
         r#""C:\tools\My -Tool.exe" x"#,
@@ -350,5 +321,75 @@ fn a_command_basename_never_holds_a_flag_word() {
             !base.split_whitespace().any(|w| w.starts_with('-')),
             "{command}: {base}"
         );
+    }
+}
+
+/// Unix spelling of a Windows path: drive dropped, `\` to `/`.
+fn unix_spelling(windows: &str) -> String {
+    windows[2..].replace('\\', "/")
+}
+
+#[test]
+fn a_secret_redacted_in_the_unix_spelling_is_redacted_in_the_windows_spelling() {
+    let windows = [
+        // Secrets after a home.
+        r"C:\Users\alice\Xk29fLq0ZpW3mN7vB1c",
+        r"C:\Users\alice\Qp2Lr7Xw\Hn4Tb9Vc",
+        r"C:\Users\bob\a8Fk29xLq0ZpW3mN7vB1cD5eR",
+        r"D:\Users\carol\K3j9Xq2Lp8Zr\x.js",
+        // Between folders.
+        r"C:\tools\Zk8Qp2Lr7XwHn4\srv.js",
+        r"C:\a\Xk29fLq0ZpW3mN7vB1c\b",
+        r"C:\data\q9W2e8R4t6Y1u3I5\cfg",
+        // As the file name.
+        r"C:\a\Xk29fLq0ZpW3mN7vB1c",
+        r"C:\keys\Mj6Ys1Ud3KeZk8Qp2.txt",
+        r"C:\x\a8Fk29xLq0ZpW3mN7vB1cD5eR",
+        // Base64 holding `/`.
+        r"C:\creds\Zk8/Qp2Lr7Xw/Hn4Tb9Vc/Mj6Ys1Ud3Ke",
+        r"C:\Users\alice\aGVsbG8/d29ybGQ/Zm9vYmFy",
+        r"C:\b64\U2Vj/cmV0/VG9r/ZW4x/MjM0",
+        // Harmless paths.
+        r"C:\Users\alice\mcp\server.js",
+        r"C:\tools\mcp\srv.js",
+        r"D:\Projects\MyCompany\McpServers\ServerMain.js",
+        r"C:\Users\alice\AppData\Roaming\npm\node_modules\pkg\index.js",
+        r"C:\Users\alice\alice-notes\srv.js",
+        r"C:\ProgramData\mcp\x.js",
+        r"C:\Users\Public\tools\t.js",
+        r"D:\tools\x.js",
+        r"C:\srv\index.js",
+    ];
+    assert!(windows.len() >= 20);
+    for w in windows {
+        let u = unix_spelling(w);
+        let unix = redact_args("node", &[u.clone()]);
+        let win = redact_args("node", &[w.to_string()]);
+        if unix == [REDACTED] {
+            assert_eq!(win, [REDACTED], "{w} (Unix spelling {u} is redacted)");
+        }
+    }
+    // And the forms the re-review gave.
+    for w in [
+        r"C:\Users\alice\Xk29fLq0ZpW3mN7vB1c",
+        r"C:\Users\alice\Qp2Lr7Xw\Hn4Tb9Vc",
+    ] {
+        assert_eq!(redact_args("node", &[w.to_string()]), [REDACTED], "{w}");
+    }
+}
+
+#[test]
+fn an_ambiguous_command_is_flagged_and_keeps_every_word_as_an_extra() {
+    let split = split_command_full(r"C:\tools\run TOKEN=hunter2 api.example.com");
+    assert!(split.ambiguous);
+    assert!(split.exe.is_empty());
+    assert_eq!(split.extras.len(), 3);
+    // Quoted and Unix commands are never ambiguous.
+    for c in [
+        r#""C:\Program Files\x\a b.exe" y"#,
+        "node srv.js x",
+        "/usr/bin/a b c",
+    ] {
+        assert!(!split_command_full(c).ambiguous, "{c}");
     }
 }
