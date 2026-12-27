@@ -273,10 +273,12 @@ fn sids_of_both_kinds_are_leaks() {
 }
 
 #[test]
-fn computer_name_is_a_leak_in_any_string_and_account_name_only_in_free_text() {
+fn computer_name_is_a_leak_as_a_host_and_account_name_only_in_free_text() {
     let ctx = win_ctx();
-    assert!(leaks("built on desktop-7q2", &ctx, false));
-    assert!(!leaks("built on desktop-7q2x", &ctx, false));
+    assert!(!leaks("built on desktop-7q2", &ctx, false));
+    assert!(leaks("built on desktop-7q2", &ctx, true));
+    assert!(leaks(r"see \\desktop-7q2\x", &ctx, false));
+    assert!(!leaks(r"see \\desktop-7q2x\x", &ctx, false));
     assert!(!leaks("alice", &ctx, false));
     assert!(leaks("alice", &ctx, true));
     assert!(leaks("Alice Smith said", &ctx, true));
@@ -289,7 +291,8 @@ fn computer_name_is_a_leak_in_any_string_and_account_name_only_in_free_text() {
     };
     assert!(!leaks("<host> and <sid>", &odd, true));
     assert!(!leaks("host", &odd, false));
-    assert!(leaks("on host", &odd, false));
+    assert!(!leaks("on host", &odd, false));
+    assert!(leaks("http://host/x", &odd, false));
 }
 
 #[test]
@@ -334,8 +337,7 @@ fn an_mcp_servers_name_keeps_the_computer_name() {
     assert_eq!(item["slug"], "claude-code:fs@DESKTOP-7Q2");
     assert_eq!(item["detail"]["server_key"], "fs@DESKTOP-7Q2");
     assert_eq!(item["source_path"], "~/.claude.json#fs@DESKTOP-7Q2");
-    // Every path- or URL-shaped string still has it masked; a skill's
-    // slug (one token) keeps it.
+    // A URL host still has it masked; a skill's slug keeps it.
     assert_eq!(item["detail"]["url"], "http://<host>/x");
     assert_eq!(v["items"][0]["slug"], "desktop-7q2");
 }
@@ -484,6 +486,7 @@ fn unix_request_bodies_are_byte_identical() {
 #[test]
 fn windows_request_bodies_are_guarded_with_the_current_context() {
     setup();
+    let _one = context_lock();
     let _ctx = MaskContext::set_for_test(win_ctx());
     let body = json!({"p": r"C:\Users\Alice Smith\x", "e": "C%3A%5CUsers%5Calice",
         "items": [{"kind": "mcp", "slug": "cc:DESKTOP-7Q2", "detail": {"server_key": "DESKTOP-7Q2"},
@@ -535,13 +538,13 @@ fn a_bare_token_naming_the_computer_is_not_a_leak() {
     assert!(!leaks("acme~desktop-7q2", &ctx, false));
     assert!(!leaks("desktop-7q2.local", &ctx, false));
     assert!(leaks(r"\\DESKTOP-7Q2\c$\x", &ctx, false));
-    assert!(leaks("failed on DESKTOP-7Q2", &ctx, false));
+    assert!(!leaks("failed on DESKTOP-7Q2", &ctx, false));
     assert!(leaks("http://desktop-7q2/x", &ctx, false));
     // Free text always counts it, one token or not.
     assert!(leaks("DESKTOP-7Q2", &ctx, true));
     // Masking follows the same rule.
     assert_eq!(mask_paths_with("DESKTOP-7Q2", &ctx), "DESKTOP-7Q2");
-    assert_eq!(mask_paths_with("on DESKTOP-7Q2", &ctx), "on <host>");
+    assert_eq!(mask_paths_with("on DESKTOP-7Q2", &ctx), "on DESKTOP-7Q2");
     assert_eq!(mask_free_text_with("DESKTOP-7Q2", &ctx), "<host>");
 }
 
@@ -594,8 +597,9 @@ fn a_skill_named_like_the_computer_goes_up_under_its_own_name() {
 
 #[test]
 fn a_path_shaped_mcp_key_still_keeps_the_computer_name() {
-    // Why the MCP keeps stay: a key with a space is path-shaped, and the
-    // general rule would mask the computer name in it.
+    // Under the host-position rule a key with a space keeps the computer
+    // name even without the keeps (see
+    // `mcp_keeps_are_needed_for_a_key_that_is_a_url` for why they stay).
     let key = "fs on DESKTOP-7Q2";
     let mut v = json!({"items": [{"kind": "mcp", "slug": format!("cc:{key}"),
         "source_path": format!("~/.claude.json#{key}"), "detail": {"server_key": key}}]});
@@ -673,4 +677,256 @@ fn a_root_level_leaking_key_is_reported_by_the_root_pointer() {
     let g = gv("t", &mut v, &MaskContext::default(), &[]);
     assert_eq!(g.cut, vec![String::new()]);
     assert_eq!(v, json!({"[removed]": 1}));
+}
+
+// ── Fix round 2: the computer name only as a UNC server or URL host ─────────
+
+fn surface_ctx() -> MaskContext {
+    MaskContext {
+        homes: vec![r"C:\Users\alice".into()],
+        user_names: vec!["alice".into()],
+        host_names: vec!["SURFACE".into()],
+    }
+}
+
+fn acme_ctx() -> MaskContext {
+    MaskContext {
+        homes: vec![r"C:\Users\alice".into()],
+        user_names: vec!["alice".into()],
+        host_names: vec!["ACME".into()],
+    }
+}
+
+fn pc_alice_ctx() -> MaskContext {
+    MaskContext {
+        homes: vec![r"C:\Users\bob".into()],
+        user_names: vec!["bob".into()],
+        host_names: vec!["PC-ALICE".into()],
+    }
+}
+
+#[test]
+fn the_computer_name_is_masked_only_as_a_unc_server_or_url_host() {
+    let s = surface_ctx();
+    assert_eq!(mask_paths_with(r"\\SURFACE\c$\x", &s), r"\\<host>\c$\x");
+    assert_eq!(mask_paths_with("//surface/share/x", &s), "//<host>/share/x");
+    assert_eq!(
+        mask_paths_with(r"\\?\UNC\Surface\share", &s),
+        r"\\?\UNC\<host>\share"
+    );
+    let p = pc_alice_ctx();
+    assert_eq!(
+        mask_paths_with("http://PC-ALICE:3000/mcp", &p),
+        "http://<host>:3000/mcp"
+    );
+    assert_eq!(
+        mask_paths_with("http://pc-alice.corp.example.com/x", &p),
+        "http://<host>.corp.example.com/x"
+    );
+    assert_eq!(
+        mask_paths_with("https://user:pw@PC-ALICE/x?PC-ALICE=1", &p),
+        "https://user:pw@<host>/x?PC-ALICE=1"
+    );
+    // Not a host position: kept.
+    for t in [
+        "https://github.com/pc-alice/tools",
+        r"C:\work\PC-ALICE\x",
+        "PC-ALICE",
+        "pc-alice notes",
+        "http://pc-alice-2/x",
+        "http://www.pc-alice.com/x",
+        r"x\\PC-ALICE\y",
+    ] {
+        assert_eq!(mask_paths_with(t, &p), t, "{t}");
+        assert!(!leaks(t, &p, false), "{t}");
+    }
+    // Free text: a whole word anywhere.
+    assert_eq!(
+        mask_free_text_with("failed on PC-ALICE", &p),
+        "failed on <host>"
+    );
+    assert!(leaks("failed on PC-ALICE", &p, true));
+    assert!(!leaks("failed on PC-ALICE", &p, false));
+    // The leak check sees the same positions, encoded ones too.
+    assert!(leaks(r"\\PC-ALICE\c$\x", &p, false));
+    assert!(leaks("http://pc-alice:3000/mcp", &p, false));
+    assert!(leaks("see http://PC%2DALICE/x", &p, false));
+    // A non-ASCII name, also in its punycode form in a URL.
+    let b = MaskContext {
+        homes: vec![r"C:\Users\bob".into()],
+        user_names: vec!["bob".into()],
+        host_names: vec!["Bücher".into()],
+    };
+    assert_eq!(mask_paths_with(r"\\BÜCHER\x", &b), r"\\<host>\x");
+    assert_eq!(
+        mask_paths_with("http://xn--bcher-kva:80/x", &b),
+        "http://<host>:80/x"
+    );
+    assert!(leaks("http://xn--bcher-kva/x", &b, false));
+    assert_eq!(
+        mask_paths_with("https://github.com/bücher", &b),
+        "https://github.com/bücher"
+    );
+}
+
+#[test]
+fn a_skill_with_a_space_keeps_its_name_on_a_pc_with_that_word() {
+    // PC SURFACE, folder `surface notes` (the re-review's first example).
+    let ctx = surface_ctx();
+    assert_eq!(
+        gt("auto-manage slug", "surface notes", &ctx, false),
+        "surface notes"
+    );
+    for body in [
+        json!({"catalog_name": "Surface tools", "version": "1.0.0"}),
+        json!({"skill_id": "alice~surface notes", "local_edits": false}),
+        json!({"skill_ids": ["alice~surface notes", "surface tools"]}),
+        json!({"skill_id": "surface tools", "source": "cli"}),
+        json!([{"skill_id": "surface tools", "version": "1.0.0", "rating": "5", "rated_at": 1}]),
+        json!({"items": [{"kind": "skill", "slug": "surface notes",
+            "source_path": r"C:\Users\alice\.claude\skills\surface notes", "detail": null}]}),
+    ] {
+        let mut v = body.clone();
+        let keeps = mcp_item_keeps(&v, "/items");
+        let g = gv("t", &mut v, &ctx, &keeps);
+        assert!(g.cut.is_empty(), "{body}");
+        if body.get("items").is_some() {
+            assert_eq!(v["items"][0]["slug"], "surface notes");
+            assert_eq!(
+                v["items"][0]["source_path"],
+                "~/.claude/skills/surface notes"
+            );
+        } else {
+            assert_eq!(v, body);
+        }
+    }
+}
+
+#[test]
+fn what_the_user_typed_keeps_a_word_that_is_the_computer_name() {
+    // PC ACME (the re-review's second example).
+    let ctx = acme_ctx();
+    for body in [
+        json!({"url": "https://github.com/acme/tools"}),
+        json!({"raw_input": "npx -y @acme/mcp-server --repo https://github.com/acme/tools"}),
+        json!({"server_name": "acme-mcp", "package_source": "@acme/mcp-server"}),
+    ] {
+        let mut v = body.clone();
+        let g = gv("t", &mut v, &ctx, &[]);
+        assert!(g.cut.is_empty(), "{body}");
+        assert_eq!(v, body);
+    }
+}
+
+#[test]
+fn mcp_keeps_are_needed_for_a_key_that_is_a_url() {
+    // A server key is the user's text; one written as a URL to this PC has the
+    // computer name in a host position, and only the keeps send it as written.
+    let key = "http://DESKTOP-7Q2:3000/mcp";
+    let body = json!({"items": [{"kind": "mcp", "slug": format!("cc:{key}"),
+        "source_path": format!("~/.claude.json#{key}"), "detail": {"server_key": key}}]});
+    let mut without = body.clone();
+    let _ = gv("t", &mut without, &win_ctx(), &[]);
+    assert_eq!(without["items"][0]["slug"], "cc:http://<host>:3000/mcp");
+    let mut with = body.clone();
+    let keeps = mcp_item_keeps(&with, "/items");
+    let g = gv("t", &mut with, &win_ctx(), &keeps);
+    assert!(g.cut.is_empty());
+    assert_eq!(with, body);
+}
+
+/// One test at a time sets the process-wide test context.
+#[cfg(windows)]
+fn context_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The real senders on Windows, against a local mock server.
+#[cfg(windows)]
+#[test]
+fn windows_senders_send_names_and_typed_values_as_written() {
+    use mockito::Matcher;
+    setup();
+    let _one = context_lock();
+    let mut server = mockito::Server::new();
+    let client = crate::registry::RegistryClient::new(server.url()).with_auth("t");
+    {
+        let _ctx = MaskContext::set_for_test(surface_ctx());
+        let m = server
+            .mock("POST", "/skills/status")
+            .match_body(Matcher::Json(json!({"skill_ids": ["alice~surface notes"]})))
+            .with_body(r#"{"statuses": {}, "unknown": []}"#)
+            .create();
+        let _ = client.check_skill_status(&["alice~surface notes".to_string()]);
+        m.assert();
+        let m = server
+            .mock("POST", "/runner/skills/user-uninstall")
+            .match_body(Matcher::PartialJson(
+                json!({"skill_id": "alice~surface notes"}),
+            ))
+            .with_body(r#"{"archived": true}"#)
+            .create();
+        let _ = client.notify_own_skill_uninstalled("alice~surface notes", false);
+        m.assert();
+        let m = server
+            .mock("POST", "/portal/custom-tools/skill/u/publish")
+            .match_body(Matcher::PartialJson(
+                json!({"catalog_name": "Surface tools"}),
+            ))
+            .with_status(422)
+            .create();
+        let _ = client.share_private_skill("u", "Surface tools", "1.0.0", &[], false);
+        m.assert();
+        let m = server
+            .mock("POST", "/api/runner/skill-ratings")
+            .match_body(Matcher::Json(json!([{"skill_id": "surface tools",
+                "version": "1.0.0", "rating": "5", "rated_at": 1}])))
+            .create();
+        let _ = client.upload_skill_ratings(&[crate::ratings::LocalRating {
+            id: 1,
+            skill_id: "surface tools".into(),
+            version: "1.0.0".into(),
+            rating: "5".into(),
+            rated_at: 1,
+        }]);
+        m.assert();
+        // The auto-manage multipart `slug` is `gt` above (that upload is
+        // still held on Windows until its own task).
+    }
+    {
+        let _ctx = MaskContext::set_for_test(acme_ctx());
+        let m = server
+            .mock("POST", "/portal/import/preview")
+            .match_body(Matcher::Json(
+                json!({"url": "https://github.com/acme/tools"}),
+            ))
+            .with_body("{}")
+            .create();
+        let _ = client.import_preview("https://github.com/acme/tools");
+        m.assert();
+        let m = server
+            .mock("POST", "/runner/import/preview")
+            .match_body(Matcher::Json(
+                json!({"raw_input": "npx -y @acme/mcp-server"}),
+            ))
+            .with_status(422)
+            .create();
+        let _ = client.runner_import_preview("npx -y @acme/mcp-server");
+        m.assert();
+        let m = server
+            .mock("POST", "/portal/mcp/requests")
+            .match_body(Matcher::Json(
+                json!({"server_name": "acme", "package_source": "@acme/mcp-server"}),
+            ))
+            .with_body("{}")
+            .create();
+        let _ = crate::mcp_governance::submit_mcp_request(
+            &server.url(),
+            "acme",
+            Some("@acme/mcp-server"),
+            "t",
+        );
+        m.assert();
+    }
 }

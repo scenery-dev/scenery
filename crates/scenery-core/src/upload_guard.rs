@@ -169,10 +169,11 @@ pub fn guard_path_text(what: &'static str, text: &str, ctx: &MaskContext) -> Str
 /// a free-text string also leaks when it holds a ctx user or host name of 3+ characters as a whole word.
 ///
 /// As landed (Plan 3 rulings): Entra's `S-1-12-1-\d+-\d+-\d+-\d+` is a SID too; a computer name
-/// of 3+ characters as a whole word is a leak in free text and in a path- or URL-shaped string
-/// (`path_mask::is_path_shaped`: it holds `/`, `\` or whitespace), never in a bare single-token
-/// value such as a slug, id or key, which is the rule masking follows (Plan 3 ruling, 2026-12-26;
-/// a [`Keep::Name`] keeps it even when path-shaped); `X:` may also be an admin share
+/// of 3+ characters is a leak as a whole word in free text, and elsewhere only where it stands
+/// as a host (`path_mask::host_spans`: the server of a UNC path or the host of a URL, also
+/// percent-encoded), never in a path component, a URL path or query, or a bare value such as a
+/// slug, id, catalog name or what the user typed, which is the rule masking follows (Plan 3
+/// ruling, 2026-12-26; a [`Keep::Name`] keeps it even in a host position); `X:` may also be an admin share
 /// (`\\pc\c$\Users\<name>`).
 /// "Any spelling" is read after one pass of percent-decoding, any case, with every run of `\`
 /// and `/` read as one `/` (so `\\?\`, `\??\`, `file:///` and doubled separators all match).
@@ -406,6 +407,8 @@ struct Detector {
     pats: Vec<Pat>,
     /// For a HomeHead: the rest of the home's last folder (` -luc`).
     rests: Vec<String>,
+    /// The computer names, for [`crate::path_mask::host_spans`].
+    hosts: Vec<String>,
 }
 
 /// The Users folders Windows itself keeps; they name no person.
@@ -451,6 +454,29 @@ fn normalize(text: &str) -> String {
         out.push(c);
     }
     String::from_utf8_lossy(&out).to_lowercase()
+}
+
+/// `%XX` decoded once (as [`normalize`] does), nothing else changed.
+fn percent_decode_once(text: &str) -> String {
+    if !text.contains('%') {
+        return text.to_string();
+    }
+    let b = text.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A home as the detector reads it: plain (no verbatim prefix), normalized,
@@ -519,12 +545,14 @@ impl Detector {
                 failed: false,
                 pats,
                 rests,
+                hosts: ctx.host_names.clone(),
             },
             Err(_) => Detector {
                 ac: None,
                 failed: true,
                 pats,
                 rests,
+                hosts: ctx.host_names.clone(),
             },
         }
     }
@@ -534,9 +562,15 @@ impl Detector {
         if self.failed {
             return true;
         }
-        // The computer name counts only in free text and in a path- or
-        // URL-shaped string, the rule masking follows.
-        let shaped = crate::path_mask::is_path_shaped(text);
+        // Outside free text the computer name counts only as a UNC server or
+        // a URL host (`path_mask::host_spans`, the rule masking follows), also
+        // when percent-encoded; in free text, as a whole word anywhere.
+        if hosts
+            && !free
+            && !crate::path_mask::host_spans(&percent_decode_once(text), &self.hosts).is_empty()
+        {
+            return true;
+        }
         let n = normalize(text);
         if has_sid(&n) {
             return true;
@@ -561,7 +595,7 @@ impl Detector {
                     !longer && !next(e).is_some_and(is_word_char)
                 }
                 Pat::User => free && whole_word,
-                Pat::Host => hosts && whole_word && (free || shaped),
+                Pat::Host => hosts && free && whole_word,
                 Pat::Users => users_leak(&n, s, e),
             };
             if hit {

@@ -259,8 +259,14 @@ fn the_upload_path_masks_this_devices_home_host_and_account_name() {
         // The account name as a whole path component, outside X:\Users.
         ("node", &[r"D:\alice\mcp\srv.js"], &["D:/~/mcp/srv.js"]),
         ("node", &[r"D:\tools\Alice"], &["D:/tools/~"]),
-        // The computer name.
-        ("node", &[r"C:\srv\PC-ALICE\x.js"], &["C:/srv/<host>/x.js"]),
+        // The computer name in a path component is not a host position
+        // (Plan 3 ruling, 2026-12-26); the discoveries body masks it in args
+        // as a whole word (`mcp_discovery::mask_item_hosts`).
+        (
+            "node",
+            &[r"C:\srv\PC-ALICE\x.js"],
+            &["C:/srv/PC-ALICE/x.js"],
+        ),
         // A --from path value is a path too.
         ("uvx", &[r"--from=D:\alice\pkg"], &["--from=D:/~/pkg"]),
         // Never a longer word, a short name, a package, a flag value or a key.

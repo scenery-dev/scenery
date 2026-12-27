@@ -536,8 +536,8 @@ pub fn redact_args_for_upload(command_basename: &str, args: &[String]) -> Vec<St
 }
 
 /// This device's names in an already masked path `masked` (from `original`):
-/// each home in any spelling becomes `~` and each computer name `<host>`
-/// (`path_mask::mask_paths_with`), and a path component that equals an
+/// each home in any spelling becomes `~` and a computer name standing as a
+/// UNC server or URL host `<host>` (`path_mask::mask_paths_with`), and a path component that equals an
 /// account name of 3 or more characters (whole component, any case) becomes
 /// `~`. Only for a Windows-shaped `original`, or any path on a Windows host:
 /// a Unix path on macOS or Linux is left as the shared rules give it.

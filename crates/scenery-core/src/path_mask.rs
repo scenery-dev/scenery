@@ -64,11 +64,10 @@ pub fn mask_json_in(value: &mut serde_json::Value, home: Option<&Path>) {
 /// `\` or `/`, optional `\\?\`, `\??\` or `\\?\UNC\` prefix) becomes `~` and the rest of that path is
 /// written with `/`; `X:\Users\<name>` or `X:/Users/<name>` (any drive and case) becomes `~`, except
 /// the system folders Public, Default, Default User and All Users (written `C:/Users/Public/...`);
-/// a SID (`S-1-5-21-...` or Entra's `S-1-12-1-...`, see [`mask_sids`]) becomes `<sid>`; and, in a
-/// path- or URL-shaped string ([`is_path_shaped`]: it holds `/`, `\` or whitespace), each
-/// `ctx.host_names` entry of 3+ characters, as a whole word in any case, becomes `<host>` (Plan 3
-/// ruling, 2026-12-26: a bare single-token value, such as a slug, id, name, version or key, keeps
-/// the computer name; free text always has it masked, see [`mask_free_text_with`]). Never touches
+/// a SID (`S-1-5-21-...` or Entra's `S-1-12-1-...`, see [`mask_sids`]) becomes `<sid>`; and each
+/// `ctx.host_names` entry of 3+ characters becomes `<host>` only where it stands as a host
+/// ([`host_spans`]: the server of a UNC path or the host of a URL; Plan 3 ruling, 2026-12-26).
+/// Free text also has it masked as a whole word anywhere ([`mask_free_text_with`]). Never touches
 /// another word that is not inside a path.
 ///
 /// Windows rules: a drive is one ASCII letter, `:` and a separator, with no
@@ -86,19 +85,134 @@ pub fn mask_json_in(value: &mut serde_json::Value, home: Option<&Path>) {
 /// or a quote; a letter and `:` right before it are dropped).
 pub fn mask_paths_with(text: &str, ctx: &MaskContext) -> String {
     let out = mask_paths_no_host(text, ctx);
-    if is_path_shaped(text) {
-        mask_hosts(&out, ctx)
-    } else {
-        out
+    let spans = host_spans(&out, &ctx.host_names);
+    if spans.is_empty() {
+        return out;
     }
+    let mut masked = String::with_capacity(out.len());
+    let mut at = 0;
+    for (s, e) in spans {
+        masked.push_str(&out[at..s]);
+        masked.push_str("<host>");
+        at = e;
+    }
+    masked.push_str(&out[at..]);
+    masked
 }
 
-/// True for a path- or URL-shaped string: it holds `/`, `\` or whitespace.
-/// Only there (and in free text) is the computer name masked: a bare
-/// single-token value is an identity the backend matches exactly (Plan 3
-/// ruling, 2026-12-26). `upload_guard::leaks` uses the same test.
-pub fn is_path_shaped(text: &str) -> bool {
-    text.contains(['/', '\\']) || text.chars().any(char::is_whitespace)
+/// Where one of `hosts` (3+ characters, any case) stands as a host, as byte
+/// ranges of the name: the server of a UNC path (`\\HOST\...`, `//HOST/...`,
+/// `\\?\UNC\HOST\...`, at the start of the text or after whitespace, a
+/// quote, `=`, `,`, `;`, `(`, `[`, `{`, `<`, `>` or `|`) or the host of a URL
+/// (`scheme://[userinfo@]HOST[:port][/...]`), when that host is the name or
+/// starts with it as its first dot-separated label (`pc-alice.corp.example.com`).
+/// A longer name in `hosts` wins (`pc-alice.corp` before `pc-alice`).
+///
+/// This is the one rule for the computer name outside free text (Plan 3
+/// ruling, 2026-12-26): masking, the upload guard and its leak check use it,
+/// so a name in a path component, a URL path or query, or a bare value (a
+/// slug, id, catalog name, or what the user typed) is never touched. The
+/// computer name is the device label IT already sees, so the rule fails
+/// toward keeping identity and user input intact.
+pub fn host_spans(text: &str, hosts: &[String]) -> Vec<(usize, usize)> {
+    let mut names: Vec<String> = Vec::new();
+    for h in hosts.iter().filter(|h| h.chars().count() >= 3) {
+        names.push(h.clone());
+        // A non-ASCII name also stands in a URL in its IDNA (punycode) form.
+        if !h.is_ascii() {
+            if let Some(idna) = url::Url::parse(&format!("http://{h}/"))
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+            {
+                names.push(idna);
+            }
+        }
+    }
+    let b = text.as_bytes();
+    let sep = |c: u8| c == b'\\' || c == b'/';
+    if names.is_empty() || !b.windows(2).any(|w| sep(w[0]) && sep(w[1])) {
+        return Vec::new();
+    }
+    names.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if !(sep(b[i]) && sep(b[i + 1]) && (i == 0 || !sep(b[i - 1]))) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && sep(b[j]) {
+            j += 1;
+        }
+        let url = i >= 1 && b[i - 1] == b':' && scheme_ends_at(b, i - 1);
+        let unc = !url
+            && (i == 0
+                || b[i - 1].is_ascii_whitespace()
+                || matches!(
+                    b[i - 1],
+                    b'"' | b'\'' | b'=' | b',' | b';' | b'(' | b'[' | b'{' | b'<' | b'>' | b'|'
+                ));
+        let start = if url {
+            // userinfo@ before the host, within the authority.
+            let auth_end = text[j..]
+                .find(|c: char| {
+                    matches!(c, '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>')
+                        || c.is_whitespace()
+                })
+                .map_or(text.len(), |k| j + k);
+            text[j..auth_end]
+                .rfind('@')
+                .map_or(Some(j), |k| Some(j + k + 1))
+        } else if unc {
+            unc_server_start(&text[j..]).map(|k| j + k)
+        } else {
+            None
+        };
+        if let Some(h) = start {
+            let host_end = text[h..]
+                .find(|c: char| {
+                    matches!(
+                        c,
+                        '/' | '\\' | '?' | '#' | ':' | '@' | '"' | '\'' | '<' | '>'
+                    ) || c.is_whitespace()
+                })
+                .map_or(text.len(), |k| h + k);
+            let host = &text[h..host_end];
+            for name in &names {
+                if let Some(n) = match_word(host, name) {
+                    if n == host.len() || host.as_bytes()[n] == b'.' {
+                        out.push((h, h + n));
+                        break;
+                    }
+                }
+            }
+        }
+        i = j;
+    }
+    out
+}
+
+/// A URL scheme (`[A-Za-z][A-Za-z0-9+.-]*`) ends right before `b[colon]`.
+fn scheme_ends_at(b: &[u8], colon: usize) -> bool {
+    let mut k = colon;
+    while k > 0 && (b[k - 1].is_ascii_alphanumeric() || matches!(b[k - 1], b'+' | b'.' | b'-')) {
+        k -= 1;
+    }
+    k < colon && b[k].is_ascii_alphabetic()
+}
+
+/// Where the server name starts after a UNC opening `\\`: at once, or after
+/// `?\UNC\`; None for a verbatim drive or device path (`\\?\C:`, `\\.\pipe`).
+fn unc_server_start(rest: &str) -> Option<usize> {
+    let sc = Scan::new(rest);
+    if let Some(n) = sc.match_at(0, r"?\UNC\") {
+        return Some(n);
+    }
+    if rest.starts_with(['?', '.']) {
+        return None;
+    }
+    Some(0)
 }
 
 /// Each computer name of 3+ characters, as a whole word in any case, becomes `<host>`.
@@ -122,7 +236,7 @@ fn mask_paths_no_host(text: &str, ctx: &MaskContext) -> String {
     mask_sids(&out)
 }
 
-/// mask_paths_with, the computer names in any free text (path-shaped or not), then (Windows)
+/// mask_paths_with, the computer names as a whole word anywhere in free text, then (Windows)
 /// each ctx.user_names entry of 3+ characters as a whole word, case-insensitive, becomes `~`.
 ///
 /// "Windows" is [`MaskContext::uses_windows_rules`]: a Unix context never

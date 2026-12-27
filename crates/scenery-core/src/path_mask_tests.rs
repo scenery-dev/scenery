@@ -143,11 +143,11 @@ fn sid_is_masked_in_paths_and_text() {
 
 #[test]
 fn names_are_masked_only_in_free_text() {
-    // The computer name is masked in every string (Plan 3 ruling,
-    // 2026-12-26); the account name only in free text.
+    // Outside free text the computer name is masked only as a host (Plan 3
+    // ruling, 2026-12-26); the account name only in free text.
     assert_eq!(
         mask_paths_with("alice-notes on DESKTOP-7Q2", &win_ctx()),
-        "alice-notes on <host>"
+        "alice-notes on DESKTOP-7Q2"
     );
     assert_eq!(
         mask_free_text_with("failed for alice on DESKTOP-7Q2", &win_ctx()),
@@ -540,8 +540,8 @@ fn entra_and_lowercase_sids_are_masked() {
 
 #[test]
 fn the_computer_name_is_masked_in_paths_and_free_text() {
-    // Plan 3 ruling, 2026-12-26 (narrowed in Task 11 fix round 1): only in a
-    // path- or URL-shaped string or in free text; a bare token keeps it.
+    // Plan 3 ruling, 2026-12-26 (Task 11 fix round 2): only as a UNC server
+    // or URL host, or in free text; anything else keeps it.
     let ctx = win_ctx();
     assert_eq!(
         mask_paths_with(r"\\DESKTOP-7Q2\c$\x", &ctx),
@@ -726,7 +726,8 @@ fn the_name_prefilter_keeps_case_folded_first_letters() {
         ..Default::default()
     };
     assert_eq!(mask_free_text_with("hi \u{212A}im", &ctx), "hi ~");
-    assert_eq!(mask_paths_with("on \u{212A}PC", &ctx), "on <host>");
+    assert_eq!(mask_free_text_with("on \u{212A}PC", &ctx), "on <host>");
+    assert_eq!(mask_paths_with("\\\\\u{212A}PC\\x", &ctx), r"\\<host>\x");
     // A name that starts with the Kelvin sign matches a plain `k`.
     let kelvin = MaskContext {
         homes: vec![r"C:\Users\x".into()],
