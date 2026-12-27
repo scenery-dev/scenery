@@ -521,3 +521,77 @@ fn a_row_whose_id_cannot_be_derived_is_skipped_and_counted() {
     assert!(r.items.is_empty());
     assert_eq!(r.skipped, Some(2));
 }
+
+/// A found MCP server whose name holds this computer's name: the name is the
+/// server's identity, so it goes up as written, comes back the same, and
+/// `sync attention` and the inventory give the item one id.
+#[test]
+fn an_mcp_server_named_after_this_computer_has_one_id_in_attention_and_inventory() {
+    let f = fx();
+    let _home = home_guard(&f);
+    let _ctx = scenery_core::mask_context::MaskContext::set_for_test(
+        scenery_core::mask_context::MaskContext {
+            homes: vec![scenery_core::path_key::stored(&f.home)],
+            user_names: vec![],
+            host_names: vec![
+                "PC-ALICE".to_string(),
+                "pc-alice.corp.example.com".to_string(),
+            ],
+        },
+    );
+    fs::create_dir_all(f.home.join(".cursor")).unwrap();
+    fs::write(
+        f.home.join(".cursor/mcp.json"),
+        r#"{"mcpServers":{
+            "pc-alice":{"command":"npx","args":["-y","one"]},
+            "fs@PC-ALICE":{"command":"npx","args":["-y","two"]},
+            "fs@pc-alice.corp.example.com":{"command":"npx","args":["-y","three"]}}}"#,
+    )
+    .unwrap();
+    let c = db(&f);
+
+    // What this device uploads, echoed back by the server as rejected by IT.
+    let up = scenery_daemon::managed_paths::scan_collect::collect_for_scan(&f.home, true).unwrap();
+    let mcp: Vec<_> = up.items.iter().filter(|i| i.kind == "mcp").collect();
+    assert_eq!(mcp.len(), 3, "{mcp:?}");
+    for i in &mcp {
+        server(
+            &c,
+            "mcp",
+            &i.slug,
+            &i.source_path,
+            "submitted",
+            Some("rejected"),
+        );
+    }
+
+    let att = collect(&c, &f.home, &f.root).unwrap();
+    assert_eq!(att.skipped, None);
+    let want = vec![
+        ("mcp:cursor:fs@PC-ALICE".to_string(), "rejected"),
+        (
+            "mcp:cursor:fs@pc-alice.corp.example.com".to_string(),
+            "rejected",
+        ),
+        ("mcp:cursor:pc-alice".to_string(), "rejected"),
+    ];
+    assert_eq!(pairs(&att), want);
+    let names: Vec<&str> = att.items.iter().map(|i| i.name.as_str()).collect();
+    assert!(names.contains(&"pc-alice"), "{names:?}");
+
+    let inv = scenery_daemon::managed_paths::inventory::collect_with_sync(
+        &f.home,
+        Some(f.root.join("state.db").as_std_path()),
+        time::OffsetDateTime::UNIX_EPOCH,
+        true,
+    )
+    .unwrap();
+    let mut listed: Vec<(String, &'static str)> = inv
+        .items
+        .iter()
+        .filter(|i| i.kind == "mcp")
+        .map(|i| (i.id.clone(), i.sync.as_ref().map_or("none", |s| s.state)))
+        .collect();
+    listed.sort();
+    assert_eq!(listed, want, "the inventory names and reads them the same");
+}

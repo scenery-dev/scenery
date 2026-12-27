@@ -1165,12 +1165,20 @@ struct Posted {
 /// Copy of `items` for the wire: `source_path` and `detail` strings carry no
 /// local user name. The runner keeps its own absolute copy (the backend only
 /// stores, dedupes and echoes the path, never opens it).
+///
+/// An MCP item already has the computer name masked field by field
+/// (`mcp_discovery::mask_item_hosts`), in every field but the server's name,
+/// which is its identity and goes up as written: its strings are masked here
+/// with no computer name in the context, so the name is not masked after all.
 pub(crate) fn masked_for_upload(items: &[DiscoveryItem]) -> Vec<DiscoveryItem> {
+    let ctx = scenery_core::mask_context::MaskContext::current();
+    let names = mcp_discovery::name_context(&ctx);
     let mut out = items.to_vec();
     for item in &mut out {
-        item.source_path = scenery_core::path_mask::mask_user_paths(&item.source_path);
+        let ctx = if item.kind == "mcp" { &names } else { &*ctx };
+        item.source_path = scenery_core::path_mask::mask_paths_with(&item.source_path, ctx);
         if let Some(d) = item.detail.as_mut() {
-            scenery_core::path_mask::mask_json(d);
+            scenery_core::path_mask::mask_json_with(d, ctx);
         }
     }
     out

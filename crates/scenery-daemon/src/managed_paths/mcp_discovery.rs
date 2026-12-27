@@ -78,7 +78,7 @@ use scenery_mcp::{
     ownership::{is_runner_written_mcp_entry, RunnerEntryRecords},
     setup::{read_all_mcp_entries, ClientConfig},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
@@ -89,7 +89,7 @@ use tracing::warn;
 /// **Allowlist, not denylist** — see the module-level privacy doc. Every
 /// field here is safe to transmit by construction: there is no field that
 /// carries a raw `args`/`env` value or a full `url`/`command` path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpDiscoveryDetail {
     pub client_name: String,
     pub server_key: String,
@@ -275,6 +275,8 @@ fn collect_mcp_entries(
     // key is the user's.
     let owned = super::local::market_owned_config_entries(conn);
     let http_port = recorded_http_port(conn);
+    // Set for what is uploaded, not for the local inventory view.
+    let upload_ctx = (!keep_all).then(scenery_core::mask_context::MaskContext::current);
 
     for client in clients {
         if !client.config_path.exists() {
@@ -315,7 +317,13 @@ fn collect_mcp_entries(
             let detail = build_detail(client, &entry.key, &entry.value, include_args);
             let canonical_hash = hex_sha256_of(&detail);
 
-            let masked_config_path = mask_home_dir(&client.config_path.display().to_string());
+            // The config file's path is not the server's name: in an upload
+            // the computer name in it is masked like anywhere else.
+            let mut masked_config_path = mask_home_dir(&client.config_path.display().to_string());
+            if let Some(ctx) = &upload_ctx {
+                masked_config_path =
+                    super::mcp_args::mask_host_words(&masked_config_path, &ctx.host_names);
+            }
 
             let mut item = McpDiscoveryItem {
                 kind: "mcp".to_string(),
@@ -340,12 +348,9 @@ fn collect_mcp_entries(
                 db_managed,
             };
             // What is uploaded (not the local inventory view) has this
-            // computer's names masked, in every field, in one place.
-            if !keep_all {
-                mask_item_hosts(
-                    &mut item,
-                    &scenery_core::mask_context::MaskContext::current().host_names,
-                );
+            // computer's names masked in every field but the server's name.
+            if let Some(ctx) = &upload_ctx {
+                mask_item_hosts(&mut item, &ctx.host_names);
             }
             items.push(item);
         }
@@ -354,14 +359,23 @@ fn collect_mcp_entries(
     items
 }
 
-/// The ONE place the computer name is masked in an MCP upload: each of
-/// `hosts` (3+ characters, whole word, any case, also in IDNA form) becomes
-/// `<host>` in every string field of `item` that derives from the client
-/// config: `slug`, `source_path`, and in `detail` the client name, server key,
-/// `command`, `command_basename`, `package_identifier`, every `package` field,
-/// `args`, `url`, `env_keys` and `header_keys`. `transport` and `source_kind`
-/// are fixed words and `arg_count` a number. The hash is recomputed over the
-/// masked detail, so it is the hash of what is uploaded.
+/// Where the computer name is masked in an MCP upload: each of `hosts` (3+
+/// characters, whole word, any case, also in IDNA form) becomes `<host>` in
+/// every string of `detail` that derives from the client config, EXCEPT the
+/// server's name: the client name, `command`, `command_basename`,
+/// `package_identifier`, every `package` field, `args`, `url`, `env_keys` and
+/// `header_keys`. `transport` and `source_kind` are fixed words and
+/// `arg_count` a number. The hash is recomputed over the masked detail.
+///
+/// The server's name is its identity and is uploaded as the user wrote it
+/// (owner ruling 2026-12-26, as for the account name inside a tool's name):
+/// `slug` (`<client>:<key>`), `detail.server_key` and the `#<key>` end of
+/// `source_path` keep the computer name. The backend keys a discovery row by
+/// `source_path` and gives `slug` back, from which `sync attention` builds the
+/// id the inventory uses; masked, a server named `pc-alice` on PC-ALICE came
+/// back as `<host>`, and `fs@PC-ALICE` and `fs@pc-alice.corp.example.com`
+/// became one row. The config file's path before the `#` is masked where
+/// `source_path` is built (`collect_mcp_entries`).
 pub(super) fn mask_item_hosts(item: &mut McpDiscoveryItem, hosts: &[String]) {
     if hosts.is_empty() {
         return;
@@ -372,11 +386,8 @@ pub(super) fn mask_item_hosts(item: &mut McpDiscoveryItem, hosts: &[String]) {
             *s = super::mcp_args::mask_host_words(s, hosts);
         }
     };
-    m(&mut item.slug);
-    m(&mut item.source_path);
     let d = &mut item.detail;
     m(&mut d.client_name);
-    m(&mut d.server_key);
     mo(&mut d.command);
     mo(&mut d.command_basename);
     mo(&mut d.package_identifier);
@@ -392,6 +403,96 @@ pub(super) fn mask_item_hosts(item: &mut McpDiscoveryItem, hosts: &[String]) {
     d.env_keys.iter_mut().for_each(m);
     d.header_keys.iter_mut().for_each(m);
     item.canonical_hash = hex_sha256_of(&item.detail);
+}
+
+/// `ctx` with no computer name: the masking a server's own name gets (homes
+/// and SIDs as everywhere, the computer name kept).
+pub(crate) fn name_context(
+    ctx: &scenery_core::mask_context::MaskContext,
+) -> scenery_core::mask_context::MaskContext {
+    scenery_core::mask_context::MaskContext {
+        host_names: Vec::new(),
+        ..ctx.clone()
+    }
+}
+
+/// How the local `<config path>#<key>` of an MCP entry reads in an upload,
+/// and so in the server's rows (`discovery_status.source_path`): the path
+/// masked like any path, the key after the last `#<key>` with the computer
+/// name kept (see [`mask_item_hosts`]). With no computer name in the context
+/// (macOS, Linux) this is `path_mask::mask_user_paths` exactly.
+pub(crate) fn wire_source_path(local: &str, key: &str) -> String {
+    let ctx = scenery_core::mask_context::MaskContext::current();
+    let names = name_context(&ctx);
+    let masked = scenery_core::path_mask::mask_paths_with(local, &names);
+    let masked_key = scenery_core::path_mask::mask_paths_with(key, &names);
+    let split = masked
+        .strip_suffix(masked_key.as_str())
+        .and_then(|config| config.strip_suffix('#'))
+        .map(|config| (config, masked_key.as_str()))
+        .or_else(|| masked.rsplit_once('#'));
+    match split {
+        Some((config, key)) => format!(
+            "{}#{key}",
+            super::mcp_args::mask_host_words(config, &ctx.host_names)
+        ),
+        None => super::mcp_args::mask_host_words(&masked, &ctx.host_names),
+    }
+}
+
+/// The computer name masked in a SAVED upload item (`scenery scan
+/// --from-file` re-posts a report another build may have written), by the
+/// rule of [`mask_item_hosts`]: every string of `detail` but `server_key`,
+/// the config path of `source_path`, and any other member a file may carry;
+/// `slug` is left as it is.
+pub fn mask_saved_item_hosts(item: &mut serde_json::Value, hosts: &[String]) {
+    if hosts.is_empty() {
+        return;
+    }
+    let key = item
+        .pointer("/detail/server_key")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let Some(members) = item.as_object_mut() else {
+        return;
+    };
+    for (name, value) in members.iter_mut() {
+        match (name.as_str(), value) {
+            ("slug" | "source_path", _) => {}
+            ("detail", serde_json::Value::Object(detail)) => {
+                for (name, value) in detail.iter_mut() {
+                    if name != "server_key" {
+                        super::mcp_args::mask_host_words_in_json(value, hosts);
+                    }
+                }
+            }
+            (_, value) => super::mcp_args::mask_host_words_in_json(value, hosts),
+        }
+    }
+    if let Some(serde_json::Value::String(path)) = item.get_mut("source_path") {
+        let split = key
+            .as_deref()
+            .and_then(|k| path.strip_suffix(k)?.strip_suffix('#').map(|c| (c, k)))
+            .or_else(|| path.rsplit_once('#'));
+        *path = match split {
+            Some((config, key)) => {
+                format!("{}#{key}", super::mcp_args::mask_host_words(config, hosts))
+            }
+            None => super::mcp_args::mask_host_words(path, hosts),
+        };
+    }
+}
+
+/// The `canonical_hash` of a saved upload item's `detail`: the hash the
+/// daemon computes for the same detail when it has the shape this build
+/// writes, else the SHA-256 of the JSON as serde_json writes it.
+pub fn saved_detail_hash(detail: &serde_json::Value) -> String {
+    match serde_json::from_value::<McpDiscoveryDetail>(detail.clone()) {
+        Ok(d) => hex_sha256_of(&d),
+        Err(_) => hex::encode(Sha256::digest(
+            serde_json::to_vec(detail).unwrap_or_default(),
+        )),
+    }
 }
 
 /// True when Scenery itself installed the entry at `virtual_path` (see rule 2
@@ -2606,20 +2707,20 @@ mod tests {
         let items = collect_mcp_discoveries_in(&conn, &[client], true);
         assert_eq!(items.len(), 8);
         for item in &items {
-            let body = serde_json::to_string(item).unwrap().to_lowercase();
+            // The server's own name (slug, server key, the key after `#` in
+            // the source path) is identity and is uploaded as written; every
+            // other field has the computer name masked.
+            let mut rest = item.clone();
+            rest.slug = String::new();
+            rest.source_path = String::new();
+            rest.detail.server_key = String::new();
+            let body = serde_json::to_string(&rest).unwrap().to_lowercase();
             let without_tools = body.replace("pc-alice-tools", "");
             assert!(!without_tools.contains("pc-alice"), "{body}");
             assert!(!body.contains("büro-pc"), "{body}");
             assert!(!body.contains("xn--bro-pc"), "{body}");
         }
-        let by_key = |k: &str| {
-            items
-                .iter()
-                .find(|i| {
-                    i.detail.server_key == k || i.detail.server_key == "<host>" && k == "pc-alice"
-                })
-                .unwrap()
-        };
+        let by_key = |k: &str| items.iter().find(|i| i.detail.server_key == k).unwrap();
         let docker = by_key("docker-local");
         assert_eq!(
             docker.detail.args.as_deref(),
@@ -2645,6 +2746,123 @@ mod tests {
             by_key("tools").detail.args.as_deref(),
             Some(&["-y".to_string(), "pc-alice-tools".to_string()][..])
         );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// A Cursor config, in a folder named after the computer, whose server
+    /// keys spell the computer's name three ways.
+    fn host_named_servers(label: &str) -> (PathBuf, ClientConfig) {
+        let tmp = temp_root(label);
+        let client = write_json_client(
+            &tmp.join("PC-ALICE"),
+            "Cursor",
+            "mcpServers",
+            serde_json::json!({
+                "pc-alice": {"command": "pc-alice.exe", "args": ["http://PC-ALICE:3000/mcp"]},
+                "fs@PC-ALICE": {"command": "npx", "args": ["-y", "pkg-one"]},
+                "fs@pc-alice.corp.example.com": {"command": "npx", "args": ["-y", "pkg-two"]}
+            }),
+        );
+        (tmp, client)
+    }
+
+    fn host_context() -> scenery_core::mask_context::MaskTestGuard {
+        scenery_core::mask_context::MaskContext::set_for_test(
+            scenery_core::mask_context::MaskContext {
+                homes: vec![],
+                user_names: vec![],
+                host_names: vec![
+                    "PC-ALICE".to_string(),
+                    "pc-alice.corp.example.com".to_string(),
+                ],
+            },
+        )
+    }
+
+    const HOST_KEYS: [&str; 3] = ["pc-alice", "fs@PC-ALICE", "fs@pc-alice.corp.example.com"];
+
+    #[test]
+    fn a_server_name_holding_the_computer_name_is_uploaded_as_written() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _ctx = host_context();
+        let (tmp, client) = host_named_servers("host-identity");
+        let (state, _guard) = temp_state();
+        let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+        let items = collect_mcp_discoveries_in(&conn, &[client], true);
+        assert_eq!(items.len(), 3);
+        // The body the daemon posts.
+        let wire = crate::managed_paths::discoveries::masked_for_upload(
+            &items
+                .iter()
+                .cloned()
+                .map(crate::managed_paths::discoveries::mcp_item_to_discovery_item)
+                .collect::<Vec<_>>(),
+        );
+        let mut paths = std::collections::BTreeSet::new();
+        for key in HOST_KEYS {
+            let item = wire
+                .iter()
+                .find(|i| i.slug == format!("Cursor:{key}"))
+                .unwrap_or_else(|| panic!("no item with the slug Cursor:{key}: {wire:?}"));
+            let detail = item.detail.as_ref().unwrap();
+            assert_eq!(detail["server_key"], key);
+            let (config, entry) = item.source_path.rsplit_once('#').unwrap();
+            assert_eq!(entry, key, "{}", item.source_path);
+            // The config file's own path is not identity: masked.
+            let config = config.replace('\\', "/");
+            assert!(config.ends_with("/<host>/config.json"), "{config}");
+            assert!(!config.to_lowercase().contains("pc-alice"), "{config}");
+            paths.insert(item.source_path.clone());
+        }
+        assert_eq!(paths.len(), 3, "one backend row per server: {paths:?}");
+        // Everything that is not the name stays masked.
+        let named = wire.iter().find(|i| i.slug == "Cursor:pc-alice").unwrap();
+        let detail = named.detail.as_ref().unwrap();
+        assert_eq!(detail["command_basename"], "<host>.exe");
+        assert_eq!(detail["command"], "<host>.exe");
+        assert_eq!(detail["args"][0], "http://<host>:3000");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_sync_view_finds_the_row_of_a_server_named_after_the_computer() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _ctx = host_context();
+        let (tmp, client) = host_named_servers("host-sync-view");
+        let (state, _guard) = temp_state();
+        let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+        // What goes up...
+        let wire = crate::managed_paths::discoveries::masked_for_upload(
+            &collect_mcp_discoveries_in(&conn, std::slice::from_ref(&client), true)
+                .into_iter()
+                .map(crate::managed_paths::discoveries::mcp_item_to_discovery_item)
+                .collect::<Vec<_>>(),
+        );
+        // ...comes back as the server's row for it.
+        for (n, item) in wire.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO discovery_status (kind, slug, source_path, discovery_id, status, \
+                 request_status, fetched_at) VALUES ('mcp', ?1, ?2, ?3, 'submitted', 'rejected', 1)",
+                rusqlite::params![item.slug, item.source_path, format!("d-{n}")],
+            )
+            .unwrap();
+        }
+        // The inventory asks by the local (unmasked) path and key.
+        let local = collect_mcp_inventory_in(&conn, &[client]);
+        assert_eq!(local.len(), 3);
+        let mut found = std::collections::BTreeSet::new();
+        for item in &local {
+            let view = crate::managed_paths::sync_view::for_item(
+                &conn,
+                "mcp",
+                &item.detail.server_key,
+                std::path::Path::new(&item.source_path),
+            )
+            .unwrap();
+            assert_eq!(view.state, "rejected", "{}", item.source_path);
+            found.insert(view.discovery_id.clone().unwrap());
+        }
+        assert_eq!(found.len(), 3, "each server finds its own row: {found:?}");
         let _ = fs::remove_dir_all(&tmp);
     }
 

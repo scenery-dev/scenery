@@ -393,3 +393,97 @@ fn an_ambiguous_command_is_flagged_and_keeps_every_word_as_an_extra() {
         assert!(!split_command_full(c).ambiguous, "{c}");
     }
 }
+
+/// The invariant for an unquoted Windows command: its uploaded name is one
+/// file name (no whitespace, no separator, no `=`, no `:`, no leading `-`),
+/// or there is no command at all.
+#[test]
+fn an_unquoted_windows_command_uploads_one_plain_file_name_or_no_command() {
+    let commands = [
+        r"C:\Program Files\Mail\send alice@example.com",
+        r"C:\Program Files\App\run hunter2 api.example.com",
+        r"C:\Program Files\App\run hunter2 x.exe",
+        r"C:\Program Files\App\app hunter2 server.exe",
+        r"C:\Program Files\My App\My App.exe",
+        r"C:\Program Files\a.exe.config\b c.exe",
+        r"C:\ProgramData\..\tools\run TOKEN hunter2 api.example.com",
+        r"C:\ProgramData\..\Users\Alice Smith\t.exe",
+        r"C:\Program Files\nodejs\node.exe --x",
+        r"C:\Program Files\App\tool.com --x",
+        r"C:\Program Files (x86)\Mail\send.exe alice@example.com",
+        r"C:\Users\Alice",
+        r"C:\Users\Alice --stdio",
+        r"C:\Users\Jean -Luc\tool",
+        r"C:\tools\TOKEN=hunter2",
+        r"C:\tools\run:hunter2 --x",
+        r"C:\tools\x\ --y",
+        r"C:\",
+        r"C:\ foo",
+        r"C:\tools\run --token abc.com",
+        r"C:\DOS\edit.com notes",
+        r"D:\Profiles\Alice Smith\bin\tool --stdio",
+        "C:\\Program\tFiles\\App\\run\thunter2\tx.exe",
+    ];
+    for command in commands {
+        let split = split_command_full(command);
+        if split.ambiguous {
+            assert!(split.exe.is_empty(), "{command}");
+            assert_eq!(
+                split.extras.len(),
+                command.split_whitespace().count(),
+                "{command}: one extra per word"
+            );
+            continue;
+        }
+        let base = super::super::mcp_discovery::command_basename_of(&split.exe);
+        assert!(!base.is_empty(), "{command}");
+        assert!(
+            !base.contains(|c: char| c.is_whitespace() || "=:\\/".contains(c)),
+            "{command}: {base}"
+        );
+        assert!(!base.starts_with('-'), "{command}: {base}");
+    }
+    // The two inputs of re-review 3, the accepted costs and what still works.
+    let name = |command: &str| {
+        let split = split_command_full(command);
+        (!split.ambiguous).then(|| super::super::mcp_discovery::command_basename_of(&split.exe))
+    };
+    assert_eq!(name(r"C:\Program Files\Mail\send alice@example.com"), None);
+    assert_eq!(
+        name(r"C:\Program Files\App\run hunter2 api.example.com"),
+        None
+    );
+    assert_eq!(name(r"C:\Program Files\App\run hunter2 x.exe"), None);
+    assert_eq!(name(r"C:\Program Files\My App\My App.exe"), None);
+    assert_eq!(name(r"C:\Users\Alice --stdio"), None);
+    assert_eq!(
+        name(r"C:\Program Files\nodejs\node.exe --x").as_deref(),
+        Some("node.exe")
+    );
+    assert_eq!(
+        name(r"C:\ProgramData\..\Users\Alice Smith\t.exe").as_deref(),
+        Some("t.exe")
+    );
+    assert_eq!(name(r"C:\DOS\edit.com notes").as_deref(), Some("edit.com"));
+}
+
+/// A colon is illegal in a Windows file name: after the drive it is a switch
+/// value, a stream name or a secret, never part of a path worth showing.
+#[test]
+fn a_windows_path_argument_with_a_second_colon_is_redacted() {
+    let args: Vec<String> = [
+        r"C:\token:hunter2",
+        "c:/token:hunter2",
+        r"\\?\C:\x\y:z",
+        r"C:\Users\alice\notes.txt:secret",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert_eq!(redact_args("node", &args), vec![REDACTED; 4]);
+    // One colon, the drive's, is a path.
+    assert_eq!(
+        redact_args("node", &[r"C:\tools\x.js".to_string()]),
+        vec!["C:/tools/x.js"]
+    );
+}

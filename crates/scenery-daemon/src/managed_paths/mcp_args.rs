@@ -529,8 +529,8 @@ pub fn mask_secret_text(text: &str) -> String {
 /// shape (any argument on a Windows host) also has this device's names
 /// masked ([`mask_path_for_device`], with [`MaskContext::current`]).
 ///
-/// The computer name is masked in every field of the upload body in one
-/// place, `mcp_discovery::mask_item_hosts`, not here.
+/// The computer name is masked in the upload body in one place,
+/// `mcp_discovery::mask_item_hosts`, not here.
 pub fn redact_args_for_upload(command_basename: &str, args: &[String]) -> Vec<String> {
     redact_args_with(command_basename, args, Some(&MaskContext::current()))
 }
@@ -576,10 +576,13 @@ fn windows_switch(a: &str) -> Option<(&str, char, &str)> {
 
 /// A Windows path argument. `<redacted>` whenever its Unix spelling (see
 /// [`unix_spelling`]) would be redacted by the Unix rule (high-entropy, judged
-/// on the raw text before any masking), or when any one of its raw `\\` or
-/// `/` segments is high-entropy; otherwise masked.
+/// on the raw text before any masking), when any one of its raw `\\` or
+/// `/` segments is high-entropy, or when it holds a `:` after the drive's
+/// (illegal in a Windows file name, so what follows it is a switch value, a
+/// stream name or a secret: `C:\token:hunter2`); otherwise masked.
 fn mask_windows_value(a: &str, ctx: Option<&MaskContext>) -> String {
-    if high_entropy(&unix_spelling(a)) || a.split(['\\', '/']).any(high_entropy) {
+    let unix = unix_spelling(a);
+    if unix.contains(':') || high_entropy(&unix) || a.split(['\\', '/']).any(high_entropy) {
         return REDACTED.to_string();
     }
     let masked = mask_path(a);
@@ -606,8 +609,8 @@ fn unix_spelling(a: &str) -> String {
 }
 
 /// [`mask_host_words`] over every string in `value` (object keys left as
-/// they are), for a saved MCP upload item `scenery scan --from-file` re-posts.
-pub fn mask_host_words_in_json(value: &mut serde_json::Value, hosts: &[String]) {
+/// they are).
+pub(super) fn mask_host_words_in_json(value: &mut serde_json::Value, hosts: &[String]) {
     match value {
         serde_json::Value::String(s) => *s = mask_host_words(s, hosts),
         serde_json::Value::Array(a) => a.iter_mut().for_each(|v| mask_host_words_in_json(v, hosts)),
@@ -838,10 +841,11 @@ fn is_env_assignment(w: &str) -> bool {
 ///
 /// A quoted Windows path (`"C:\Program Files\...\node.exe" srv.js`) is the
 /// executable. An UNQUOTED command whose first word is a Windows path (not a
-/// `//` one): see [`take_executable`]; when it is ambiguous the result has no
-/// executable and every word of the command (assignments included) is kept as
-/// an extra, for the caller to upload as `<redacted>` each. An executable
-/// whose file name holds a word starting with `-` is never used.
+/// `//` one): see [`take_executable`]. When a Windows command is ambiguous the
+/// result has no executable and every word of the command (assignments
+/// included) is kept as an extra, for the caller to upload as `<redacted>`
+/// each. An executable whose file name holds a word starting with `-` is
+/// never used.
 pub fn split_command(command: &str) -> (String, Vec<String>) {
     let split = split_command_full(command);
     (split.exe, split.extras)
@@ -853,9 +857,9 @@ pub struct SplitCommand {
     /// The executable; empty when there is no usable one.
     pub exe: String,
     pub extras: Vec<String>,
-    /// An unquoted Windows command whose program cannot be told from its
-    /// arguments: `exe` is empty and the caller uploads every word of the
-    /// command and every arg as `<redacted>`.
+    /// A Windows command whose program cannot be told from its arguments, or
+    /// whose file name cannot be shown: `exe` is empty and the caller uploads
+    /// every word of the command and every arg as `<redacted>`.
     pub ambiguous: bool,
 }
 
@@ -912,16 +916,49 @@ fn next_word(s: &str) -> (&str, &str) {
     s.split_at(end)
 }
 
+/// What ends a join across spaces. Not `.com`: a joined word ending in it is
+/// far more often a host name or an email address than a program.
+const JOIN_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat"];
+
+/// What makes the first word alone the program.
 const PROGRAM_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 
-fn ends_in_program(w: &str) -> bool {
+fn ends_in(w: &str, extensions: &[&str]) -> bool {
     let lower = w.to_ascii_lowercase();
-    PROGRAM_EXTENSIONS.iter().any(|e| lower.ends_with(e))
+    extensions.iter().any(|e| lower.ends_with(e))
+}
+
+/// The text after the last `\\` or `/` of a Windows path.
+fn windows_file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// Can the file name of the Windows path `exe` be shown as a command? Not
+/// when there is none (`C:\tools\`, `C:\x\..`), when it holds `=`, when the
+/// path holds a `:` after the drive's (illegal in a file name, so it is a
+/// switch or a secret), or when the path is a person's home folder itself
+/// (`C:\Users\Alice`, this device's own home): its last segment is then the
+/// account name, not a program.
+fn windows_exe_usable(exe: &str) -> bool {
+    let name = windows_file_name(exe);
+    let home = mask_path(exe);
+    !(name.is_empty() || name == "." || name == "..")
+        && !name.contains('=')
+        && !unix_spelling(exe).contains(':')
+        && home.trim_end_matches('/') != "~"
 }
 
 /// `words` start under `<drive>:\Program Files`, `<drive>:\Program Files (x86)`
 /// or `<drive>:\ProgramData` (any case, either separator), the folders where a
 /// program's path holds spaces by design.
+///
+/// A test on the RAW words, nothing normalised: the first word is `X:` and
+/// one separator, then exactly `Program` (the second word then starts with
+/// `Files` and a separator, or is exactly `Files` and the third starts with
+/// `(x86)` and a separator), or starts with `ProgramData` and a separator.
+/// So `\\?\C:\Program Files\...` and `C:\\Program Files\...` are not under a
+/// root (ambiguous), and `C:\ProgramData\..\x y\t.exe` is: whatever the
+/// folders are, only the file name is uploaded.
 fn under_program_root(words: &[&str]) -> bool {
     let is_sep = |c: char| c == '\\' || c == '/';
     let Some(first) = words.first() else {
@@ -961,33 +998,53 @@ fn under_program_root(words: &[&str]) -> bool {
 }
 
 /// The executable at the start of `s` and the text after it (see
-/// [`split_command`]). `None`: an ambiguous unquoted Windows command.
+/// [`split_command`]). `None`: an ambiguous Windows command.
+///
+/// What a Windows command may upload is ONE FILE NAME: the text after the
+/// last `\` or `/` of the executable's path. Folder names never leave the
+/// device, so a space is accepted only inside them.
 ///
 /// Unquoted, with a Windows path (not a `//` one) as the first word:
 /// - the first word is the executable when it ends in `.exe`, `.cmd`, `.bat`
 ///   or `.com`, when it is the last word, or when the next word starts with
 ///   `-` or `/` or starts a new path (`X:\`, `X:/`, `\\`, `//`);
 /// - otherwise words are joined across spaces only when the first words lie
-///   under `X:\Program Files`, `X:\Program Files (x86)` or `X:\ProgramData`:
-///   up to the first word that ends in a program extension, no joined word
-///   holding `=` or starting with `-` (or `/`, or a new path);
+///   under `X:\Program Files`, `X:\Program Files (x86)` or `X:\ProgramData`
+///   (a test on the raw words, see [`under_program_root`]): up to the first
+///   word that ends in `.exe`, `.cmd` or `.bat` (not `.com`), no joined word
+///   holding `=` or starting with `-` (or `/`, or a new path), and the joined
+///   path's file name holding no whitespace
+///   (`C:\Program Files\App\run hunter2 x.exe` would name the program
+///   `run hunter2 x.exe`);
 /// - anything else is ambiguous (`None`): a word may be part of an account
 ///   name or a secret.
 ///
+/// Quoted or not, a Windows executable that [`windows_exe_usable`] refuses is
+/// ambiguous too.
+///
 /// Whitespace of any kind (tabs too) separates words.
 fn take_executable(s: &str) -> Option<(&str, &str)> {
-    // `//...` stays a Unix command here, split as before.
-    let windows_exe = |w: &str| windows_path(w).is_some() && !w.starts_with("//");
+    let found = find_executable(s)?;
+    (!is_windows_exe(found.0) || windows_exe_usable(found.0)).then_some(found)
+}
+
+/// A Windows path that is read as a Windows executable. `//...` stays a Unix
+/// command, split as before.
+fn is_windows_exe(w: &str) -> bool {
+    windows_path(w).is_some() && !w.starts_with("//")
+}
+
+fn find_executable(s: &str) -> Option<(&str, &str)> {
     if let Some(inner) = s.strip_prefix('"') {
         if let Some(close) = inner.find('"') {
             let path = &inner[..close];
-            if windows_exe(path) {
+            if is_windows_exe(path) {
                 return Some((path, &inner[close + 1..]));
             }
         }
     }
     let (word, after) = next_word(s);
-    if !windows_exe(word) || after.trim().is_empty() || ends_in_program(word) {
+    if !is_windows_exe(word) || after.trim().is_empty() || ends_in(word, PROGRAM_EXTENSIONS) {
         return Some((word, after));
     }
     let words: Vec<&str> = s.split_whitespace().collect();
@@ -1010,14 +1067,17 @@ fn take_executable(s: &str) -> Option<(&str, &str)> {
             return None;
         }
         end += skip + w.len();
-        if ends_in_program(w) {
-            return Some((&s[..end], &s[end..]));
+        if ends_in(w, JOIN_EXTENSIONS) {
+            let joined = &s[..end];
+            // Only folder names may hold a space: they are never uploaded.
+            let plain = !windows_file_name(joined).contains(char::is_whitespace);
+            return plain.then_some((joined, &s[end..]));
         }
     }
 }
 
 /// Public package a launcher invocation names, split for the registry fetch.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackageRef {
     /// `npm` | `pypi` | `docker`
     pub ecosystem: String,

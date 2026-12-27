@@ -320,7 +320,7 @@ fn scan_skips_with_an_agent_and_says_it_is_installed() {
 }
 
 #[test]
-fn a_saved_report_has_the_computer_name_masked_in_every_mcp_field() {
+fn a_saved_report_has_the_computer_name_masked_in_every_mcp_field_but_the_name() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let _ctx = scenery_core::mask_context::MaskContext::set_for_test(
         scenery_core::mask_context::MaskContext {
@@ -329,19 +329,52 @@ fn a_saved_report_has_the_computer_name_masked_in_every_mcp_field() {
             host_names: vec!["PC-ALICE".to_string()],
         },
     );
-    let mut report = serde_json::json!({"items": [{
-        "kind": "mcp",
-        "slug": "Cursor:pc-alice",
-        "source_path": "~/.cursor/mcp.json#pc-alice",
-        "detail": {
-            "command_basename": "docker",
-            "args": ["run", "pc-alice:5000/mcp/img"],
-            "package_identifier": "pc-alice:5000/mcp/img",
-            "package": {"ecosystem": "oci", "name": "pc-alice:5000/mcp/img"},
-            "url": "http://PC-ALICE:3000"
-        }
-    }]});
+    let detail = serde_json::json!({
+        "client_name": "Cursor",
+        "server_key": "pc-alice",
+        "transport": "stdio",
+        "command_basename": "docker",
+        "package_identifier": "pc-alice:5000/mcp/img",
+        "url": "http://PC-ALICE:3000",
+        "env_keys": ["PC-ALICE"],
+        "header_keys": [],
+        "arg_count": 2,
+        "command": "docker",
+        "args": ["run", "pc-alice:5000/mcp/img"],
+        "source_kind": "public_package",
+        "package": {"ecosystem": "docker", "name": "pc-alice:5000/mcp/img", "version": null}
+    });
+    let stale = "0".repeat(64);
+    let mut report = serde_json::json!({"items": [
+        {"kind": "mcp", "slug": "Cursor:pc-alice",
+         "source_path": "D:/PC-ALICE/cursor/mcp.json#pc-alice",
+         "canonical_hash": stale, "detail": detail},
+        {"kind": "mcp", "slug": "Cursor:plain", "source_path": "~/.cursor/mcp.json#plain",
+         "canonical_hash": stale,
+         "detail": {"server_key": "plain", "command_basename": "npx", "args": ["-y", "pkg"]}}
+    ]});
     super::from_file::redact_items(&mut report);
-    let text = report.to_string().to_lowercase();
+    let item = &report["items"][0];
+    // The server's name is its identity: uploaded as written.
+    assert_eq!(item["slug"], "Cursor:pc-alice");
+    assert_eq!(item["detail"]["server_key"], "pc-alice");
+    assert_eq!(item["source_path"], "D:/<host>/cursor/mcp.json#pc-alice");
+    // Nothing else holds the computer name.
+    let mut rest = item.clone();
+    rest["slug"] = "".into();
+    rest["source_path"] = "".into();
+    rest["detail"]["server_key"] = "".into();
+    let text = rest.to_string().to_lowercase();
     assert!(!text.contains("pc-alice"), "{text}");
+    // The hash is the hash of the masked detail, the one the daemon sends
+    // for the same server.
+    let masked: scenery_daemon::managed_paths::McpDiscoveryDetail =
+        serde_json::from_value(item["detail"].clone()).unwrap();
+    let want = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+        serde_json::to_vec(&masked).unwrap(),
+    ));
+    assert_eq!(item["canonical_hash"], want.as_str());
+    assert_ne!(item["canonical_hash"], stale.as_str());
+    // A detail the masking did not change keeps its saved hash.
+    assert_eq!(report["items"][1]["canonical_hash"], stale.as_str());
 }

@@ -89,7 +89,13 @@ fn found<T>(r: rusqlite::Result<T>) -> Result<Option<T>> {
 /// Any read error is returned: the caller must then show no state at all.
 pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> Result<SyncView> {
     let raw = source_path.to_string_lossy().into_owned();
-    let masked = scenery_core::path_mask::mask_user_paths(&raw);
+    // The form the upload gave the path, which the server's rows carry. An
+    // MCP server's own name keeps the computer name there.
+    let masked = if kind == "mcp" {
+        super::mcp_discovery::wire_source_path(&raw, slug)
+    } else {
+        scenery_core::path_mask::mask_user_paths(&raw)
+    };
     // The same item can be recorded under its link or its real path. The
     // attempt and marker tables keep paths in `path_key::stored` form.
     let stored = scenery_core::path_key::stored(source_path);
