@@ -2,6 +2,7 @@
 
 use crate::http::SendTrackedExt;
 use crate::state::AppState;
+use crate::upload_guard::GuardedJsonExt;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -255,7 +256,7 @@ pub fn submit_mcp_request(
     let resp = client
         .post(&url)
         .bearer_auth(auth_token)
-        .json(&body)
+        .guarded_json("MCP access request", &body)
         .send_tracked()
         .with_context(|| format!("failed to reach registry at {url}"))?;
 
@@ -299,7 +300,7 @@ pub fn import_preview(base_url: &str, input: &str, auth_token: &str) -> Result<s
     let resp = client
         .post(&url)
         .bearer_auth(auth_token)
-        .json(&body)
+        .guarded_json("import preview", &body)
         .send_tracked()
         .with_context(|| format!("failed to reach registry at {url}"))?;
 
@@ -340,7 +341,7 @@ pub fn import_submit(
     let resp = client
         .post(&url)
         .bearer_auth(auth_token)
-        .json(&body)
+        .guarded_json("import submit", &body)
         .send_tracked()
         .with_context(|| format!("failed to reach registry at {url}"))?;
 

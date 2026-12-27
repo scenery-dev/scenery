@@ -2086,6 +2086,7 @@ dependencies = [
 name = "scenery-core"
 version = "2.9.1"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "async-trait",
  "base64 0.22.1",
@@ -2119,6 +2120,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "unicode-normalization",
  "url",
  "urlencoding",

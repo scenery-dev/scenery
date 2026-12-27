@@ -23,6 +23,7 @@ use super::{
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use scenery_core::http::AsyncSendTrackedExt;
+use scenery_core::upload_guard::GuardedJsonExt;
 use scenery_core::{
     auth::load_all_tokens,
     restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal},
@@ -410,7 +411,7 @@ async fn post_migrate(
     let resp = http_client
         .post(&url)
         .bearer_auth(&token)
-        .json(&request_body)
+        .guarded_json("plugin migration", &request_body)
         .send_tracked()
         .await
         .with_context(|| format!("managed_paths: HTTP POST to {url} failed"))?;

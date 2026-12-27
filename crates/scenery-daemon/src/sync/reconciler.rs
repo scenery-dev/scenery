@@ -25,6 +25,7 @@
 use anyhow::{Context, Result};
 use scenery_core::http::AsyncSendTrackedExt;
 use scenery_core::signed::Envelope;
+use scenery_core::upload_guard::GuardedJsonExt;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -3055,13 +3056,13 @@ pub(crate) async fn report_mcp_installation_status(
         client
             .patch(&url)
             .timeout(Duration::from_secs(10))
-            .json(&body)
+            .guarded_json("MCP installation status", &body)
     } else {
         client
             .patch(&url)
             .timeout(Duration::from_secs(10))
             .bearer_auth(access_token)
-            .json(&body)
+            .guarded_json("MCP installation status", &body)
     };
 
     match req.send_tracked().await {
@@ -5343,13 +5344,13 @@ async fn patch_state(
         client
             .patch(&url)
             .timeout(Duration::from_secs(10))
-            .json(&body)
+            .guarded_json("installation status", &body)
     } else {
         client
             .patch(&url)
             .timeout(Duration::from_secs(10))
             .bearer_auth(access_token)
-            .json(&body)
+            .guarded_json("installation status", &body)
     };
 
     match req.send_tracked().await {

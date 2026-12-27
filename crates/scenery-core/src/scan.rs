@@ -9,6 +9,7 @@
 //! that a registry outage never blocks an import.
 
 use crate::http::SendTrackedExt;
+use crate::upload_guard::GuardedJsonExt;
 use anyhow::Result;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -232,7 +233,10 @@ impl ScanClient for HttpScanClient {
         let resp = match client
             .post(&url)
             .bearer_auth(&self.access_token)
-            .json(&body)
+            // The content is the user's file, sent as it is.
+            .guarded_json_keeping("skill scan", &body, |_| {
+                vec![crate::upload_guard::Keep::AsIs("/content_b64".into())]
+            })
             .send_tracked()
         {
             Ok(r) => r,

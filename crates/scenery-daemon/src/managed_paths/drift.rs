@@ -58,6 +58,7 @@ use scenery_core::atomic_file;
 use scenery_core::auth::load_all_tokens;
 use scenery_core::http::AsyncSendTrackedExt;
 use scenery_core::state::AppState;
+use scenery_core::upload_guard::GuardedJsonExt;
 use scenery_mcp::ownership;
 use serde::Serialize;
 use serde_json::Value;
@@ -590,8 +591,11 @@ impl DriftScanner {
         if let Some(id) = body.device_id.as_deref() {
             req = req.header("X-Device-ID", id);
         }
+        // An MCP entry's slug is its key, its identity (Plan 3 ruling).
         let resp = req
-            .json(&body)
+            .guarded_json_keeping("drift report", &body, |v| {
+                scenery_core::upload_guard::mcp_item_keeps(v, "/events")
+            })
             .send_tracked()
             .await
             .context("drift: failed to POST drift report")?;
@@ -890,7 +894,7 @@ async fn send_ack(state: &Arc<AppState>, registry_url: &str, drift_id: &str, bod
         req = req.header("X-Device-ID", id);
     }
     if let Some(b) = body {
-        req = req.json(&b);
+        req = req.guarded_json("drift ack", &b);
     }
     match req.send_tracked().await {
         Ok(resp) if !resp.status().is_success() => {

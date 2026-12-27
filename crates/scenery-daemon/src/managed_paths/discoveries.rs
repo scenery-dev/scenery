@@ -52,6 +52,7 @@
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use scenery_core::http::AsyncSendTrackedExt;
+use scenery_core::upload_guard::GuardedJsonExt;
 use scenery_core::{auth::load_all_tokens, state::AppState};
 use scenery_mcp::setup::ClientConfig;
 use serde::{Deserialize, Serialize};
@@ -1221,7 +1222,11 @@ async fn post_discoveries(
             scenery_core::http::RUNNER_VERSION,
         )
         .bearer_auth(token)
-        .json(&body)
+        // An MCP server's name is its identity and keeps the computer name
+        // (`mcp_discovery::mask_item_hosts`); everything else is guarded.
+        .guarded_json_keeping("discoveries upload", &body, |v| {
+            scenery_core::upload_guard::mcp_item_keeps(v, "/items")
+        })
         .send_tracked()
         .await
     {

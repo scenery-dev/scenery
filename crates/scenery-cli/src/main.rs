@@ -34,6 +34,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use scenery_core::http::AsyncSendTrackedExt;
+use scenery_core::upload_guard::GuardedJsonExt;
 use scenery_core::DEFAULT_REGISTRY_URL;
 
 mod commands_migrate;
@@ -1922,7 +1923,7 @@ async fn install_via_desired_state(
     let resp = client
         .post(&url)
         .bearer_auth(&token)
-        .json(&payload)
+        .guarded_json("install request", &payload)
         .send_tracked()
         .await
         .with_context(|| format!("failed to call {url}"))?;
@@ -5351,7 +5352,7 @@ async fn cmd_plugin_install(
             registry_url.trim_end_matches('/')
         ))
         .bearer_auth(&tokens.access_token)
-        .json(&body)
+        .guarded_json("plugin install request", &body)
         .send_tracked()
         .await
         .context("failed to reach registry")?;

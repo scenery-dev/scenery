@@ -1,4 +1,5 @@
 use crate::http::SendTrackedExt;
+use crate::upload_guard::GuardedJsonExt;
 use crate::{
     importer::ImportOutcome,
     policy::{Policy, PolicyClient, PolicyStatus},
@@ -635,6 +636,26 @@ pub struct AuditEventPayload {
     pub created_at: i64,
 }
 
+/// One multipart text field as it is sent: on Windows masked and guarded
+/// (`upload_guard::guard_path_text`) as the last step; on macOS and Linux
+/// exactly `text`. The `file` part (the skill tarball) is the user's files
+/// and is never rewritten.
+fn form_text(what: &'static str, text: &str) -> String {
+    #[cfg(windows)]
+    {
+        crate::upload_guard::guard_path_text(
+            what,
+            text,
+            &crate::mask_context::MaskContext::current(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = what;
+        text.to_string()
+    }
+}
+
 /// Copy of `events` with local user names masked in every payload string.
 pub fn mask_audit_batch(events: &[AuditEventPayload]) -> Vec<AuditEventPayload> {
     let mut out = events.to_vec();
@@ -881,7 +902,7 @@ impl RegistryClient {
         // Mask local user names at the upload boundary; the buffered rows in
         // state.db stay as written.
         let masked = mask_audit_batch(events);
-        let mut req = self.http.post(&url).json(&masked);
+        let mut req = self.http.post(&url).guarded_json("audit upload", &masked);
         if let Some(token) = self.get_auth_token() {
             req = req.bearer_auth(token);
         }
@@ -930,7 +951,10 @@ impl RegistryClient {
             .post(&url)
             .bearer_auth(token)
             .header("X-Device-ID", device_id)
-            .json(&serde_json::json!({ "reports": reports }))
+            .guarded_json(
+                "crash report upload",
+                &serde_json::json!({ "reports": reports }),
+            )
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
         let status = resp.status();
@@ -1179,7 +1203,7 @@ impl RegistryClient {
         let resp = self
             .http
             .post(&url)
-            .json(&body)
+            .guarded_json("skill status check", &body)
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
 
@@ -1233,10 +1257,16 @@ impl RegistryClient {
             .text("publish", "true");
 
         if let Some(discovery_id) = publish_from_discovery_id {
-            form = form.text("publish_from_discovery_id", discovery_id.to_string());
+            form = form.text(
+                "publish_from_discovery_id",
+                form_text("skill publish discovery_id", discovery_id),
+            );
         }
         if let Some(resolution) = duplicate_resolution {
-            form = form.text("duplicate_resolution", resolution.to_string());
+            form = form.text(
+                "duplicate_resolution",
+                form_text("skill publish duplicate_resolution", resolution),
+            );
         }
 
         let resp = self
@@ -1313,16 +1343,25 @@ impl RegistryClient {
             .context("invalid MIME type for auto-manage upload")?;
         let mut form = reqwest::blocking::multipart::Form::new()
             .part("file", file_part)
-            .text("slug", req.slug.to_string())
-            .text("tree_hash", req.tree_hash.to_string())
-            .text("device_id", req.device_id.to_string())
+            .text("slug", form_text("auto-manage slug", req.slug))
+            .text(
+                "tree_hash",
+                form_text("auto-manage tree_hash", req.tree_hash),
+            )
+            .text(
+                "device_id",
+                form_text("auto-manage device_id", req.device_id),
+            )
             .text(
                 "source_path",
-                crate::path_mask::mask_user_paths(req.source_path),
+                form_text(
+                    "auto-manage source_path",
+                    &crate::path_mask::mask_user_paths(req.source_path),
+                ),
             )
-            .text("mode", req.mode.to_string());
+            .text("mode", form_text("auto-manage mode", req.mode));
         if let Some(id) = req.discovery_id {
-            form = form.text("discovery_id", id.to_string());
+            form = form.text("discovery_id", form_text("auto-manage discovery_id", id));
         }
 
         let resp = http
@@ -1365,10 +1404,16 @@ impl RegistryClient {
             .context("invalid MIME type for register upload")?;
         let form = reqwest::blocking::multipart::Form::new()
             .part("file", file_part)
-            .text("slug", req.slug.to_string())
-            .text("tree_hash", req.tree_hash.to_string())
-            .text("device_id", req.device_id.to_string())
-            .text("mode", req.mode.to_string());
+            .text("slug", form_text("skill register slug", req.slug))
+            .text(
+                "tree_hash",
+                form_text("skill register tree_hash", req.tree_hash),
+            )
+            .text(
+                "device_id",
+                form_text("skill register device_id", req.device_id),
+            )
+            .text("mode", form_text("skill register mode", req.mode));
         self.authoring_post("/runner/skills/register", form)
     }
 
@@ -1386,10 +1431,16 @@ impl RegistryClient {
             .context("invalid MIME type for local-version upload")?;
         let mut form = reqwest::blocking::multipart::Form::new()
             .part("file", file_part)
-            .text("tree_hash", req.tree_hash.to_string())
-            .text("device_id", req.device_id.to_string());
+            .text(
+                "tree_hash",
+                form_text("local version tree_hash", req.tree_hash),
+            )
+            .text(
+                "device_id",
+                form_text("local version device_id", req.device_id),
+            );
         if let Some(b) = req.base_version {
-            form = form.text("base_version", b.to_string());
+            form = form.text("base_version", form_text("local version base_version", b));
         }
         let encoded: String = req
             .skill_id
@@ -1434,7 +1485,7 @@ impl RegistryClient {
             .http
             .patch(&url)
             .bearer_auth(token)
-            .json(&body)
+            .guarded_json("branch report", &body)
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
         let status = resp.status();
@@ -1474,7 +1525,7 @@ impl RegistryClient {
             .context("failed to build the registry HTTP client")?;
         let mut req = http.request(method, &url).bearer_auth(token);
         if let Some(b) = body {
-            req = req.json(&b);
+            req = req.guarded_json("authoring request", &b);
         }
         let resp = req
             .send_tracked()
@@ -1616,9 +1667,12 @@ impl RegistryClient {
             .context("invalid MIME type for preview-scan upload")?;
         let mut form = reqwest::blocking::multipart::Form::new()
             .part("file", file_part)
-            .text("slug", slug.to_string());
+            .text("slug", form_text("skill preview-scan slug", slug));
         if let Some(n) = catalog_name {
-            form = form.text("catalog_name", n.to_string());
+            form = form.text(
+                "catalog_name",
+                form_text("skill preview-scan catalog_name", n),
+            );
         }
         self.authoring_post("/runner/skills/preview-scan", form)
     }
@@ -1692,7 +1746,7 @@ impl RegistryClient {
         let resp = http
             .post(&url)
             .bearer_auth(token)
-            .json(&body)
+            .guarded_json("skill share", &body)
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
         let status = resp.status();
@@ -1732,7 +1786,7 @@ impl RegistryClient {
             .http
             .post(&url)
             .bearer_auth(token)
-            .json(&body)
+            .guarded_json("own skill uninstall", &body)
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
         let status = resp.status();
@@ -1762,7 +1816,10 @@ impl RegistryClient {
             .http
             .patch(&url)
             .bearer_auth(token)
-            .json(&serde_json::json!({ "state": "deactivated" }))
+            .guarded_json(
+                "deactivation",
+                &serde_json::json!({ "state": "deactivated" }),
+            )
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
         if nothing_left_to_tell(resp.status()) {
@@ -1789,7 +1846,10 @@ impl RegistryClient {
             .http
             .patch(&url)
             .bearer_auth(token)
-            .json(&serde_json::json!({ "state": "deactivated" }))
+            .guarded_json(
+                "deactivation",
+                &serde_json::json!({ "state": "deactivated" }),
+            )
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
         if nothing_left_to_tell(resp.status()) {
@@ -1819,7 +1879,10 @@ impl RegistryClient {
             .http
             .patch(&url)
             .bearer_auth(token)
-            .json(&serde_json::json!({ "state": "deactivated" }))
+            .guarded_json(
+                "deactivation",
+                &serde_json::json!({ "state": "deactivated" }),
+            )
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
         if nothing_left_to_tell(resp.status()) {
@@ -1893,7 +1956,7 @@ impl RegistryClient {
             .http
             .post(&url)
             .bearer_auth(token)
-            .json(&body)
+            .guarded_json("registry import preview", &body)
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
 
@@ -1945,7 +2008,7 @@ impl RegistryClient {
             .http
             .post(&url)
             .bearer_auth(token)
-            .json(&body)
+            .guarded_json("registry import submit", &body)
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
 
@@ -2003,7 +2066,7 @@ impl RegistryClient {
             .http
             .post(&url)
             .bearer_auth(token)
-            .json(&body)
+            .guarded_json("import preview", &body)
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
 
@@ -2053,7 +2116,7 @@ impl RegistryClient {
             .http
             .post(&url)
             .bearer_auth(token)
-            .json(&body)
+            .guarded_json("import submit", &body)
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
 
@@ -2109,7 +2172,10 @@ impl RegistryClient {
             })
             .collect();
 
-        let mut req = self.http.post(&url).json(&payload);
+        let mut req = self
+            .http
+            .post(&url)
+            .guarded_json("skill ratings upload", &payload);
         if let Some(token) = self.get_auth_token() {
             req = req.bearer_auth(token);
         }
@@ -2144,7 +2210,10 @@ impl RegistryClient {
         );
         debug!(url, count = stats.len(), "uploading execution stats");
 
-        let mut req = self.http.post(&url).json(stats);
+        let mut req = self
+            .http
+            .post(&url)
+            .guarded_json("execution stats upload", stats);
         if let Some(token) = self.get_auth_token() {
             req = req.bearer_auth(token);
         }

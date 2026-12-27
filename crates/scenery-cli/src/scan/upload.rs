@@ -252,6 +252,22 @@ pub async fn post_body(
     body: Vec<u8>,
     pacing: &Pacing<'_>,
 ) -> Result<ScanReceipt, UploadError> {
+    // The last step before the report leaves the machine (a no-op on macOS
+    // and Linux). The report's device block is the scan's device
+    // registration: `hostname` is the device label (owner answer 1) and is
+    // sent as it is; `os_username` is masked as free text, so it is never the
+    // account name from Windows. An MCP server's name keeps the computer name.
+    let body = scenery_core::upload_guard::guard_json_bytes("scan report", body, |v| {
+        let mut keeps = scenery_core::upload_guard::mcp_item_keeps(v, "/items");
+        keeps.push(scenery_core::upload_guard::Keep::AsIs(
+            "/device/hostname".into(),
+        ));
+        keeps.push(scenery_core::upload_guard::Keep::Words(
+            "/device/os_username".into(),
+        ));
+        keeps
+    })
+    .ok_or(UploadError::Server(0))?;
     let header = link.auth.header_value()?;
     let backoff = pacing.backoff;
     let mut attempt = 0;

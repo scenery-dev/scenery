@@ -191,7 +191,7 @@ Confirmed: Rust's `is_symlink` and `read_link` treat a junction as a link (findi
 - The backend's own safety-net masking becomes case-insensitive for `\Users\`.
 - The Windows account name and profile folder name are replaced only inside file paths and free-text error fields (error messages, crash text), never inside tool names, slugs or keys. (owner, 2026-12-26)
 - The computer name is the device label in the portal, sent at registration as on macOS; everywhere else it is masked as `<host>`. (owner, 2026-12-26)
-- The runner masks each of the computer's names (NetBIOS and DNS, 3 or more characters) as `<host>`, as a whole word in any case, in every string it uploads: path fields and plain strings as well as free text. (Plan 3 ruling, 2026-12-26)
+- The runner masks each of the computer's names (NetBIOS and DNS, 3 or more characters) as `<host>`, as a whole word in any case, in every string it uploads: path fields and plain strings as well as free text. (Plan 3 ruling, 2026-12-26) An MCP server's name, its key and the key end of its source path are its identity and are sent as the user wrote them, the computer name included. (Plan 3 ruling, 2026-12-26)
 - A SID is masked as `<sid>` in every uploaded string, the pipe name `\\.\pipe\scenery-agent-<SID>` included: `S-1-5-21-<n>-<n>-<n>[-<n>]` (local and domain accounts) and `S-1-12-1-<n>-<n>-<n>-<n>` (Entra ID accounts), the `S` in either case. (Plan 3 ruling, 2026-12-26)
 - Last step before an upload leaves a Windows machine, any string that still names the home, the account, a SID or the computer name is replaced by a fixed text and the rest is sent; the device logs the field, never the value. (owner, 2026-12-26)
 

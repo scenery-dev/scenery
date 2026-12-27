@@ -32,6 +32,9 @@ jsonschema = { version = "0.17", default-features = false }
 tar = "0.4"
 flate2 = "1"
 regex.workspace = true
+# The upload guard finds every name of the mask context in one pass
+# (already in the tree through regex, same version).
+aho-corasick = "1"
 tempfile.workspace = true
 zip.workspace = true
 sha2 = "0.10"
@@ -106,3 +109,5 @@ mockito = "1"
 # before literally every test, including ones added later that forget to
 # guard themselves, which per-test opt-in guards cannot guarantee.
 ctor = "0.8"
+# Captures the upload guard's log lines in its tests.
+tracing-subscriber.workspace = true
