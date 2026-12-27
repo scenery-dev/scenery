@@ -90,10 +90,16 @@ pub fn collapse_user_paths(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
-        let hit = ["/Users/", "/home/", "\\Users\\", "/users/"]
-            .iter()
-            .filter_map(|m| rest.find(m).map(|i| (i, m.len())))
-            .min();
+        // The earliest marker, found in one forward walk (no marker can
+        // start where another does, so the first hit is the old `min`);
+        // searching each marker to the end of the text again after every
+        // match made a long text of markers quadratic.
+        let hit = rest.match_indices(['/', '\\']).find_map(|(i, _)| {
+            ["/Users/", "/home/", "\\Users\\", "/users/"]
+                .iter()
+                .find(|m| rest[i..].starts_with(**m))
+                .map(|m| (i, m.len()))
+        });
         let Some((idx, mlen)) = hit else {
             out.push_str(rest);
             break;

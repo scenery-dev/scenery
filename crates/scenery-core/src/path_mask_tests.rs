@@ -435,12 +435,11 @@ fn unix_shaped_text_matches_the_old_rules_property() {
                         assert_eq!(mask_user_paths_in(&text, home_path), want, "{text}");
                         let ctx = home_path.map(MaskContext::for_home).unwrap_or_default();
                         assert_eq!(mask_paths_with(&text, &ctx), want, "{text}");
-                        #[cfg(unix)]
-                        {
-                            let mut v = json!({"error": text, "p": [text]});
-                            mask_json_with(&mut v, &ctx);
-                            assert_eq!(v, json!({"error": want, "p": [want]}), "{text}");
-                        }
+                        // Free text too, on every host: the context has no
+                        // user names, so the account-name rule adds nothing.
+                        let mut v = json!({"error": text, "p": [text]});
+                        mask_json_with(&mut v, &ctx);
+                        assert_eq!(v, json!({"error": want, "p": [want]}), "{text}");
                         count += 1;
                     }
                 }
@@ -576,4 +575,107 @@ fn parent_steps_out_of_a_system_folder_are_masked() {
         mask_paths_with(r"C:\Users\Public\x\..\y", &ctx),
         "C:/Users/Public/x/../y"
     );
+}
+
+// ---- Fix round 2 ----
+
+#[test]
+fn an_apostrophe_in_a_profile_name_is_masked_whole() {
+    let ctx = MaskContext {
+        homes: vec![r"C:\Users\O'Brien".into()],
+        user_names: vec!["obrien".into(), "O'Brien".into()],
+        ..Default::default()
+    };
+    assert_eq!(mask_paths_with(r"C:\Users\O'Brien\x", &ctx), "~/x");
+    assert_eq!(
+        mask_free_text_with(r"denied: C:\Users\O'Brien\x", &ctx),
+        "denied: ~/x"
+    );
+    let mut v = json!({"path": r"C:\Users\O'Brien\x", "error": r"open C:\Users\O'Brien\x failed"});
+    mask_json_with(&mut v, &ctx);
+    assert_eq!(v, json!({"path": "~/x", "error": "open ~/x failed"}));
+    let none = MaskContext::default();
+    let out = mask_paths_with(r"C:\Users\O'Brien\x and C:\Users\D'Arcy\y", &none);
+    assert!(!out.contains("Brien") && !out.contains("Arcy"), "{out}");
+    assert_eq!(out, "~/x and ~/y");
+    assert_eq!(
+        mask_paths_with(r"'C:\Users\bob\x' is missing", &none),
+        "'~/x' is missing"
+    );
+    assert_eq!(
+        mask_paths_with(r"'C:\Users\bob' is missing", &none),
+        "'~' is missing"
+    );
+    assert_eq!(mask_paths_with(r"('C:\Users\bob'), x", &none), "('~'), x");
+    // The longer of the home and the Users name wins (M8 kept).
+    let home = MaskContext {
+        homes: vec![r"C:\Users\alice".into()],
+        ..Default::default()
+    };
+    assert_eq!(mask_paths_with(r"C:\Users\alice.smith\x", &home), "~/x");
+}
+
+#[test]
+fn a_unix_rule_after_a_doubled_separator_is_still_tried() {
+    assert_eq!(
+        mask_user_paths_in("/opt/q:/Users/bob/x//home/carol/y", None),
+        "/opt/~/x/~/y"
+    );
+    assert_eq!(
+        mask_paths_with(r"C:\Users\bob\a\\Users\carol", &MaskContext::default()),
+        "~/a~"
+    );
+}
+
+/// The scan is linear: 2 MB of each shape finishes well inside the bound.
+#[test]
+fn masking_is_linear_in_the_input_length() {
+    const MB2: usize = 2 * 1024 * 1024;
+    let rep = |s: &str| s.repeat(MB2 / s.len());
+    let inputs = [
+        ("backslashes", rep("\\")),
+        ("slashes", rep("/")),
+        ("drives", rep("C:")),
+        ("spaces", rep(" ")),
+        ("users", rep("C:\\Users\\")),
+        ("name then spaces", format!(r"C:\Users\bob{}x", rep(" "))),
+        ("slash users", rep("/Users/")),
+        (
+            "doubled after a match",
+            format!(r"C:\Users\bob{}", rep("\\")),
+        ),
+    ];
+    let unix = MaskContext {
+        homes: vec!["/Users/alice".into()],
+        user_names: vec!["alice".into()],
+        ..Default::default()
+    };
+    let windows = MaskContext {
+        homes: vec![r"C:\Users\Alice Smith".into(), r"\\fs01\home$\alice".into()],
+        user_names: vec!["alice".into(), "Alice Smith".into()],
+        host_names: vec!["DESKTOP-7Q2".into(), "desktop-7q2.corp".into()],
+    };
+    let mut worst = std::time::Duration::ZERO;
+    for (name, text) in &inputs {
+        for (cname, ctx) in [("unix", &unix), ("windows", &windows)] {
+            for (entry, f) in [
+                (
+                    "mask_free_text_with",
+                    mask_free_text_with as fn(&str, &MaskContext) -> String,
+                ),
+                ("redact", crate::crash_redact::redact),
+            ] {
+                let t = std::time::Instant::now();
+                let _ = f(text, ctx);
+                let took = t.elapsed();
+                eprintln!("{entry} on 2 MB of {name} under {cname}: {took:?}");
+                worst = worst.max(took);
+                assert!(
+                    took < std::time::Duration::from_secs(5),
+                    "{entry} on {name} under {cname}: {took:?}"
+                );
+            }
+        }
+    }
+    eprintln!("masking 2 MB: worst case {worst:?}");
 }

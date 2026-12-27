@@ -51,8 +51,11 @@ impl MaskContext {
         if let Some(ctx) = read(&CACHE).as_ref() {
             return ctx.clone();
         }
-        let built = Arc::new(build());
-        write(&CACHE).get_or_insert(built).clone()
+        // Built while holding the write lock, so a reset() that runs
+        // meanwhile waits and then drops this context, never the reverse
+        // (a context built before a reset is never cached after it).
+        let mut cache = write(&CACHE);
+        cache.get_or_insert_with(|| Arc::new(build())).clone()
     }
 
     /// Drops the cache (HomeOverride calls it on set and on drop).

@@ -88,6 +88,11 @@
       "home": null,
       "out": "fil~ x and ~/y",
       "text": "file:/Users/bob x and /Users/carol/y"
+    },
+    {
+      "home": null,
+      "out": "/opt/~/x/~/y",
+      "text": "/opt/q:/Users/bob/x//home/carol/y"
     }
   ]
 }
