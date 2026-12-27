@@ -306,3 +306,49 @@ fn the_upload_path_leaves_unix_paths_as_the_golden_rules_give_them() {
         );
     }
 }
+
+#[test]
+fn the_upload_path_masks_the_computer_name_in_every_argument() {
+    let _env = crate::managed_paths::ENV_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _ctx = scenery_core::mask_context::MaskContext::set_for_test(device_context());
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        (
+            "node",
+            &["srv.js", "http://PC-ALICE:3000/mcp"],
+            &["<redacted>", "http://<host>:3000"],
+        ),
+        (
+            "node",
+            &["file://PC-ALICE/c$/Users/alice/x"],
+            &["file://<host>"],
+        ),
+        (
+            "uvx",
+            &["--from=git+https://pc-alice/x"],
+            &["--from=git+https://<host>"],
+        ),
+        // A longer word holding the name stays.
+        ("npx", &["-y", "pc-alice-tools"], &["-y", "pc-alice-tools"]),
+    ];
+    for (command, args, want) in cases {
+        assert_eq!(&upload(command, args), want, "{command} {args:?}");
+    }
+}
+
+#[test]
+fn a_command_basename_never_holds_a_flag_word() {
+    for command in [
+        r#""C:\tools\My -Tool.exe" x"#,
+        r"C:\tools\run -x --y",
+        r"C:\Python312\python -m srv --password hunter2 --host api.example.com",
+    ] {
+        let (exe, _) = split_command(command);
+        let base = super::super::mcp_discovery::command_basename_of(&exe);
+        assert!(
+            !base.split_whitespace().any(|w| w.starts_with('-')),
+            "{command}: {base}"
+        );
+    }
+}

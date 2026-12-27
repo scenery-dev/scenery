@@ -147,7 +147,7 @@ const UNIX_AFTER_DOUBLE_SLASH: &[&str] = &["users", "home", "var", "volumes"];
 
 /// `X:\`, `X:/`, `\\?\X:\`, `//?/X:/`, `\\` or `//<host>/` at the start of `a`
 /// (see [`WindowsPath`]). `//` followed by `Users`, `home`, `var` or `Volumes`
-/// (any case) stays a Unix path.
+/// (any case) stays a Unix path, unless the next segment is a `<x>$` share.
 pub(super) fn windows_path(a: &str) -> Option<WindowsPath<'_>> {
     if let Some(rest) = a.strip_prefix(r"\\?\").or_else(|| a.strip_prefix("//?/")) {
         return Some(if is_drive_root(rest) {
@@ -162,11 +162,17 @@ pub(super) fn windows_path(a: &str) -> Option<WindowsPath<'_>> {
     if a.starts_with(r"\\") {
         return Some(WindowsPath::Unc);
     }
-    let first = a.strip_prefix("//")?.split('/').next().unwrap_or("");
+    let mut segments = a.strip_prefix("//")?.split('/');
+    let first = segments.next().unwrap_or("");
+    // `//home/c$/...` is the server `home` and its share `c$`.
+    let share = segments
+        .next()
+        .is_some_and(|s| s.len() > 1 && s.ends_with('$'));
     let unix = first.is_empty()
-        || UNIX_AFTER_DOUBLE_SLASH
-            .iter()
-            .any(|r| first.eq_ignore_ascii_case(r));
+        || (!share
+            && UNIX_AFTER_DOUBLE_SLASH
+                .iter()
+                .any(|r| first.eq_ignore_ascii_case(r)));
     (!unix).then_some(WindowsPath::Unc)
 }
 
@@ -456,14 +462,10 @@ fn keep_or_redact_value(
         }
         return a.to_string();
     }
-    // A Windows path is judged segment by segment: a whole drive path with
-    // mixed case reads as high-entropy text, a random segment still does.
-    let entropic = if windows_path(a).is_some() {
-        a.split(['\\', '/']).any(high_entropy)
-    } else {
-        high_entropy(a)
-    };
-    if looks_like_path(a) && !entropic {
+    if windows_path(a).is_some() {
+        return mask_windows_value(a, ctx);
+    }
+    if looks_like_path(a) && !high_entropy(a) {
         let masked = mask_path(a);
         return match ctx {
             Some(ctx) => mask_path_for_device(a, masked, ctx),
@@ -526,8 +528,15 @@ pub fn mask_secret_text(text: &str) -> String {
 /// rules, which know nothing of a device, each PATH argument of a Windows
 /// shape (any argument on a Windows host) also has this device's names
 /// masked ([`mask_path_for_device`], with [`MaskContext::current`]).
+///
+/// The computer names (3+ characters, whole word, any case) then become
+/// `<host>` in EVERY uploaded argument, URLs included, whatever rule made it.
 pub fn redact_args_for_upload(command_basename: &str, args: &[String]) -> Vec<String> {
-    redact_args_with(command_basename, args, Some(&MaskContext::current()))
+    let ctx = MaskContext::current();
+    redact_args_with(command_basename, args, Some(&ctx))
+        .into_iter()
+        .map(|a| mask_host_words(&a, &ctx.host_names))
+        .collect()
 }
 
 /// This device's names in an already masked path `masked` (from `original`):
@@ -567,6 +576,74 @@ fn windows_switch(a: &str) -> Option<(&str, char, &str)> {
     let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))?;
     let sep = rest[end..].chars().next()?;
     (end > 0 && (sep == ':' || sep == '=')).then(|| (&rest[..end], sep, &rest[end + 1..]))
+}
+
+/// A Windows path argument: masked, then judged high-entropy (`<redacted>`)
+/// when any one of its `\` or `/` segments is, or when the whole masked path
+/// is once the masks put in (`~`, `<sid>`, `<host>`) are taken out. Masking
+/// first means a home or SID is not counted, and only what remains is judged.
+fn mask_windows_value(a: &str, ctx: Option<&MaskContext>) -> String {
+    if a.split(['\\', '/']).any(high_entropy) {
+        return REDACTED.to_string();
+    }
+    let masked = mask_path(a);
+    let masked = match ctx {
+        Some(ctx) => mask_path_for_device(a, masked, ctx),
+        None => masked,
+    };
+    if masked == REDACTED {
+        return masked;
+    }
+    let remains = masked.replace("<sid>", "").replace("<host>", "");
+    let remains = remains
+        .strip_prefix("~/")
+        .or_else(|| remains.strip_prefix('~'))
+        .unwrap_or(&remains);
+    let remains = remains.replace("/~/", "/");
+    if high_entropy(&remains) {
+        return REDACTED.to_string();
+    }
+    masked
+}
+
+/// Each of `hosts` (3+ characters) as a whole word (a word joins letters,
+/// digits, `_` and `-`), any case, becomes `<host>`.
+fn mask_host_words(text: &str, hosts: &[String]) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let mut hosts: Vec<Vec<char>> = hosts
+        .iter()
+        .filter(|h| h.chars().count() >= 3)
+        .map(|h| h.chars().flat_map(char::to_lowercase).collect())
+        .collect();
+    if hosts.is_empty() {
+        return text.to_string();
+    }
+    hosts.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = chars
+        .iter()
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    'scan: while i < chars.len() {
+        if i == 0 || !is_word(chars[i - 1]) {
+            for h in &hosts {
+                let end = i + h.len();
+                if end <= lower.len()
+                    && lower[i..end] == h[..]
+                    && !chars.get(end).copied().is_some_and(is_word)
+                {
+                    out.push_str("<host>");
+                    i = end;
+                    continue 'scan;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 /// The shared rules (golden vectors), the same on every device and on the
@@ -743,11 +820,14 @@ fn is_env_assignment(w: &str) -> bool {
 ///
 /// A Windows executable path may hold spaces (`C:\Program Files\nodejs\node.exe`):
 /// a quoted Windows path (`"C:\Program Files\...\node.exe" srv.js`) is the
-/// executable; an unquoted one runs to the first word that ends in `.exe`,
-/// `.cmd`, `.bat` or `.com` (any case), but never across a word that starts a
-/// new path (`X:\`, `X:/`, `\\`, `//`): then its first word is the executable.
-/// With spaces and neither, the program cannot be told from its arguments (a
-/// word of it could be part of the account name), so the executable is empty.
+/// executable; an unquoted one joins the following words only while they
+/// continue that one path up to a word that ends in `.exe`, `.cmd`, `.bat` or
+/// `.com` (any case). A word that starts with `-` or `/`, or a new path (`X:\`,
+/// `X:/`, `\\`, `//`), or the end of the text comes first: the first word alone
+/// is the executable, and when that word is a person's home
+/// (`C:\Users\Alice` of `C:\Users\Alice Smith\bin\tool`) the executable is
+/// empty, since its file name would be the account name. An executable whose
+/// file name holds a word starting with `-` is never used.
 pub fn split_command(command: &str) -> (String, Vec<String>) {
     let mut rest_text = command.trim_start();
     let mut extras: Vec<String> = Vec::new();
@@ -773,7 +853,9 @@ pub fn split_command(command: &str) -> (String, Vec<String>) {
     let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
     // A token-shaped executable name (`/Users/a/bin/ghp_...`) is no executable,
     // with or without arguments next to it.
-    if secret_shaped(base) {
+    // Nor is one holding a word that starts with `-` (`"C:\x\My -Tool.exe"`):
+    // a flag never rides in the command name.
+    if secret_shaped(base) || base.split_whitespace().any(|w| w.starts_with('-')) {
         extras.extend(rest);
         return (String::new(), extras);
     }
@@ -815,19 +897,24 @@ fn take_executable(s: &str) -> Option<(&str, &str)> {
     if ends_in_program(word) {
         return Some((word, after));
     }
-    // Grow the executable word by word until one ends in a program
-    // extension, never across a word that starts a new path: then the first
-    // word is the executable and the rest are its arguments.
+    // The first word alone is the executable, unless it is a person's home
+    // (`C:\Users\Alice` of `C:\Users\Alice Smith\bin\tool`): its file name
+    // would be the account name, so the command is unusable.
+    let first_alone = || (mask_path(word) != "~").then_some((word, after));
+    // Grow the executable word by word while each word continues the one
+    // unfinished path, until a word ends in a program extension. A word that
+    // starts with `-` or `/`, or starts a new path, ends the growth, and so
+    // does running out of words: the first word is then the executable.
     let mut end = word.len();
     loop {
         let tail = &s[end..];
         let skip = tail.len() - tail.trim_start().len();
         if skip == tail.len() {
-            return None;
+            return first_alone();
         }
         let (w, _) = next_word(&s[end + skip..]);
-        if starts_new_path(w) {
-            return Some((word, after));
+        if w.starts_with(['-', '/']) || starts_new_path(w) {
+            return first_alone();
         }
         end += skip + w.len();
         if ends_in_program(w) {
