@@ -23,6 +23,12 @@ fn run(command: &str, args: &[String]) -> (String, Vec<String>) {
         let n = split.extras.len() + args.len();
         return (String::new(), vec![REDACTED.to_string(); n]);
     }
+    if split.unnamed {
+        // A program whose name cannot be shown: no command, args masked.
+        let mut all = split.extras;
+        all.extend(args.iter().cloned());
+        return (String::new(), redact_args("", &all));
+    }
     let (exe, mut extra) = (split.exe, split.extras);
     if exe.is_empty() {
         // No usable executable: the runner sends neither command nor args.
@@ -492,4 +498,66 @@ fn a_windows_path_argument_with_a_second_colon_is_redacted() {
         redact_args("node", &[r"C:\tools\x.js".to_string()]),
         vec!["C:/tools/x.js"]
     );
+}
+
+/// The backend's `_EXE_NAME` (`mcp_discovery_sanitizer.py`):
+/// `^[A-Za-z0-9_.+@-]{1,128}$`. The backend sanitizes an uploaded command
+/// again and refuses any other name, so the runner must never send one.
+fn backend_accepts_exe_name(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.+@-".contains(&b))
+}
+
+/// The invariant for a Windows command: what the runner uploads as `command`
+/// is a name the backend accepts, or nothing. Checked for every Windows
+/// golden vector, on what the runner derives and on what the file expects.
+#[test]
+fn every_windows_golden_command_is_a_name_the_backend_accepts() {
+    let mut checked = 0;
+    for v in golden() {
+        if v.get("added_by").and_then(|a| a.as_str()) != Some("windows") {
+            continue;
+        }
+        let (base, _) = run(v["command"].as_str().unwrap(), &strings(&v["args"]));
+        assert!(
+            base.is_empty() || backend_accepts_exe_name(&base),
+            "vector {:?} uploads the command {base:?}",
+            v["name"]
+        );
+        if let Some(want) = v.get("expected_command").and_then(|c| c.as_str()) {
+            assert!(
+                backend_accepts_exe_name(want),
+                "vector {:?} expects the command {want:?}",
+                v["name"]
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 60, "{checked}");
+    for (name, ok) in [
+        ("node.exe", true),
+        ("npx", true),
+        ("My Tool.exe", false),
+        ("npx tool.exe", false),
+        ("tool(1).exe", false),
+        ("", false),
+    ] {
+        assert_eq!(backend_accepts_exe_name(name), ok, "{name:?}");
+    }
+}
+
+#[test]
+fn a_quoted_windows_program_with_a_space_in_its_file_name_has_no_name_but_keeps_its_args() {
+    let split = split_command_full(r#""C:\x\My Tool.exe" --port 3000"#);
+    assert!(split.exe.is_empty() && split.unnamed && !split.ambiguous);
+    assert_eq!(split.extras, vec!["--port", "3000"]);
+    // No whitespace in the string at all: the file name still decides.
+    let split = split_command_full(r"C:\tools\tool(1).exe");
+    assert!(split.exe.is_empty() && split.unnamed);
+    // A plain name is named as before.
+    let split = split_command_full(r#""C:\Program Files\nodejs\node.exe" srv.js"#);
+    assert_eq!(split.exe, r"C:\Program Files\nodejs\node.exe");
+    assert!(!split.unnamed);
 }

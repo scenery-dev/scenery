@@ -570,11 +570,16 @@ fn build_detail(
     // get the same redaction.
     // An ambiguous Windows command (its program cannot be told from its
     // arguments) has no command, and every word and arg goes up redacted.
+    // A Windows program whose file name cannot be shown (it holds a space)
+    // has no command either, but its args are masked as usual: with no
+    // launcher name, no positional is kept as a package.
     let mut ambiguous = false;
+    let mut unnamed = false;
     let (exe, mut from_command) = match command {
         Some(c) => {
             let split = super::mcp_args::split_command_full(c);
             ambiguous = split.ambiguous;
+            unnamed = split.unnamed;
             ((!split.exe.is_empty()).then_some(split.exe), split.extras)
         }
         None => (None, Vec::new()),
@@ -602,6 +607,8 @@ fn build_detail(
     };
     let args = if ambiguous {
         include_args.then(|| vec![super::mcp_args::REDACTED.to_string(); raw_args.len()])
+    } else if unnamed {
+        include_args.then(|| super::mcp_args::redact_args_for_upload("", &raw_args))
     } else {
         (include_args && command_basename.is_some()).then(|| {
             super::mcp_args::redact_args_for_upload(
@@ -2863,6 +2870,60 @@ mod tests {
             found.insert(view.discovery_id.clone().unwrap());
         }
         assert_eq!(found.len(), 3, "each server finds its own row: {found:?}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_windows_program_with_a_space_in_its_file_name_uploads_args_but_no_command() {
+        let tmp = temp_root("unnamed-cmd");
+        let client = write_json_client(
+            &tmp,
+            "Cursor",
+            "mcpServers",
+            serde_json::json!({
+                "tool": {"command": r#""C:\x\My Tool.exe" --port 3000"#, "args": ["--token", "hunter2"]},
+                "npx": {"command": r#""C:\tools\npx tool.exe""#, "args": ["-y", "some-pkg"]}
+            }),
+        );
+        let (state, _guard) = temp_state();
+        let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+        let items = collect_mcp_discoveries_in(&conn, &[client], true);
+        let by_key = |k: &str| items.iter().find(|i| i.detail.server_key == k).unwrap();
+        let tool = &by_key("tool").detail;
+        assert_eq!(tool.command, None);
+        assert_eq!(tool.command_basename, None);
+        assert_eq!(tool.package_identifier, None);
+        assert_eq!(tool.package, None);
+        assert_eq!(tool.transport, "stdio");
+        assert_eq!(
+            tool.args.as_deref().unwrap(),
+            ["--port", "3000", "--token", "<redacted>"]
+        );
+        assert_eq!(tool.arg_count, 4);
+        // Never a launcher with a made-up package.
+        let npx = &by_key("npx").detail;
+        assert_eq!(npx.command, None);
+        assert_eq!(npx.package_identifier, None);
+        assert_eq!(npx.package, None);
+        assert_eq!(npx.args.as_deref().unwrap(), ["-y", "<redacted>"]);
+        for item in &items {
+            for leak in ["My Tool", "npx tool", "hunter2"] {
+                assert_never_leaks(item, leak);
+            }
+        }
+        // Without the backend's go-ahead no args go up either.
+        let quiet = collect_mcp_discoveries_in(
+            &conn,
+            &[ClientConfig {
+                name: "Cursor".into(),
+                config_path: tmp.join("config.json"),
+                mcp_key: "mcpServers".into(),
+                already_configured: false,
+                format: ConfigFormat::Json,
+            }],
+            false,
+        );
+        assert!(quiet.iter().all(|i| i.detail.args.is_none()));
         let _ = fs::remove_dir_all(&tmp);
     }
 

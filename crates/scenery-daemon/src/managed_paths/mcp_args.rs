@@ -845,7 +845,9 @@ fn is_env_assignment(w: &str) -> bool {
 /// result has no executable and every word of the command (assignments
 /// included) is kept as an extra, for the caller to upload as `<redacted>`
 /// each. An executable whose file name holds a word starting with `-` is
-/// never used.
+/// never used. A Windows program whose file name is not a plain name
+/// ([`plain_exe_name`]; `"C:\x\My Tool.exe" --port 3000`) is `unnamed`: no
+/// executable, the words after it as extras to mask like any arguments.
 pub fn split_command(command: &str) -> (String, Vec<String>) {
     let split = split_command_full(command);
     (split.exe, split.extras)
@@ -861,6 +863,11 @@ pub struct SplitCommand {
     /// whose file name cannot be shown: `exe` is empty and the caller uploads
     /// every word of the command and every arg as `<redacted>`.
     pub ambiguous: bool,
+    /// A Windows program that is told apart from its arguments but whose
+    /// file name cannot be shown (it holds a space, or is not a plain name
+    /// the backend accepts): `exe` is empty, and the caller uploads no
+    /// command and no package, and the args masked as for any command.
+    pub unnamed: bool,
 }
 
 /// [`split_command`] with the ambiguous case told apart.
@@ -869,6 +876,7 @@ pub fn split_command_full(command: &str) -> SplitCommand {
         exe,
         extras,
         ambiguous: false,
+        unnamed: false,
     };
     let mut rest_text = command.trim_start();
     let mut extras: Vec<String> = Vec::new();
@@ -887,6 +895,7 @@ pub fn split_command_full(command: &str) -> SplitCommand {
             exe: String::new(),
             extras,
             ambiguous: true,
+            unnamed: false,
         };
     };
     if first.is_empty() {
@@ -906,7 +915,30 @@ pub fn split_command_full(command: &str) -> SplitCommand {
         return done(String::new(), extras);
     }
     extras.extend(rest);
+    // A Windows program is told apart from its arguments here, but its file
+    // name is shown only when it is a plain name. `"C:\x\My Tool.exe"` would
+    // go up as `My Tool.exe`, which the backend reads again as the command
+    // `My` and an argument (and `npx tool.exe` as a launcher and a package).
+    if is_windows_exe(first) && !plain_exe_name(base) {
+        return SplitCommand {
+            exe: String::new(),
+            extras,
+            ambiguous: false,
+            unnamed: true,
+        };
+    }
     done(first.to_string(), extras)
+}
+
+/// A file name the backend accepts as a command (its `_EXE_NAME`,
+/// `^[A-Za-z0-9_.+@-]{1,128}$`): ASCII letters, digits, `_`, `.`, `+`, `@`
+/// and `-` only, so no whitespace. The backend sanitizes an uploaded command
+/// again and splits or drops any other name.
+fn plain_exe_name(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.+@-".contains(&b))
 }
 
 /// The first whitespace-separated word of `s` (which starts with no
@@ -1001,8 +1033,9 @@ fn under_program_root(words: &[&str]) -> bool {
 /// [`split_command`]). `None`: an ambiguous Windows command.
 ///
 /// What a Windows command may upload is ONE FILE NAME: the text after the
-/// last `\` or `/` of the executable's path. Folder names never leave the
-/// device, so a space is accepted only inside them.
+/// last `\` or `/` of the executable's path, and only a plain one
+/// ([`plain_exe_name`], checked by [`split_command_full`]). Folder names
+/// never leave the device, so a space is accepted only inside them.
 ///
 /// Unquoted, with a Windows path (not a `//` one) as the first word:
 /// - the first word is the executable when it ends in `.exe`, `.cmd`, `.bat`
