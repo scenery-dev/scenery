@@ -10,11 +10,66 @@ fn attrs_rule() {
         classify_attrs(0x410, 0xA000_0003, true),
         Entry::Link(LinkKind::Junction)
     );
+    // A hydrated cloud file: plain (Plan 3 ruling, 2026-12-27).
+    assert_eq!(classify_attrs(0x400, 0x9000_601A, false), Entry::File);
+    // Dedup stays another reparse point.
     assert_eq!(
-        classify_attrs(0x400, 0x9000_601A, false),
-        Entry::OtherReparse { tag: 0x9000_601A }
-    ); // cloud
+        classify_attrs(0x400, 0x8000_0013, false),
+        Entry::OtherReparse { tag: 0x8000_0013 }
+    );
     assert_eq!(classify_attrs(0x10, 0, true), Entry::Dir);
+}
+
+/// Online-only is decided by attributes (Plan 3 ruling, 2026-12-27): each of
+/// RECALL_ON_DATA_ACCESS, RECALL_ON_OPEN and OFFLINE alone makes an entry
+/// online-only, with or without a visible cloud reparse point.
+#[test]
+fn online_only_is_decided_by_attributes() {
+    const REPARSE: u32 = 0x400;
+    const DIR: u32 = 0x10;
+    const NORMAL: u32 = 0x80;
+    for attr in [0x0040_0000, 0x0004_0000, 0x0000_1000] {
+        // No reparse point visible: the generic cloud tag.
+        let e = classify_attrs(NORMAL | attr, 0, false);
+        assert_eq!(e, Entry::OtherReparse { tag: TAG_CLOUD }, "{attr:#x}");
+        assert!(is_online_only(&e));
+        // A visible cloud tag is kept.
+        for tag in [0x9000_001A, 0x9000_101A, 0x9000_601A, 0x9000_F01A] {
+            let e = classify_attrs(REPARSE | attr, tag, false);
+            assert_eq!(e, Entry::OtherReparse { tag }, "{attr:#x} {tag:#x}");
+            assert!(is_online_only(&e));
+        }
+    }
+    // An online-only folder (not yet populated).
+    let e = classify_attrs(DIR | 0x0004_0000, 0, true);
+    assert!(is_online_only(&e), "{e:?}");
+    let e = classify_attrs(DIR | REPARSE | 0x0004_0000, 0x9000_001A, true);
+    assert_eq!(e, Entry::OtherReparse { tag: 0x9000_001A });
+}
+
+/// A cloud tag with none of the online-only attributes is a hydrated file or
+/// folder: plain. Every other non-link tag stays `OtherReparse`, not online-only.
+#[test]
+fn hydrated_cloud_entries_are_plain_and_other_tags_stay() {
+    const REPARSE: u32 = 0x400;
+    const DIR: u32 = 0x10;
+    for tag in [0x9000_001A, 0x9000_101A, 0x9000_F01A] {
+        assert_eq!(classify_attrs(REPARSE | 0x20, tag, false), Entry::File);
+        assert_eq!(classify_attrs(REPARSE | DIR, tag, true), Entry::Dir);
+    }
+    // Dedup, app execution alias, WCI.
+    for tag in [0x8000_0013, 0x8000_001B, 0x8000_0018] {
+        let e = classify_attrs(REPARSE, tag, false);
+        assert_eq!(e, Entry::OtherReparse { tag });
+        assert!(!is_online_only(&e));
+    }
+    // Links are unchanged, whatever the attributes.
+    assert_eq!(
+        classify_attrs(REPARSE | 0x1000, 0xA000_000C, false),
+        Entry::Link(LinkKind::Symlink)
+    );
+    assert!(!is_cloud_tag(0x9000_001B));
+    assert!(!is_online_only(&Entry::File));
 }
 
 #[test]
@@ -24,13 +79,15 @@ fn attrs_rule_plain_entries_ignore_the_tag() {
     assert_eq!(classify_attrs(0x10, 0xA000_0003, false), Entry::Dir);
 }
 
-/// The local constants are the real Windows values, and every cloud
-/// placeholder tag is reported as some other reparse point, never a link.
+/// The local constants are the real Windows values. A cloud tag alone is a
+/// hydrated (plain) entry, other tags are some other reparse point, never a
+/// link, and the online-only attributes make an online-only entry.
 #[cfg(windows)]
 #[test]
 fn attrs_rule_uses_the_real_constants() {
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT,
     };
     use windows_sys::Win32::System::SystemServices::{
         IO_REPARSE_TAG_APPEXECLINK, IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_CLOUD_1,
@@ -41,6 +98,13 @@ fn attrs_rule_uses_the_real_constants() {
     assert_eq!(FILE_ATTRIBUTE_REPARSE_POINT, ATTR_REPARSE_POINT);
     assert_eq!(IO_REPARSE_TAG_SYMLINK, TAG_SYMLINK);
     assert_eq!(IO_REPARSE_TAG_MOUNT_POINT, TAG_MOUNT_POINT);
+    assert_eq!(IO_REPARSE_TAG_CLOUD, TAG_CLOUD);
+    assert_eq!(FILE_ATTRIBUTE_OFFLINE, ATTR_OFFLINE);
+    assert_eq!(FILE_ATTRIBUTE_RECALL_ON_OPEN, ATTR_RECALL_ON_OPEN);
+    assert_eq!(
+        FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        ATTR_RECALL_ON_DATA_ACCESS
+    );
     let r = FILE_ATTRIBUTE_REPARSE_POINT;
     assert_eq!(
         classify_attrs(r, IO_REPARSE_TAG_SYMLINK, false),
@@ -59,9 +123,26 @@ fn attrs_rule_uses_the_real_constants() {
         IO_REPARSE_TAG_CLOUD_1,
         IO_REPARSE_TAG_CLOUD_6,
         IO_REPARSE_TAG_CLOUD_F,
-        IO_REPARSE_TAG_DEDUP,
-        IO_REPARSE_TAG_APPEXECLINK,
     ] {
+        assert!(is_cloud_tag(tag));
+        assert_eq!(classify_attrs(r, tag, false), Entry::File);
+        assert_eq!(
+            classify_attrs(r | FILE_ATTRIBUTE_DIRECTORY, tag, true),
+            Entry::Dir
+        );
+        for attr in [
+            FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        ] {
+            assert_eq!(
+                classify_attrs(r | attr, tag, false),
+                Entry::OtherReparse { tag }
+            );
+        }
+    }
+    for tag in [IO_REPARSE_TAG_DEDUP, IO_REPARSE_TAG_APPEXECLINK] {
+        assert!(!is_cloud_tag(tag));
         assert_eq!(classify_attrs(r, tag, false), Entry::OtherReparse { tag });
         assert_eq!(
             classify_attrs(r | FILE_ATTRIBUTE_DIRECTORY, tag, true),

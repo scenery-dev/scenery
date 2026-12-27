@@ -18,6 +18,20 @@
 //! attributes only, so the reparse point itself is opened (a cloud
 //! placeholder is not hydrated, a link is not followed). Every Win32 call
 //! gets a `\\?\`-prefixed absolute path.
+//!
+//! Online-only files (Plan 3 ruling, 2026-12-27). Whether a normal process
+//! sees a cloud placeholder's reparse point at all is not settled (Windows
+//! may hide it from everything but the sync engine), so "online-only" is
+//! decided by attributes every process sees: `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`,
+//! `FILE_ATTRIBUTE_RECALL_ON_OPEN` or `FILE_ATTRIBUTE_OFFLINE` on the entry
+//! itself. Such an entry (file or folder) is `OtherReparse` with its cloud
+//! tag when one is visible, otherwise with `IO_REPARSE_TAG_CLOUD`, whether
+//! or not a reparse point is visible on it; [`is_online_only`] tells it
+//! apart. An entry with a cloud-files tag and none of those attributes is a
+//! hydrated file or folder and is reported as plain. Every other non-link
+//! tag (dedup, app execution alias, a volume mount point and so on) stays
+//! `OtherReparse`. The rule is verified against real OneDrive only in the
+//! owner's VM check.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -54,6 +68,29 @@ const ATTR_REPARSE_POINT: u32 = 0x400;
 const TAG_SYMLINK: u32 = 0xA000_000C;
 /// `IO_REPARSE_TAG_MOUNT_POINT` (a junction).
 const TAG_MOUNT_POINT: u32 = 0xA000_0003;
+/// `IO_REPARSE_TAG_CLOUD`, the generic cloud-files tag; the family is this
+/// value with any of bits 12-15 set (`IO_REPARSE_TAG_CLOUD_1` to `_F`).
+pub const TAG_CLOUD: u32 = 0x9000_001A;
+/// `FILE_ATTRIBUTE_OFFLINE`.
+const ATTR_OFFLINE: u32 = 0x1000;
+/// `FILE_ATTRIBUTE_RECALL_ON_OPEN`.
+const ATTR_RECALL_ON_OPEN: u32 = 0x0004_0000;
+/// `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`.
+const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+/// Any of these on an entry makes it online-only.
+const ATTRS_ONLINE_ONLY: u32 = ATTR_OFFLINE | ATTR_RECALL_ON_OPEN | ATTR_RECALL_ON_DATA_ACCESS;
+
+/// Whether `tag` is one of the cloud-files tags (`IO_REPARSE_TAG_CLOUD` and
+/// `IO_REPARSE_TAG_CLOUD_1` through `_F`).
+pub fn is_cloud_tag(tag: u32) -> bool {
+    tag & !0xF000 == TAG_CLOUD
+}
+
+/// Whether [`classify`] reported an online-only file or folder (see the
+/// module doc): the only `OtherReparse` entries that carry a cloud tag.
+pub fn is_online_only(entry: &Entry) -> bool {
+    matches!(entry, Entry::OtherReparse { tag } if is_cloud_tag(*tag))
+}
 
 /// From symlink_metadata; on Windows FILE_ATTRIBUTE_REPARSE_POINT and the tag read through a
 /// handle opened with FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS. Never follows anything.
@@ -118,20 +155,38 @@ fn invalid(why: &'static str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, why)
 }
 
-/// Pure rule, tested everywhere: IO_REPARSE_TAG_SYMLINK -> Link(Symlink), IO_REPARSE_TAG_MOUNT_POINT ->
-/// Link(Junction), any other tag -> OtherReparse; no reparse attribute -> File or Dir.
+/// Pure rule, tested everywhere. With the reparse attribute:
+/// IO_REPARSE_TAG_SYMLINK -> Link(Symlink), IO_REPARSE_TAG_MOUNT_POINT ->
+/// Link(Junction). Then an online-only attribute (RECALL_ON_DATA_ACCESS,
+/// RECALL_ON_OPEN, OFFLINE) -> OtherReparse with the visible cloud tag, else
+/// IO_REPARSE_TAG_CLOUD, reparse attribute or not. A cloud tag without those
+/// attributes (hydrated) -> File or Dir; any other tag -> OtherReparse; no
+/// reparse attribute -> File or Dir.
 pub fn classify_attrs(attributes: u32, tag: u32, is_dir: bool) -> Entry {
-    if attributes & ATTR_REPARSE_POINT == 0 {
-        return if is_dir || attributes & ATTR_DIRECTORY != 0 {
-            Entry::Dir
-        } else {
-            Entry::File
+    let reparse = attributes & ATTR_REPARSE_POINT != 0;
+    if reparse {
+        match tag {
+            TAG_SYMLINK => return Entry::Link(LinkKind::Symlink),
+            TAG_MOUNT_POINT => return Entry::Link(LinkKind::Junction),
+            _ => {}
+        }
+    }
+    if attributes & ATTRS_ONLINE_ONLY != 0 {
+        return Entry::OtherReparse {
+            tag: if reparse && is_cloud_tag(tag) {
+                tag
+            } else {
+                TAG_CLOUD
+            },
         };
     }
-    match tag {
-        TAG_SYMLINK => Entry::Link(LinkKind::Symlink),
-        TAG_MOUNT_POINT => Entry::Link(LinkKind::Junction),
-        tag => Entry::OtherReparse { tag },
+    if reparse && !is_cloud_tag(tag) {
+        return Entry::OtherReparse { tag };
+    }
+    if is_dir || attributes & ATTR_DIRECTORY != 0 {
+        Entry::Dir
+    } else {
+        Entry::File
     }
 }
 

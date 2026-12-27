@@ -44,16 +44,38 @@ use std::sync::atomic::{AtomicU64, Ordering};
 ///   second, then the error names `path`; `path` keeps its old content;
 /// - a link (symlink or junction): refused with `InvalidInput`, "<path> is a
 ///   link; Scenery does not write through it";
-/// - any other reparse point (an online-only cloud file and the like):
-///   refused with `InvalidInput`, named as an online-only file;
+/// - an online-only file ([`crate::reparse::is_online_only`]: decided by its
+///   attributes): refused with `InvalidInput`, "<path> is an online-only
+///   file; …";
+/// - any other reparse point (a deduplicated file, an app alias and so on):
+///   refused with `InvalidInput`, named as a special file;
 /// - a folder: refused with `InvalidInput`.
+///
+/// The replace's backup is `.<name>.scenery-prev-<unique>` in the same
+/// folder. With `ReplaceFileW` the backup is the old file itself, renamed, so
+/// it keeps the old file's access list (owner-only when the config was);
+/// Scenery never creates it. It is deleted after a successful replace
+/// (retried for about a second, then a warning naming the folder). It
+/// survives only an interrupted replace (a crash, or Windows' 1177 with the
+/// move back failing), so at the start of each call: when `path` is missing
+/// and exactly one `.<name>.scenery-prev-*` is beside it, it is moved back to
+/// `path` (with a warning) before anything else; when `path` exists, every
+/// `.<name>.scenery-prev-*` found then is a stale copy of an older version
+/// and is deleted.
+///
+/// The replace passes `REPLACEFILE_IGNORE_MERGE_ERRORS` (the plan's flag): a
+/// failure to merge the access list (no `WRITE_DAC`, a file system without
+/// access lists) still succeeds and leaves the new file with the temp file's
+/// list (owner-only when `path` was owner-only, otherwise the folder's
+/// entries, which can be wider than a tighter list `path` had). This is not
+/// detected.
 ///
 /// A refusal happens before the temp file is created, so nothing is written
 /// next to a refused target. Every path is passed to Windows `\\?\`-prefixed,
 /// so paths past `MAX_PATH` work.
 pub fn write_atomic(path: &Path, contents: &[u8], new_file_mode: Option<u32>) -> io::Result<()> {
     #[cfg(windows)]
-    win::check_target(path)?;
+    win::prepare(path)?;
     let tmp = temp_path_for(path);
     let result =
         write_new(&tmp, contents, mode_for(path, new_file_mode)?).and_then(|()| swap(&tmp, path));
@@ -93,6 +115,34 @@ fn temp_path_for(path: &Path) -> PathBuf {
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+/// `.<name>.scenery-prev-<pid>-<nanos>-<seq>` next to `path`: the backup
+/// name of a Windows replace (see [`write_atomic`]). The name is kept exactly.
+#[cfg(windows)]
+fn prev_path_for(path: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut name = prev_prefix(path);
+    name.push(format!(
+        "{}-{nanos}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    parent.join(name)
+}
+
+/// `.<name>.scenery-prev-`, the start of every backup name for `path`.
+#[cfg(windows)]
+fn prev_prefix(path: &Path) -> std::ffi::OsString {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().unwrap_or_else(|| "config".as_ref()));
+    name.push(".scenery-prev-");
+    name
 }
 
 #[cfg(unix)]
@@ -167,7 +217,7 @@ fn create_unshared(tmp: &Path) -> io::Result<fs::File> {
 /// The Windows swap [`write_atomic`] describes.
 #[cfg(windows)]
 mod win {
-    use super::temp_path_for;
+    use super::{prev_path_for, prev_prefix};
     use crate::fs_retry::{is_transient, RETRY_WAITS_MS};
     use crate::reparse::Entry;
     use std::io;
@@ -194,7 +244,7 @@ mod win {
     const UNABLE_TO_MOVE_REPLACEMENT_2: i32 = 1177;
 
     /// Refuses a link, another reparse point or a folder at `path`; returns
-    /// what is there otherwise (`Missing` or `File`).
+    /// what is there otherwise (`Missing` or `File`). Every error names `path`.
     pub(super) fn check_target(path: &Path) -> io::Result<Entry> {
         let refuse = |why: &str| {
             Err(io::Error::new(
@@ -202,13 +252,88 @@ mod win {
                 format!("{} {why}", path.display()),
             ))
         };
-        match crate::reparse::classify(path)? {
-            e @ (Entry::Missing | Entry::File) => Ok(e),
+        let entry = crate::reparse::classify(path).map_err(|e| named(path, e, "", false))?;
+        match entry {
+            Entry::Missing | Entry::File => Ok(entry),
             Entry::Link(_) => refuse("is a link; Scenery does not write through it"),
+            e if crate::reparse::is_online_only(&e) => refuse(
+                "is an online-only file (its content is in the cloud, not on this PC); Scenery does not write through it",
+            ),
             Entry::OtherReparse { .. } => refuse(
-                "is an online-only file (a cloud placeholder or another special file); Scenery does not write through it",
+                "is a special file (such as a deduplicated file or an app alias); Scenery does not write through it",
             ),
             Entry::Dir => refuse("is a folder, not a file"),
+        }
+    }
+
+    /// [`check_target`], then the backup rule of [`super::write_atomic`]:
+    /// put back the one backup of a missing `path`, or delete the stale
+    /// backups beside an existing one.
+    pub(super) fn prepare(path: &Path) -> io::Result<()> {
+        let entry = check_target(path)?;
+        let prevs = leftover_backups(path);
+        if entry == Entry::Missing {
+            match prevs.as_slice() {
+                [] => {}
+                [prev] => {
+                    move_new(&verbatim(prev)?, &verbatim(path)?).map_err(|e| {
+                        named(
+                            path,
+                            e,
+                            &format!("its copy {} could not be put back", prev.display()),
+                            false,
+                        )
+                    })?;
+                    tracing::warn!(
+                        "put back {} from the copy an interrupted write left beside it",
+                        path.display()
+                    );
+                    return check_target(path).map(|_| ());
+                }
+                _ => tracing::warn!(
+                    "{} is missing and {} copies left by interrupted writes are beside it; they are kept",
+                    path.display(),
+                    prevs.len()
+                ),
+            }
+        } else {
+            for prev in prevs {
+                delete_backup(&prev);
+            }
+        }
+        Ok(())
+    }
+
+    /// Every `.<name>.scenery-prev-*` beside `path` (none when the folder
+    /// cannot be read).
+    fn leftover_backups(path: &Path) -> Vec<PathBuf> {
+        let prefix: Vec<u16> = prev_prefix(path).encode_wide().collect();
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let Ok(dir) = std::fs::read_dir(parent) else {
+            return Vec::new();
+        };
+        dir.filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name()
+                    .encode_wide()
+                    .take(prefix.len())
+                    .eq(prefix.iter().copied())
+            })
+            .map(|e| e.path())
+            .collect()
+    }
+
+    /// Deletes a backup (`fs_retry::remove_file` retries a hold for about a
+    /// second); gone already is fine; otherwise a warning names the folder.
+    fn delete_backup(prev: &Path) {
+        match crate::fs_retry::remove_file(prev) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(
+                "could not delete the previous copy of a file in {}: {}",
+                prev.parent().unwrap_or_else(|| Path::new(".")).display(),
+                crate::fs_retry::os_error(&e)
+            ),
         }
     }
 
@@ -220,6 +345,7 @@ mod win {
         let mut waits = RETRY_WAITS_MS.iter();
         loop {
             let attempt = match check_target(path)? {
+                // `check_target` errors already name `path`.
                 Entry::Missing => move_new(&src, &dst),
                 _ => replace(&src, &dst, path),
             };
@@ -277,8 +403,22 @@ mod win {
     /// old file at the backup name, which is moved straight back. On success
     /// the backup (the old file) is deleted.
     fn replace(src: &[u16], dst: &[u16], path: &Path) -> io::Result<()> {
-        let backup_path = temp_path_for(path);
+        let backup_path = prev_path_for(path);
         let backup = verbatim(&backup_path)?;
+        #[cfg(test)]
+        if let Some(code) = seam::take() {
+            // Stand in for Windows' failure, in the state its docs give.
+            if code == UNABLE_TO_MOVE_REPLACEMENT_2 {
+                crate::fs_retry::rename(path, &backup_path)?;
+            }
+            return Err(after_failure(
+                io::Error::from_raw_os_error(code),
+                &backup,
+                dst,
+                path,
+                &backup_path,
+            ));
+        }
         // SAFETY: all three are NUL-terminated wide strings alive for the
         // call; the two reserved pointers are null as required.
         let ok = unsafe {
@@ -292,20 +432,25 @@ mod win {
             )
         };
         if ok != 0 {
-            if let Err(e) = crate::fs_retry::remove_file(&backup_path) {
-                tracing::warn!(
-                    "replaced {} but could not delete its old copy {}: {e}",
-                    path.display(),
-                    backup_path.display()
-                );
-            }
+            delete_backup(&backup_path);
             return Ok(());
         }
         let e = io::Error::last_os_error();
+        Err(after_failure(e, &backup, dst, path, &backup_path))
+    }
+
+    /// After a failed replace: on 1177 the old file is at the backup name and
+    /// `path` is free, so it is moved straight back.
+    fn after_failure(
+        e: io::Error,
+        backup: &[u16],
+        dst: &[u16],
+        path: &Path,
+        backup_path: &Path,
+    ) -> io::Error {
         if e.raw_os_error() == Some(UNABLE_TO_MOVE_REPLACEMENT_2) {
-            // The old file is at the backup name and `path` is free.
-            if let Err(back) = move_new(&backup, dst) {
-                return Err(io::Error::new(
+            if let Err(back) = move_new(backup, dst) {
+                return io::Error::new(
                     back.kind(),
                     Failed {
                         message: format!(
@@ -315,10 +460,27 @@ mod win {
                         ),
                         os: back,
                     },
-                ));
+                );
             }
         }
-        Err(e)
+        e
+    }
+
+    /// Test-only: the next replace attempts fail with these Windows codes
+    /// (this thread only), in order.
+    #[cfg(test)]
+    pub(super) mod seam {
+        use std::cell::RefCell;
+        thread_local!(static FORCED: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) });
+        pub(in super::super) fn force(codes: &[i32]) {
+            FORCED.with(|f| *f.borrow_mut() = codes.to_vec());
+        }
+        pub(super) fn take() -> Option<i32> {
+            FORCED.with(|f| {
+                let mut f = f.borrow_mut();
+                (!f.is_empty()).then(|| f.remove(0))
+            })
+        }
     }
 
     /// The error `write_atomic` returns, in `fs_retry`'s words: "in use by
@@ -737,6 +899,111 @@ mod tests {
             assert_eq!(fs::read(&target).unwrap(), b"old");
             assert!(temp_files_in(&dir).is_empty());
             attrib(&target, "-r");
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        fn prev_files_in(dir: &Path) -> Vec<String> {
+            entries(dir)
+                .into_iter()
+                .filter(|n| n.contains(".scenery-prev-"))
+                .collect()
+        }
+
+        /// A missing `path` with one backup beside it (an interrupted
+        /// replace) gets the backup back before the write: the result keeps
+        /// the backup's access list, which only a replace of it would give.
+        #[test]
+        fn a_missing_target_gets_its_one_backup_back_first() {
+            let dir = temp_dir("prevback");
+            let target = dir.join("claude.json");
+            let prev = dir.join(".claude.json.scenery-prev-1-2-3");
+            fs::write(&prev, "old").unwrap();
+            let user = scenery_ipc::windows_security::current_user_sid_string().unwrap();
+            crate::owner_only::set_dacl_from_sddl(
+                &prev,
+                &format!("D:P(A;;FA;;;{user})(A;;FR;;;BU)"),
+            )
+            .unwrap();
+            let acl = crate::owner_only::raw_dacl(&prev).unwrap();
+
+            write_atomic(&target, b"new", Some(0o600)).unwrap();
+
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(crate::owner_only::raw_dacl(&target).unwrap(), acl);
+            assert_eq!(entries(&dir), vec!["claude.json".to_string()]);
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn stale_backups_beside_an_existing_target_are_deleted() {
+            let dir = temp_dir("prevstale");
+            let target = dir.join("claude.json");
+            fs::write(&target, "current").unwrap();
+            fs::write(dir.join(".claude.json.scenery-prev-1-2-3"), "older").unwrap();
+            fs::write(dir.join(".claude.json.scenery-prev-4-5-6"), "oldest").unwrap();
+            // Another file's backup is not touched.
+            fs::write(dir.join(".other.json.scenery-prev-1-2-3"), "x").unwrap();
+            write_atomic(&target, b"new", None).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(
+                entries(&dir),
+                vec![
+                    ".other.json.scenery-prev-1-2-3".to_string(),
+                    "claude.json".to_string()
+                ]
+            );
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn several_backups_of_a_missing_target_are_kept() {
+            let dir = temp_dir("prevmany");
+            let target = dir.join("claude.json");
+            fs::write(dir.join(".claude.json.scenery-prev-1-2-3"), "a").unwrap();
+            fs::write(dir.join(".claude.json.scenery-prev-4-5-6"), "b").unwrap();
+            write_atomic(&target, b"new", None).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(prev_files_in(&dir).len(), 2);
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        /// Windows' replace errors (forced through the test seam, in the
+        /// state its documentation gives) are retried; 1177's old file is
+        /// moved back from the backup each time.
+        #[test]
+        fn replace_errors_are_retried_and_leave_the_old_file() {
+            const REMOVE_REPLACED: i32 = 1175;
+            const MOVE_REPLACEMENT: i32 = 1176;
+            const MOVE_REPLACEMENT_2: i32 = 1177;
+            let dir = temp_dir("seam");
+            let target = dir.join("claude.json");
+
+            for codes in [
+                vec![MOVE_REPLACEMENT, MOVE_REPLACEMENT],
+                vec![MOVE_REPLACEMENT_2, REMOVE_REPLACED],
+            ] {
+                fs::write(&target, "old").unwrap();
+                win::seam::force(&codes);
+                write_atomic(&target, b"new", None).unwrap();
+                assert_eq!(fs::read(&target).unwrap(), b"new", "{codes:?}");
+                assert_eq!(entries(&dir), vec!["claude.json".to_string()]);
+            }
+
+            for code in [REMOVE_REPLACED, MOVE_REPLACEMENT_2] {
+                fs::write(&target, "old").unwrap();
+                win::seam::force(&[code; 10]);
+                let err = write_atomic(&target, b"new", None).unwrap_err();
+                win::seam::force(&[]);
+                let os = std::error::Error::source(&err)
+                    .and_then(|e| e.downcast_ref::<io::Error>())
+                    .and_then(io::Error::raw_os_error);
+                assert_eq!(os, Some(code));
+                let text = err.to_string();
+                assert!(text.contains(&target.display().to_string()), "{text}");
+                assert!(text.contains("tried for about a second"), "{text}");
+                assert_eq!(fs::read(&target).unwrap(), b"old", "{code}");
+                assert_eq!(entries(&dir), vec!["claude.json".to_string()]);
+            }
             let _ = crate::fs_retry::remove_dir_all(&dir);
         }
 
