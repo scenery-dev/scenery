@@ -161,11 +161,6 @@ fn is_sep(c: char) -> bool {
     c == '\\' || c == '/'
 }
 
-/// Bytes of the run of separators at the start of `s` (0 when none).
-fn sep_run(s: &str) -> usize {
-    s.bytes().take_while(|b| *b == b'\\' || *b == b'/').count()
-}
-
 /// Where the rest of a masked Windows path ends.
 fn ends_path(c: char) -> bool {
     c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '|' | '<' | '>')
@@ -195,44 +190,18 @@ fn match_word(text: &str, name: &str) -> Option<usize> {
     Some(ti)
 }
 
-/// Byte length of `pattern` at the start of `text`, or None. Letters
-/// compare with [`same_char`]; a run of separators (`\` or `/`, any
-/// number) on either side is one separator.
-fn match_prefix(text: &str, pattern: &str) -> Option<usize> {
-    let mut ti = 0;
-    let mut pat = pattern.chars().peekable();
-    while let Some(p) = pat.next() {
-        if is_sep(p) {
-            while pat.peek().is_some_and(|c| is_sep(*c)) {
-                pat.next();
-            }
-            let n = sep_run(&text[ti..]);
-            if n == 0 {
-                return None;
-            }
-            ti += n;
-        } else {
-            let c = text[ti..].chars().next()?;
-            if !same_char(c, p) {
-                return None;
-            }
-            ti += c.len_utf8();
-        }
-    }
-    Some(ti)
-}
-
 /// Prefixes that may stand before a drive path.
 const DRIVE_PREFIXES: &[&str] = &[r"\\?\", r"\??\"];
 
 /// A home given in a verbatim form, written plainly (`\\?\UNC\s\x` is
 /// `\\s\x`, `\\?\C:\x` and `\??\C:\x` are `C:\x`).
 fn strip_verbatim(home: &str) -> String {
-    if let Some(n) = match_prefix(home, r"\\?\UNC\") {
+    let sc = Scan::new(home);
+    if let Some(n) = sc.match_at(0, r"\\?\UNC\") {
         return format!(r"\\{}", &home[n..]);
     }
     for p in DRIVE_PREFIXES {
-        if let Some(n) = match_prefix(home, p) {
+        if let Some(n) = sc.match_at(0, p) {
             return home[n..].to_string();
         }
     }
@@ -304,7 +273,9 @@ impl<'a> Scan<'a> {
         self.run_end.get(p).map_or(0, |e| *e as usize - p)
     }
 
-    /// The end of `pattern` at `text[p..]`, compared like [`match_prefix`].
+    /// The end of `pattern` at `text[p..]`, or None. Letters compare with
+    /// [`same_char`]; a run of separators (`\` or `/`, any number) on
+    /// either side is one separator.
     fn match_at(&self, p: usize, pattern: &str) -> Option<usize> {
         let mut ti = p;
         let mut pat = pattern.chars().peekable();
@@ -445,6 +416,17 @@ fn users_at(sc: &Scan, i: usize) -> Option<(String, usize)> {
     if start == end {
         return None;
     }
+    // A folder named `Users` inside the Users folder (`/Users/\Users\bob`)
+    // is not the profile: the name after it is masked too.
+    while text[start..end].eq_ignore_ascii_case("users") {
+        let n = sc.sep_run(end);
+        let next = users_name_end(text, end + n);
+        if n == 0 || next == end + n {
+            break;
+        }
+        start = end + n;
+        end = next;
+    }
     let mut system = SYSTEM_USERS.contains(&text[start..end].to_ascii_lowercase().as_str());
     // `Public\..\alice` steps out of the system folder into a person's.
     while system {
@@ -480,6 +462,10 @@ fn users_at(sc: &Scan, i: usize) -> Option<(String, usize)> {
 /// tried, also at the last separator of a run (so `//home/x` still meets
 /// the Unix rule). Linear in the input length.
 fn scan_paths(text: &str, homes: &[String]) -> String {
+    // Every path rule needs a separator.
+    if !text.contains(['/', '\\']) {
+        return text.to_string();
+    }
     let sc = Scan::new(text);
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -496,10 +482,12 @@ fn scan_paths(text: &str, homes: &[String]) -> String {
         // Inside a run of separators only its first one is tried: a run
         // is one separator, so a later position can only match a subset
         // of what the first one does (the Unix rule below is still tried
-        // at every `/`, as before).
+        // at every `/`, as before). The position where the scan resumes
+        // after a match is tried too, even inside a run: there the run's
+        // first separator was part of the match (`/home//Users\bob`).
         let b = text.as_bytes();
         let sep = |k: usize| b[k] == b'\\' || b[k] == b'/';
-        let may_start = (sep(i) && (i == 0 || !sep(i - 1)))
+        let may_start = (sep(i) && (i == 0 || i == seg_start || !sep(i - 1)))
             || (b[i].is_ascii_alphabetic() && b.get(i + 1) == Some(&b':'));
         let home = if may_start {
             home_at(&sc, i, homes)
@@ -605,27 +593,23 @@ fn replace_words(text: &str, names: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     let mut prev: Option<char> = None;
-    // The ASCII first letters of the names (any case); a position whose
-    // ASCII character is none of them is skipped without trying a name.
+    // The ASCII characters that the first letter of some name matches by
+    // [`same_char`] (so `k` for a name starting with the Kelvin sign); a
+    // position with any other ASCII character cannot start a name and is
+    // skipped. A non-ASCII position is always tried (`\u{212A}` matches
+    // `k`).
     let mut firsts = [false; 128];
-    let mut any_non_ascii = false;
     for (name, _) in names {
-        match name.chars().next() {
-            Some(c) if c.is_ascii() => {
-                firsts[c.to_ascii_lowercase() as usize] = true;
-                firsts[c.to_ascii_uppercase() as usize] = true;
+        if let Some(c) = name.chars().next() {
+            for (x, f) in firsts.iter_mut().enumerate() {
+                *f |= same_char(char::from(x as u8), c);
             }
-            _ => any_non_ascii = true,
         }
     }
     'scan: while i < text.len() {
         let rest = &text[i..];
         let b = rest.as_bytes()[0];
-        let may_start = if b.is_ascii() {
-            firsts[b as usize]
-        } else {
-            any_non_ascii || names.iter().any(|(n, _)| !n.is_ascii())
-        };
+        let may_start = !b.is_ascii() || firsts[b as usize];
         if may_start && !prev.is_some_and(is_word_char) {
             for (name, with) in names {
                 if let Some(n) = match_word(rest, name) {

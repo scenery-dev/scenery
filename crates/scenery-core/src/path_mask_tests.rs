@@ -679,3 +679,59 @@ fn masking_is_linear_in_the_input_length() {
     }
     eprintln!("masking 2 MB: worst case {worst:?}");
 }
+
+// ---- Fix round 3 ----
+
+#[test]
+fn rules_are_tried_where_the_scan_resumes_after_a_match() {
+    let none = MaskContext::default();
+    assert_eq!(mask_paths_with(r"/home//Users\bob\x", &none), "~~/x");
+    for text in [
+        r"/Users//Users\bob\x",
+        r"/users/\Users\bob\x",
+        r"/home/\Users\bob\x",
+    ] {
+        let out = mask_paths_with(text, &none);
+        assert!(!out.contains("bob"), "{text} -> {out}");
+    }
+}
+
+#[test]
+fn a_users_folder_named_users_does_not_hide_the_next_name() {
+    let none = MaskContext::default();
+    let out = mask_paths_with(r"/Users/\Users\bob", &none);
+    assert!(!out.contains("bob"), "{out}");
+    let out = mask_paths_with(r"C:\Users\Users\bob\x", &none);
+    assert!(!out.contains("bob"), "{out}");
+    // A last name `Users` is still masked.
+    assert_eq!(mask_paths_with(r"C:\Users\Users", &none), "~");
+}
+
+#[test]
+fn the_name_prefilter_keeps_case_folded_first_letters() {
+    // U+212A KELVIN SIGN lowercases to `k`.
+    let ctx = MaskContext {
+        homes: vec![r"C:\Users\kim".into()],
+        user_names: vec!["Kim".into()],
+        host_names: vec!["kpc".into()],
+        ..Default::default()
+    };
+    assert_eq!(mask_free_text_with("hi \u{212A}im", &ctx), "hi ~");
+    assert_eq!(mask_paths_with("on \u{212A}PC", &ctx), "on <host>");
+    // A name that starts with the Kelvin sign matches a plain `k`.
+    let kelvin = MaskContext {
+        homes: vec![r"C:\Users\x".into()],
+        user_names: vec!["\u{212A}im".into()],
+        ..Default::default()
+    };
+    assert_eq!(mask_free_text_with("hi kim", &kelvin), "hi ~");
+}
+
+#[test]
+fn text_without_a_separator_still_gets_the_sid_and_host_rules() {
+    let ctx = win_ctx();
+    assert_eq!(
+        mask_free_text_with("alice on DESKTOP-7Q2 as S-1-5-21-1-2-3-4", &ctx),
+        "~ on <host> as <sid>"
+    );
+}
