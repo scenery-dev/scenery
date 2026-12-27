@@ -197,3 +197,168 @@ fn a_link_or_special_file_is_never_opened_and_reads_false() {
     assert!(!is_executable(&f, &fs::symlink_metadata(&f).unwrap()));
     assert!(set_executable(&f, true).is_err());
 }
+
+/// Removes the test home and data-dir variables for one test (under the
+/// crate's environment lock) and puts them back on drop.
+#[cfg(windows)]
+struct NoOverride {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(windows)]
+impl NoOverride {
+    fn new() -> Self {
+        let lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let names = ["SCENERY_TEST_HOME", "SCENERY_TEST_DATA_DIR"];
+        let saved = names.iter().map(|n| (*n, std::env::var_os(n))).collect();
+        for n in names {
+            std::env::remove_var(n);
+        }
+        forget_roots();
+        NoOverride { saved, _lock: lock }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for NoOverride {
+    fn drop(&mut self) {
+        forget_roots();
+        for (n, v) in &self.saved {
+            match v {
+                Some(v) => std::env::set_var(n, v),
+                None => std::env::remove_var(n),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_write_with_no_override_and_no_bootstrapped_root_is_refused() {
+    let _env = NoOverride::new();
+    let real_db = crate::state::AppState::resolve_root_dir()
+        .unwrap()
+        .join("state.db")
+        .into_std_path_buf();
+    let real_root = real_db.parent().unwrap().to_path_buf();
+    let (db_before, root_before) = (real_db.exists(), real_root.exists());
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("run");
+    fs::write(&f, "echo hi").unwrap();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = set_executable(&f, true);
+    }));
+    let msg = r
+        .expect_err("the write must be refused loudly")
+        .downcast::<String>()
+        .map(|s| *s)
+        .unwrap_or_default();
+    assert!(msg.contains("refusing"), "{msg}");
+    assert_eq!(real_db.exists(), db_before, "the real state.db was touched");
+    assert_eq!(
+        real_root.exists(),
+        root_before,
+        "the real data folder was touched"
+    );
+    // What needs no row still works and writes nothing.
+    set_executable(&f, false).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn rows_land_in_the_bootstrapped_roots_state_db() {
+    let _env = NoOverride::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
+    crate::state::AppState::bootstrap_in(root.clone()).unwrap();
+    let f = tmp.path().join("run");
+    fs::write(&f, "echo hi").unwrap();
+    set_executable(&f, true).unwrap();
+    let conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT executable FROM exec_bits WHERE path = ?1",
+            [crate::path_key::stored(&f)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    drop(conn);
+    before_change(tmp.path());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_merge_copy_drops_the_stale_rows_of_what_it_overwrote() {
+    let env = Env::new(true);
+    let h = env.home.path();
+    let (src, dest, fresh) = (h.join("src"), h.join("dest"), h.join("fresh"));
+    fs::create_dir_all(src.join("scripts")).unwrap();
+    fs::create_dir_all(dest.join("scripts")).unwrap();
+    fs::write(dest.join("scripts/run"), "old").unwrap();
+    set_executable(&dest.join("scripts/run"), true).unwrap();
+    fs::write(dest.join("keep"), "mine").unwrap();
+    set_executable(&dest.join("keep"), true).unwrap();
+    fs::write(src.join("scripts/run"), "echo new").unwrap();
+    fs::write(src.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+
+    crate::safe_copy::copy_tree(&src, &dest).unwrap();
+    let run = dest.join("scripts/run");
+    assert!(!is_executable(&run, &fs::symlink_metadata(&run).unwrap()));
+    assert_eq!(recorded_row(&run), None, "the stale row is gone");
+    assert_eq!(
+        recorded_row(&dest.join("keep")),
+        Some(true),
+        "not overwritten"
+    );
+
+    // Without `keep`, the merged tree hashes as a fresh copy of src.
+    crate::fs_retry::remove_file(&dest.join("keep")).unwrap();
+    crate::safe_copy::copy_tree(&src, &fresh).unwrap();
+    assert_eq!(
+        crate::skill_tree::survey(&dest).unwrap().tree_hash,
+        crate::skill_tree::survey(&fresh).unwrap().tree_hash
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn set_executable_false_clears_a_stale_row() {
+    let env = Env::new(true);
+    let f = env.home.path().join("run");
+    fs::write(&f, "echo hi").unwrap();
+    set_executable(&f, true).unwrap();
+    // The file is replaced by something that is not Scenery.
+    fs::write(&f, "echo other").unwrap();
+    assert_eq!(recorded_row(&f), Some(true));
+    set_executable(&f, false).unwrap();
+    assert_eq!(recorded_row(&f), None);
+    assert!(!is_executable(&f, &fs::symlink_metadata(&f).unwrap()));
+    // And a `#!` file set to not executable keeps a `0` row.
+    fs::write(&f, "#!/bin/sh\n").unwrap();
+    set_executable(&f, false).unwrap();
+    assert_eq!(recorded_row(&f), Some(false));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_single_file_rename_and_remove_carry_the_row() {
+    let env = Env::new(true);
+    let h = env.home.path();
+    let (a, b, c) = (h.join("a"), h.join("b"), h.join("c"));
+    fs::write(&a, "echo a").unwrap();
+    set_executable(&a, true).unwrap();
+    crate::fs_retry::rename(&a, &b).unwrap();
+    assert_eq!(recorded_row(&a), None);
+    assert_eq!(recorded_row(&b), Some(true));
+    // A rename onto a file with its own row replaces that row.
+    fs::write(&c, "#!/bin/sh\n").unwrap();
+    set_executable(&c, false).unwrap();
+    fs::write(&a, "echo plain").unwrap();
+    crate::fs_retry::rename(&a, &c).unwrap();
+    assert_eq!(recorded_row(&c), None, "c is now the plain file");
+    assert!(!is_executable(&c, &fs::symlink_metadata(&c).unwrap()));
+    crate::fs_retry::remove_file(&b).unwrap();
+    assert_eq!(recorded_row(&b), None);
+}

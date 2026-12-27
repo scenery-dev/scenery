@@ -724,3 +724,26 @@ fn repack_carries_the_recorded_bits() {
     assert_eq!(mode_of("scripts/run") & 0o777, 0o755);
     assert_eq!(mode_of("SKILL.md") & 0o777, 0o644);
 }
+
+#[cfg(windows)]
+#[test]
+fn an_unpack_over_a_stale_row_ends_with_the_archives_bit() {
+    let env = crate::exec_bit::tests::Env::new(true);
+    let work = Utf8PathBuf::from_path_buf(env.home.path().join("work")).unwrap();
+    let dest = work.join("dest");
+    fs::create_dir_all(dest.join("scripts")).unwrap();
+    let run = dest.join("scripts").join("run").into_std_path_buf();
+    fs::write(&run, "old").unwrap();
+    crate::exec_bit::set_executable(&run, true).unwrap();
+    let archive = tar_with(&work, |b| {
+        add_file(b, "scripts/run", b"echo plain\n");
+        add_file(b, "SKILL.md", b"---\nname: x\n---\n");
+    });
+    unpack_cskill_archive(&archive, &dest).unwrap();
+    assert_eq!(fs::read(&run).unwrap(), b"echo plain\n");
+    assert!(!crate::exec_bit::is_executable(
+        &run,
+        &fs::symlink_metadata(&run).unwrap()
+    ));
+    assert_eq!(crate::exec_bit::recorded_row(&run), None);
+}

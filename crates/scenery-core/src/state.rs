@@ -120,6 +120,8 @@ impl AppState {
     /// the daemon's `--state-dir` override flag (planned for M2).
     pub fn bootstrap_in(root_dir: Utf8PathBuf) -> Result<Self> {
         prepare_root_dir(&root_dir)?;
+        // Windows: executable bits are kept in THIS state.db (no-op elsewhere).
+        crate::exec_bit::note_root(root_dir.as_std_path());
         fs::create_dir_all(root_dir.join("skills"))
             .with_context(|| format!("failed to create skills dir under {root_dir}"))?;
         fs::create_dir_all(root_dir.join("cache"))
