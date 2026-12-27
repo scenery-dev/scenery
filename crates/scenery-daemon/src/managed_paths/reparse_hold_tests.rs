@@ -18,10 +18,10 @@ fn a_hold_is_a_change_of_state_once() {
     assert!(!note(db, &p, &Hold::held("same state, other words")));
     let copy = t.path().join("copy");
     assert!(
-        note(db, &p, &Hold::copied("copied", &copy)),
+        note(db, &p, &Hold::copied("copied", &copy, &p)),
         "another state"
     );
-    assert!(!note(db, &p, &Hold::copied("again", &copy)));
+    assert!(!note(db, &p, &Hold::copied("again", &copy, &p)));
     assert_eq!(
         recorded(db, &p).unwrap().backup.as_deref(),
         Some(copy.to_string_lossy().as_ref())
@@ -80,4 +80,211 @@ fn a_failed_whole_move_leaves_the_folder_and_no_backup_or_entry() {
         .map(|d| d.count())
         .unwrap_or(0);
     assert_eq!(left, 0, "no empty backup folders are left");
+}
+
+// ── pass: three ticks per state ────────────────────────────────────────────
+
+struct PassFixture {
+    _t: tempfile::TempDir,
+    state: scenery_core::state::AppState,
+    src: PathBuf,
+}
+
+fn pass_fixture() -> PassFixture {
+    let (t, state) = db();
+    let src = t.path().join("home").join("skills").join("x");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("SKILL.md"), b"s").unwrap();
+    std::fs::write(src.join("cloud.txt"), b"c").unwrap();
+    PassFixture { _t: t, state, src }
+}
+
+impl PassFixture {
+    fn tick(&self) -> (Pass, Vec<String>) {
+        let journal = RestoreJournal::for_state(&self.state);
+        seam::warnings_during(|| {
+            pass(&Mover {
+                db: self.state.db_path.as_std_path(),
+                journal: &journal,
+                slug: "x",
+                src: &self.src,
+                source: JournalSource::Adopted,
+                extra: serde_json::json!({}),
+                who: "test",
+            })
+        })
+    }
+
+    fn record(&self) -> Option<Hold> {
+        recorded(self.state.db_path.as_std_path(), &self.src)
+    }
+
+    /// Backups made (each `restore-backups/<ts>/<kind>/<slug>` folder).
+    fn backups(&self) -> usize {
+        let root = RestoreJournal::for_state(&self.state).backups_root();
+        let Ok(rd) = std::fs::read_dir(root.as_std_path()) else {
+            return 0;
+        };
+        rd.flatten()
+            .flat_map(|ts| std::fs::read_dir(ts.path()).into_iter().flatten().flatten())
+            .flat_map(|kind| {
+                std::fs::read_dir(kind.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+            })
+            .count()
+    }
+}
+
+#[test]
+fn a_held_folder_that_cannot_move_stays_quietly_over_three_ticks() {
+    let f = pass_fixture();
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    let ticks: Vec<_> = (0..3).map(|_| f.tick()).collect();
+    let newly: Vec<bool> = ticks
+        .iter()
+        .map(|(p, _)| match p {
+            Pass::Stays { newly, .. } => *newly,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(newly, [true, false, false], "a change of state once");
+    assert!(
+        ticks.iter().all(|(_, w)| w.is_empty()),
+        "the caller warns, once"
+    );
+    assert_eq!(seam::renames(), 3, "one rename try per tick");
+    assert_eq!(f.backups(), 0, "no backup, no copy");
+    assert!(RestoreJournal::for_state(&f.state)
+        .read_all()
+        .unwrap()
+        .is_empty());
+    assert_eq!(f.record().unwrap().state, "held");
+    assert_eq!(std::fs::read(f.src.join("cloud.txt")).unwrap(), b"c");
+}
+
+#[test]
+fn a_held_folder_is_moved_whole_once_the_rename_works() {
+    let f = pass_fixture();
+    {
+        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+        assert!(matches!(f.tick().0, Pass::Stays { newly: true, .. }));
+    }
+    let _seam = seam::set(seam::cloud_txt_is_online_only, false);
+    let (moved, warned) = f.tick();
+    let Pass::Moved(dest) = moved else {
+        panic!("{moved:?}")
+    };
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(std::fs::read(dest.join("cloud.txt")).unwrap(), b"c");
+    assert!(f.record().is_none());
+    assert_eq!(f.backups(), 1);
+    let (third, warned) = f.tick();
+    assert!(matches!(third, Pass::Gone), "{third:?}");
+    assert!(warned.is_empty());
+    assert_eq!(seam::renames(), 1);
+    assert_eq!(f.backups(), 1, "never a second backup");
+}
+
+#[test]
+fn a_folder_no_longer_held_is_cleared_and_handled_as_usual() {
+    let f = pass_fixture();
+    {
+        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+        f.tick();
+    }
+    // The online-only file is now a plain file: no stand-in.
+    let ticks: Vec<_> = (0..3).map(|_| f.tick()).collect();
+    assert!(ticks.iter().all(|(p, _)| matches!(p, Pass::Normal)));
+    assert_eq!(ticks[0].1.len(), 1, "cleared: warned once {:?}", ticks[0].1);
+    assert!(ticks[1].1.is_empty() && ticks[2].1.is_empty());
+    assert!(f.record().is_none());
+    assert_eq!(f.backups(), 0);
+}
+
+#[test]
+fn a_held_folder_that_goes_away_is_cleared_and_a_return_is_new() {
+    let f = pass_fixture();
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    assert!(matches!(f.tick().0, Pass::Stays { newly: true, .. }));
+    std::fs::remove_dir_all(&f.src).unwrap();
+    let (gone, warned) = f.tick();
+    assert!(matches!(gone, Pass::Gone));
+    assert_eq!(warned.len(), 1, "cleared: {warned:?}");
+    assert!(f.record().is_none());
+    let (again, warned) = f.tick();
+    assert!(matches!(again, Pass::Gone) && warned.is_empty());
+    // It comes back at the same path: a new hold, reported again.
+    std::fs::create_dir_all(&f.src).unwrap();
+    std::fs::write(f.src.join("cloud.txt"), b"c2").unwrap();
+    assert!(matches!(f.tick().0, Pass::Stays { newly: true, .. }));
+}
+
+// Windows: a read-only folder does not stop a delete inside it there, so the
+// failed removal is made with Unix modes (Files plan).
+#[cfg(unix)]
+#[test]
+fn a_copied_folder_only_retries_its_removal_over_three_ticks() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = pass_fixture();
+    std::fs::remove_file(f.src.join("cloud.txt")).unwrap();
+    let db = f.state.db_path.as_std_path();
+    // A backup was made earlier; the removal failed part-way.
+    let backup = RestoreJournal::for_state(&f.state)
+        .backups_root()
+        .as_std_path()
+        .join("ts")
+        .join("revoked-reappeared")
+        .join("x");
+    std::fs::create_dir_all(&backup).unwrap();
+    std::fs::write(backup.join("SKILL.md"), b"s").unwrap();
+    assert!(note(
+        db,
+        &f.src,
+        &Hold::copied("could not remove", &backup, &f.src).at(&f.src, "x")
+    ));
+    let parent = f.src.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let stuck: Vec<_> = (0..2).map(|_| f.tick()).collect();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (p, w) in &stuck {
+        assert!(matches!(p, Pass::Stays { newly: false, .. }), "{p:?}");
+        assert!(w.is_empty(), "quiet: {w:?}");
+    }
+    assert_eq!(f.backups(), 1, "no second backup, no copy");
+    assert_eq!(f.record().unwrap().state, "copied");
+    let (third, warned) = f.tick();
+    assert!(
+        matches!(third, Pass::Removed(ref b) if *b == backup),
+        "{third:?}"
+    );
+    assert_eq!(warned.len(), 1, "cleared: {warned:?}");
+    assert!(std::fs::symlink_metadata(&f.src).is_err());
+    assert!(f.record().is_none());
+    assert_eq!(f.backups(), 1);
+}
+
+#[test]
+fn a_copied_folder_changed_since_is_handled_as_usual() {
+    let f = pass_fixture();
+    std::fs::remove_file(f.src.join("cloud.txt")).unwrap();
+    let db = f.state.db_path.as_std_path();
+    let backup = f.src.parent().unwrap().join("elsewhere");
+    std::fs::create_dir_all(&backup).unwrap();
+    note(
+        db,
+        &f.src,
+        &Hold::copied("could not remove", &backup, &f.src).at(&f.src, "x"),
+    );
+    std::fs::write(f.src.join("SKILL.md"), b"edited since").unwrap();
+    let (p, warned) = f.tick();
+    assert!(matches!(p, Pass::Normal), "{p:?}");
+    assert_eq!(warned.len(), 1);
+    assert!(f.record().is_none());
+    assert_eq!(
+        std::fs::read(f.src.join("SKILL.md")).unwrap(),
+        b"edited since",
+        "nothing removed"
+    );
 }

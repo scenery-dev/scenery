@@ -33,6 +33,7 @@ use scenery_core::reparse::Entry;
 use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal};
 use std::io;
 use std::path::{Path, PathBuf};
+use tracing::{debug, warn};
 
 /// `detail.reason` of the journal entry for a folder moved whole.
 pub const REASON_HELD: &str = "held_reparse_point";
@@ -307,6 +308,22 @@ pub struct Hold {
     /// The one backup made of the folder while it stays, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
+    /// `copied`: the fingerprint of the folder left in place, taken right
+    /// after its removal failed. The removal is retried only while the
+    /// folder still equals it (and so the backup holds everything in it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    /// The folder, as given (the key holds it only in its stored form).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The name its backup folder takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    /// The `managed_path_markers` row kept while the folder stays (an IT
+    /// removal that left it in place), dropped once it is moved or gone.
+    /// Such a hold is retried by [`revisit_all`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<String>,
 }
 
 impl Hold {
@@ -315,15 +332,47 @@ impl Hold {
             state: "held".into(),
             why: why.into(),
             backup: None,
+            fingerprint: None,
+            path: None,
+            slug: None,
+            marker: None,
         }
     }
 
-    pub fn copied(why: impl Into<String>, backup: &Path) -> Self {
+    /// A backup was made but the folder could not be removed. The folder's
+    /// fingerprint is taken now, as it was left.
+    pub fn copied(why: impl Into<String>, backup: &Path, left: &Path) -> Self {
         Self {
             state: "copied".into(),
             why: why.into(),
             backup: Some(backup.to_string_lossy().to_string()),
+            fingerprint: fingerprint(left),
+            path: None,
+            slug: None,
+            marker: None,
         }
+    }
+
+    /// Names the folder and its slug (for [`revisit_all`]).
+    pub fn at(mut self, path: &Path, slug: &str) -> Self {
+        self.path = Some(path.to_string_lossy().to_string());
+        self.slug = Some(slug.to_string());
+        self
+    }
+
+    /// The marker row kept while the folder stays.
+    pub fn with_marker(mut self, marker: &str) -> Self {
+        self.marker = Some(marker.to_string());
+        self
+    }
+}
+
+/// The fingerprint of a folder (`None` for anything else, or one that cannot
+/// be read through).
+fn fingerprint(p: &Path) -> Option<String> {
+    match scenery_core::reparse::classify(p) {
+        Ok(Entry::Dir) => scenery_core::safe_copy::tree_fingerprint(p, &[]).ok(),
+        _ => None,
     }
 }
 
@@ -353,6 +402,22 @@ pub fn recorded(db: &Path, path: &Path) -> Option<Hold> {
     v.and_then(|v| serde_json::from_str(&v).ok())
 }
 
+/// Whether `path` is a folder an IT removal left in place with its marker
+/// row kept ([`revisit_all`] looks after it; nothing else hashes, uploads or
+/// moves it). Reads through `conn`; a read error reads as no.
+pub fn left_by_removal(conn: &Connection, path: &Path) -> bool {
+    conn.query_row(
+        "SELECT value FROM sync_state WHERE key = ?1",
+        [key(path)],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|v| serde_json::from_str::<Hold>(&v).ok())
+    .is_some_and(|h| h.marker.is_some())
+}
+
 /// Record `hold` for `path`. `true` when this is a change of state (nothing
 /// was recorded, or another state or backup was): the caller then writes its
 /// warning; otherwise it stays quiet. A write that fails also answers `true`,
@@ -362,7 +427,15 @@ pub fn note(db: &Path, path: &Path, hold: &Hold) -> bool {
     let changed = prior
         .as_ref()
         .map_or(true, |p| p.state != hold.state || p.backup != hold.backup);
-    if !changed {
+    // Who it names (path, slug, kept marker row) is kept up to date
+    // without counting as a change of state.
+    let names_differ = prior.as_ref().map_or(true, |p| {
+        p.marker != hold.marker
+            || p.path != hold.path
+            || p.slug != hold.slug
+            || p.fingerprint != hold.fingerprint
+    });
+    if !changed && !names_differ {
         return false;
     }
     let Ok(value) = serde_json::to_string(hold) else {
@@ -375,7 +448,7 @@ pub fn note(db: &Path, path: &Path, hold: &Hold) -> bool {
             rusqlite::params![key(path), value],
         );
     }
-    true
+    changed
 }
 
 /// Forget the hold of `path` (the folder was moved or is gone). `true` when
@@ -387,6 +460,269 @@ pub fn clear(db: &Path, path: &Path) -> bool {
                 .context("reparse hold: clear")
         })
         .is_ok_and(|n| n > 0)
+}
+
+/// A folder one pass looks at, and how a whole move of it is journaled.
+pub struct Mover<'a> {
+    pub db: &'a Path,
+    pub journal: &'a RestoreJournal,
+    /// The name its backup folder takes.
+    pub slug: &'a str,
+    pub src: &'a Path,
+    pub source: JournalSource,
+    /// Members added to the journal entry's `detail`.
+    pub extra: serde_json::Value,
+    /// Who is asking, for the log.
+    pub who: &'a str,
+}
+
+/// What one [`pass`] found and did.
+#[derive(Debug)]
+pub enum Pass {
+    /// Nothing is held there and nothing was recorded (or the record was
+    /// cleared): the caller takes its usual path.
+    Normal,
+    /// Nothing is there any more (a record is cleared).
+    Gone,
+    /// Moved whole into `restore-backups/<ts>/reparse-held/<slug>`.
+    Moved(PathBuf),
+    /// A folder copied earlier, whose removal had failed, is now removed;
+    /// the path is the backup made then.
+    Removed(PathBuf),
+    /// Still in place; nothing was copied, deleted or journaled for good.
+    /// `newly`: it entered this state on this pass (the caller warns once).
+    Stays { why: String, newly: bool },
+}
+
+/// One look at a folder that may be held, cheap while it stays held: one
+/// classify pass and at most one rename; never a copy, never a second
+/// backup, the journal written only right before a rename that can work.
+///
+/// - Nothing there: the record (if any) is cleared, [`Pass::Gone`].
+/// - It holds a special entry: one try at the whole-folder move
+///   ([`move_whole_into_backups`]); it stays held otherwise.
+/// - Recorded `copied`, still equal to what was left: only the removal is
+///   retried. Changed since (the user edited it): the record is cleared and
+///   the caller takes its usual path (a new backup of the new content).
+/// - Recorded `held`, no longer holding a special entry: cleared, usual path.
+///
+/// A record cleared here is logged at warn (a change of state); a pass that
+/// changes nothing is quiet.
+pub fn pass(m: &Mover<'_>) -> Pass {
+    let rec = recorded(m.db, m.src);
+    if std::fs::symlink_metadata(m.src).is_err() {
+        if rec.is_some() && clear(m.db, m.src) {
+            warn!(who = m.who, path = %m.src.display(), "the folder Scenery could not move is gone; it is no longer held");
+        }
+        return Pass::Gone;
+    }
+    if let Some(why) = held_reason(m.src) {
+        if let Some(reason) = cannot_rename(m.src, m.journal) {
+            let why = format!("{why}; {reason}");
+            let newly = note(
+                m.db,
+                m.src,
+                &keep_marker(Hold::held(&why), &rec).at(m.src, m.slug),
+            );
+            return Pass::Stays { why, newly };
+        }
+        return match move_whole_into_backups(m.journal, m.slug, m.src, m.source, m.extra.clone()) {
+            Ok(dest) => {
+                clear(m.db, m.src);
+                warn!(
+                    who = m.who,
+                    path = %m.src.display(),
+                    backup = %dest.display(),
+                    "the folder holds a special file (such as an online-only file); it was moved whole into Scenery's backups, nothing was copied or deleted"
+                );
+                Pass::Moved(dest)
+            }
+            Err(e) => {
+                let why = format!("{e:#}");
+                let newly = note(
+                    m.db,
+                    m.src,
+                    &keep_marker(Hold::held(&why), &rec).at(m.src, m.slug),
+                );
+                Pass::Stays { why, newly }
+            }
+        };
+    }
+    let Some(rec) = rec else {
+        return Pass::Normal;
+    };
+    if rec.state == "copied" {
+        let backup = rec.backup.as_deref().map(PathBuf::from);
+        let backup_kept = backup
+            .as_deref()
+            .is_some_and(|b| std::fs::symlink_metadata(b).is_ok());
+        let same = rec.fingerprint.is_none() || fingerprint(m.src) == rec.fingerprint;
+        if let (true, true, Some(backup)) = (backup_kept, same, backup) {
+            return match remove_entry(m.src) {
+                Ok(()) => {
+                    clear(m.db, m.src);
+                    warn!(who = m.who, path = %m.src.display(), backup = %backup.display(), "the folder copied into Scenery's backups earlier is removed now");
+                    Pass::Removed(backup)
+                }
+                Err(e) => {
+                    debug!(who = m.who, path = %m.src.display(), error = %e, "the copied folder still cannot be removed");
+                    // A removal that failed part-way took out only what the
+                    // backup holds: what is left is the new baseline.
+                    let mut now = rec.clone();
+                    now.fingerprint = fingerprint(m.src);
+                    note(m.db, m.src, &now);
+                    Pass::Stays {
+                        why: rec.why,
+                        newly: false,
+                    }
+                }
+            };
+        }
+    }
+    clear(m.db, m.src);
+    warn!(who = m.who, path = %m.src.display(), "the folder Scenery could not move has changed or no longer holds a special file; it is handled as usual again");
+    Pass::Normal
+}
+
+/// A held record keeps the marker row an earlier record named.
+fn keep_marker(h: Hold, prior: &Option<Hold>) -> Hold {
+    match prior.as_ref().and_then(|p| p.marker.as_deref()) {
+        Some(mk) => h.with_marker(mk),
+        None => h,
+    }
+}
+
+/// Why a rename of `src` into the backups cannot work, known without trying
+/// (and so without journaling): the backups are on another drive. Windows
+/// only (a drive letter or share differs); `None` elsewhere.
+fn cannot_rename(src: &Path, journal: &RestoreJournal) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::path::Component;
+        let root = journal.backups_root();
+        let drive = |p: &Path| match p.components().next() {
+            Some(Component::Prefix(x)) => Some(x.as_os_str().to_string_lossy().to_lowercase()),
+            _ => None,
+        };
+        let (a, b) = (drive(src), drive(root.as_std_path()));
+        if a.is_some() && b.is_some() && a != b {
+            return Some(format!(
+                "it is on another drive than Scenery's backups, so it cannot be moved whole and was left as it is ({})",
+                src.display()
+            ));
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (src, journal);
+        None
+    }
+}
+
+/// Every hold an IT removal recorded with a kept marker row, looked at again
+/// (one [`pass`] each, under the skill-removal lock): moved whole or gone,
+/// the marker row goes and the record is cleared. Any other recorded hold
+/// whose folder is gone is cleared too (its owner's own pass handles the
+/// rest). Cheap with nothing recorded: one query.
+pub fn revisit_all(db: &Path, journal: &RestoreJournal) {
+    let rows: Vec<(String, String)> = match open(db).and_then(|c| {
+        let mut st = c
+            .prepare("SELECT key, value FROM sync_state WHERE key LIKE 'reparse_held:%'")
+            .context("reparse hold: list")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .context("reparse hold: list")?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(rows)
+    }) {
+        Ok(r) => r,
+        Err(e) => {
+            debug!(error = %e, "reparse hold: cannot list holds; retrying later");
+            return;
+        }
+    };
+    if rows.is_empty() {
+        return;
+    }
+    let _lock = match super::marker::try_lock_skill_removal(db) {
+        Ok(Some(l)) => l,
+        _ => return,
+    };
+    for (key, value) in rows {
+        let Ok(hold) = serde_json::from_str::<Hold>(&value) else {
+            continue;
+        };
+        let Some(path) = hold.path.as_deref().map(PathBuf::from) else {
+            continue;
+        };
+        let Some(marker) = hold.marker.clone() else {
+            if std::fs::symlink_metadata(&path).is_err() {
+                if let Ok(c) = open(db) {
+                    let _ = c.execute("DELETE FROM sync_state WHERE key = ?1", [&key]);
+                }
+            }
+            continue;
+        };
+        let slug = hold.slug.clone().unwrap_or_default();
+        let m = Mover {
+            db,
+            journal,
+            slug: &slug,
+            src: &path,
+            source: JournalSource::Adopted,
+            extra: serde_json::json!({}),
+            who: "revisit",
+        };
+        match pass(&m) {
+            Pass::Gone | Pass::Moved(_) | Pass::Removed(_) => drop_marker(db, &marker),
+            Pass::Normal => {
+                // No longer held: the IT removal it was left over from
+                // finishes with the same whole move (a rename is the backup),
+                // so nothing of it is ever copied here. A move that fails is
+                // recorded again and retried on the next pass.
+                match move_whole_into_backups(
+                    journal,
+                    &slug,
+                    &path,
+                    JournalSource::Adopted,
+                    serde_json::json!({}),
+                ) {
+                    Ok(dest) => {
+                        drop_marker(db, &marker);
+                        warn!(path = %path.display(), backup = %dest.display(), "a skill folder Scenery removed is moved whole into Scenery's backups now");
+                    }
+                    Err(e) => {
+                        let h = Hold::held(format!("{e:#}"))
+                            .at(&path, &slug)
+                            .with_marker(&marker);
+                        if note(db, &path, &h) {
+                            warn!(path = %path.display(), error = %format!("{e:#}"), "a skill folder Scenery removed cannot be moved; it is left as it is");
+                        }
+                    }
+                }
+            }
+            Pass::Stays { why, newly } => {
+                if newly {
+                    warn!(path = %path.display(), error = %why, "a skill folder Scenery removed still holds a special file and cannot be moved; it is left as it is");
+                } else {
+                    debug!(path = %path.display(), "a held skill folder is still where it was");
+                }
+            }
+        }
+    }
+}
+
+fn drop_marker(db: &Path, marker: &str) {
+    if let Ok(c) = open(db) {
+        let _ = super::marker::marker_key(&c, marker).and_then(|key| {
+            c.execute(
+                "DELETE FROM managed_path_markers WHERE path = ?1",
+                rusqlite::params![key],
+            )
+        });
+    }
 }
 
 /// Remove one entry without following it: nothing there is fine, a link is

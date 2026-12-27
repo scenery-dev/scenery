@@ -214,8 +214,16 @@ mod fallback {
     /// every create each component from the bundle root down is classified
     /// without following it, and a link (a junction or symlink) or any other
     /// reparse point among them refuses the write. Files are created new
-    /// (`create_new`) with `FILE_FLAG_OPEN_REPARSE_POINT`, so the create
-    /// never goes through a reparse point put there after the check.
+    /// (`create_new`) with `FILE_FLAG_OPEN_REPARSE_POINT`, so the final
+    /// component is never a reparse point the create goes through.
+    ///
+    /// What this does NOT close: a PARENT folder swapped for a junction
+    /// between the check and the create (or the rename that follows it) is
+    /// followed, because `FILE_FLAG_OPEN_REPARSE_POINT` applies to the last
+    /// component only, so the write can land where the junction points. The
+    /// chain is checked again right before the rename, which narrows the
+    /// window but does not close it. Only someone who can already write the
+    /// bundle's parent folders can do this.
     pub struct BundleDir {
         /// The bundle root, as given to [`BundleDir::open_or_create`].
         root: Utf8PathBuf,

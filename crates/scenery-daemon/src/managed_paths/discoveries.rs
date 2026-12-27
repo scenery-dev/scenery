@@ -727,6 +727,13 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
                         debug!(slug = %item.slug, "discoveries: built-in skill — skipping");
                         continue;
                     }
+                    // A folder an IT removal had to leave in place (it holds
+                    // an online-only file; its marker row is kept): Scenery's
+                    // until it is moved, never the user's own new skill.
+                    if super::reparse_hold::left_by_removal(conn, path) {
+                        debug!(slug = %item.slug, "discoveries: folder left in place by a removal — skipping");
+                        continue;
+                    }
                     let reason = match db_ownership_in(conn, &markers, path) {
                         DbOwnership::Verified => {
                             debug!(slug = %item.slug, "discoveries: verified managed — skipping");

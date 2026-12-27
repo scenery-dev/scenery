@@ -554,7 +554,6 @@ impl RestoreJournal {
     }
 }
 
-/// Lowercase alphanumeric/dash form of a client name, safe as a directory name.
 /// [`crate::safe_copy::copy_tree`], failing when the copy left out a
 /// reparse point that is not a link (Windows: an online-only file and the
 /// like), so a backup is either whole or not made. A link the copy could not
@@ -586,6 +585,7 @@ fn discard_partial(dest: &Utf8Path) {
     }
 }
 
+/// Lowercase alphanumeric/dash form of a client name, safe as a directory name.
 fn client_slug(client: &str) -> String {
     let slug: String = client
         .chars()

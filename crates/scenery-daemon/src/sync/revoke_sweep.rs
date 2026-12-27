@@ -276,11 +276,21 @@ pub(super) fn applied(
         match crate::managed_paths::tracked::reappear::present(state, key) {
             Ok(left) if left.is_empty() => {}
             Ok(left) => {
-                tracing::warn!(
-                    skill_id = key,
-                    left = left.len(),
-                    "revocation sweep: the revoked skill is still in a client folder; not applied"
-                );
+                // A folder already reported as held (it holds an online-only
+                // file and cannot be moved) stays due, quietly.
+                let db = state.db_path.as_std_path();
+                if left
+                    .iter()
+                    .all(|p| crate::managed_paths::reparse_hold::recorded(db, p).is_some())
+                {
+                    tracing::debug!(skill_id = key, left = left.len(), "revocation sweep: the revoked skill's held folder is still there; not applied");
+                } else {
+                    tracing::warn!(
+                        skill_id = key,
+                        left = left.len(),
+                        "revocation sweep: the revoked skill is still in a client folder; not applied"
+                    );
+                }
                 return;
             }
             Err(e) => {

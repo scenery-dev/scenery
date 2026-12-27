@@ -66,7 +66,7 @@ fn two_drift_passes_over_a_held_folder_copy_nothing_and_report_once() {
 }
 
 #[test]
-fn a_held_folder_that_can_be_renamed_is_moved_aside_whole() {
+fn a_held_folder_that_can_be_renamed_is_moved_whole_into_reparse_held() {
     let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let td = tempfile::tempdir().unwrap();
     let home = td.path().join("home");
@@ -74,6 +74,9 @@ fn a_held_folder_that_can_be_renamed_is_moved_aside_whole() {
     fs::create_dir_all(&skill_dir).unwrap();
     fs::write(skill_dir.join("cloud.txt"), b"in the cloud").unwrap();
     let _home = scenery_core::home::HomeOverride::set(&home);
+    let state =
+        AppState::bootstrap_in(camino::Utf8PathBuf::from_path_buf(td.path().join("data")).unwrap())
+            .unwrap();
     let outcome = DriftOutcome {
         slug: "hello".to_string(),
         kind: "skill".to_string(),
@@ -83,7 +86,15 @@ fn a_held_folder_that_can_be_renamed_is_moved_aside_whole() {
         status: DriftStatus::Drifted,
     };
     let _seam = seam::set(seam::cloud_txt_is_online_only, false);
-    let dest = quarantine_item(&outcome).unwrap();
+    let dest = quarantine_and_record(&state, &outcome).unwrap();
     assert!(fs::symlink_metadata(&skill_dir).is_err());
     assert_eq!(fs::read(dest.join("cloud.txt")).unwrap(), b"in the cloud");
+    assert!(dest.starts_with(state.root_dir.join("restore-backups").as_std_path()));
+    assert_eq!(dest.parent().unwrap().file_name().unwrap(), "reparse-held");
+    let entries = RestoreJournal::for_state(&state).read_all().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].detail["reason"], "held_reparse_point");
+    assert_eq!(seam::renames(), 1, "one rename, nothing copied");
+    let qroot = home.join(".claude").join(".scenery-quarantine");
+    assert_eq!(files(&qroot), 0, "nothing in the quarantine");
 }

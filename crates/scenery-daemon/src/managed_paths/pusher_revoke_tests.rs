@@ -263,9 +263,14 @@ fn two_revokes_of_a_held_folder_that_cannot_move_make_no_backup_and_warn_once() 
             ]
         })
     });
-    // The kill switch still takes effect: the marker row is gone.
+    // The removal is reported as incomplete (news once), and the marker row
+    // is kept while the folder stays (discovery never takes it for the
+    // user's own skill).
     assert_eq!(outs[0].left_in_place.as_deref(), Some(dir.as_path()));
-    assert_eq!(marker_rows(&pusher), 0);
+    let inc: Vec<_> = outs.iter().map(|o| o.incomplete.clone().unwrap()).collect();
+    assert_eq!(inc[0].reason, "held_reparse_point");
+    assert!(inc[0].newly && !inc[1].newly);
+    assert_eq!(marker_rows(&pusher), 1);
     let warned: Vec<_> = warnings
         .iter()
         .filter(|l| l.contains("special file") || l.contains("left in place"))

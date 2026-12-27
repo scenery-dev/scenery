@@ -114,4 +114,23 @@ fn a_held_folder_that_can_be_renamed_moves_whole() {
         fs::read(backup.join("docs").join("cloud.txt")).unwrap(),
         b"in the cloud"
     );
+    // Whichever path moves a held tree, it goes to `reparse-held/<slug>`,
+    // tagged `held_reparse_point` (restore puts it back by rename only).
+    assert_eq!(
+        backup.parent().unwrap().file_name().unwrap(),
+        "reparse-held"
+    );
+    assert_eq!(entry[0].detail["reason"], "held_reparse_point");
+    assert_eq!(entry[0].detail["skill_id"], "x");
+    assert_eq!(seam::renames(), 1);
+    // IT is still told the revoked skill came back.
+    let conn = Connection::open(&f.state.db_path).unwrap();
+    let audits: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE event_type = 'revoked_skill_reappeared'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 1);
 }

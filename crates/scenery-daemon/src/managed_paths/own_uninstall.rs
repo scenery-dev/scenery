@@ -106,7 +106,10 @@ fn finish(state: &AppState, slug: &str) {
         let keeps_edit_backup = matches!(
             e.detail.get("reason").and_then(|v| v.as_str()),
             Some("teardown_of_own_skill" | "replace_of_handed_over_skill")
-        );
+        ) || e.detail.get("reason").and_then(|v| v.as_str())
+            // A folder moved whole (it holds an online-only file): its
+            // backup is the only copy, and restore puts it back by rename.
+            == Some(super::reparse_hold::REASON_HELD);
         // The content `sync choose --use` replaced may hold edits that were
         // never uploaded; restore saves it to `edited/` (never to its path).
         let replaced_by_use =

@@ -13,9 +13,14 @@
 //! write and delete, with `FILE_FLAG_OPEN_REPARSE_POINT` so the open never
 //! goes through a reparse point. A link, an online-only file or any other
 //! reparse point is skipped (opening it could follow the link or download
-//! the file), and so is a read-only file: it cannot be opened for write, and
-//! its content was not just written by Scenery, so a debug line names it and
-//! its attribute is never changed. Folders are not flushed: NTFS journals
+//! the file), and so is a read-only file. Such a file may well be one
+//! Scenery just copied into a fresh backup (the copy keeps the attribute),
+//! but `FlushFileBuffers` needs a handle with write access and Windows
+//! refuses one to a read-only file, so it could only be flushed by clearing
+//! the attribute, which Scenery never does to the user's files or their
+//! copies. A debug line names it; its data reaches the drive through the
+//! system's normal write-back, so a power loss right after the backup can
+//! leave that one file incomplete in it. Folders are not flushed: NTFS journals
 //! folder changes itself, and a folder handle would need backup semantics.
 
 #[cfg(not(windows))]
@@ -153,7 +158,8 @@ mod win {
     }
 
     /// `FlushFileBuffers` needs a handle with write access; a read-only file
-    /// cannot be opened so and is skipped (see the module doc).
+    /// cannot be opened so without clearing its attribute, and is skipped
+    /// (see the module doc).
     fn flush_file(p: &Path) -> Result<()> {
         let meta =
             fs::symlink_metadata(p).with_context(|| format!("could not read {}", p.display()))?;

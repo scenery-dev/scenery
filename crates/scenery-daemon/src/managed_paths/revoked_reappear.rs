@@ -390,6 +390,7 @@ fn sweep_inner(state: &AppState, only: Option<&str>) -> ReappearReport {
                 }
                 report.failed.push((entry, why));
             }
+            Err(Stay::Gone) => {}
             Err(Stay::Failed(e)) => {
                 warn!(
                     slug = %target.slug,
@@ -413,6 +414,8 @@ enum Stay {
     Held { why: String, newly: bool },
     /// The backup or the move failed; the next pass retries.
     Failed(anyhow::Error),
+    /// Nothing is there any more.
+    Gone,
 }
 
 /// Journal, then move `entry` into a fresh backup folder. Returns the backup.
@@ -431,6 +434,26 @@ fn move_out(
     entry: &Path,
 ) -> std::result::Result<PathBuf, Stay> {
     let db = state.db_path.as_std_path();
+    // A folder holding a special entry, or one recorded earlier, is settled
+    // first: moved whole into `reparse-held/`, removed (copied earlier),
+    // or left as it is, quietly.
+    match reparse_hold::pass(&reparse_hold::Mover {
+        db,
+        journal,
+        slug: &target.slug,
+        src: entry,
+        source: JournalSource::Adopted,
+        extra: serde_json::json!({
+            "skill_id": target.skill_id,
+            "found_by": REASON_REAPPEARED,
+        }),
+        who: "revoked skills",
+    }) {
+        reparse_hold::Pass::Normal => {}
+        reparse_hold::Pass::Gone => return Err(Stay::Gone),
+        reparse_hold::Pass::Moved(d) | reparse_hold::Pass::Removed(d) => return Ok(d),
+        reparse_hold::Pass::Stays { why, newly } => return Err(Stay::Held { why, newly }),
+    }
     let dest = journal.new_backup_dest(BACKUP_KIND, &target.slug);
     let dest_std = dest.as_std_path().to_path_buf();
     let parent = dest_std
@@ -475,22 +498,12 @@ fn move_out(
     if let Some(why) = reparse_hold::held_reason(entry) {
         undo_journal();
         let why = format!("{why}; it could not be moved whole ({rename_err})");
-        let newly = reparse_hold::note(db, entry, &reparse_hold::Hold::held(&why));
+        let newly = reparse_hold::note(
+            db,
+            entry,
+            &reparse_hold::Hold::held(&why).at(entry, &target.slug),
+        );
         return Err(Stay::Held { why, newly });
-    }
-    // One backup already made of this entry while it stays: not another.
-    if let Some(prior) = reparse_hold::recorded(db, entry) {
-        if prior
-            .backup
-            .as_deref()
-            .is_some_and(|b| fs::symlink_metadata(b).is_ok())
-        {
-            undo_journal();
-            return Err(Stay::Held {
-                why: prior.why,
-                newly: false,
-            });
-        }
     }
     // Another file system (or a rename refused): copy, then delete.
     let src = match camino::Utf8Path::from_path(entry) {
@@ -511,7 +524,11 @@ fn move_out(
     // loses nothing. It is recorded, so the next pass makes no second backup.
     if let Err(e) = reparse_hold::remove_entry(entry) {
         let why = format!("revoked skills: removing {}: {e}", entry.display());
-        let newly = reparse_hold::note(db, entry, &reparse_hold::Hold::copied(&why, &dest_std));
+        let newly = reparse_hold::note(
+            db,
+            entry,
+            &reparse_hold::Hold::copied(&why, &dest_std, entry).at(entry, &target.slug),
+        );
         return Err(Stay::Held { why, newly });
     }
     reparse_hold::clear(db, entry);

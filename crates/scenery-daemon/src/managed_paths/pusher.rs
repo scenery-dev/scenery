@@ -295,6 +295,20 @@ pub struct RemoveOutcome {
     /// it there), so it was left as it is; only Scenery's own links and the
     /// marker row went.
     pub left_in_place: Option<PathBuf>,
+    /// The removal could not finish: the folder holds a special file (such
+    /// as an online-only file) and could not be moved whole, so it is still
+    /// where it was (its marker row is kept; it is retried quietly). The
+    /// caller reports this as an incomplete removal, never as done.
+    pub incomplete: Option<Incomplete>,
+}
+
+/// Why a removal is incomplete, and whether this is news.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incomplete {
+    /// `held_reparse_point`.
+    pub reason: &'static str,
+    /// It entered this state on this removal (report it once).
+    pub newly: bool,
 }
 
 /// What a teardown found out about an own skill under the removal lock.
@@ -1189,6 +1203,7 @@ impl ManagedPathsPusher {
                     backup_failure,
                     own: None,
                     left_in_place: Some(skill_dir),
+                    incomplete: None,
                 });
             }
             if own_off.is_some() && tree_dir.is_symlink() {
@@ -1200,20 +1215,22 @@ impl ManagedPathsPusher {
             let mut set_aside = false;
             // A tree that holds an online-only file (or another reparse point
             // that is not a link) is never copied or deleted: it is moved
-            // whole into the backups, and that move is its backup.
-            let held = if tree_dir.is_symlink() {
-                None
-            } else {
-                super::reparse_hold::held_reason(&tree_dir)
-            };
-            if let Some(why) = held {
-                match self.move_held_tree(slug, &tree_dir, &why) {
-                    Ok(()) => set_aside = true,
-                    Err(e) if revoke && own_off.is_none() => {
-                        return self
-                            .held_left_in_place(slug, &skill_dir, &path_key, removed, unread, e);
+            // whole into the backups, and that move is its backup. One left
+            // in place earlier is looked at again, cheaply.
+            if !tree_dir.is_symlink() {
+                match self.settle_held(slug, &tree_dir) {
+                    super::reparse_hold::Pass::Normal => {}
+                    super::reparse_hold::Pass::Gone
+                    | super::reparse_hold::Pass::Moved(_)
+                    | super::reparse_hold::Pass::Removed(_) => set_aside = true,
+                    super::reparse_hold::Pass::Stays { why, newly } => {
+                        if revoke && own_off.is_none() {
+                            return self.held_left_in_place(
+                                slug, &skill_dir, &path_key, removed, unread, &why, newly,
+                            );
+                        }
+                        anyhow::bail!("pusher: {why}");
                     }
-                    Err(e) => return Err(e),
                 }
             }
             if !set_aside && !tree_dir.is_symlink() {
@@ -1295,14 +1312,17 @@ impl ManagedPathsPusher {
                     // A special entry that appeared after the check: what is
                     // left is moved whole, never deleted.
                     Err(e) if super::reparse_hold::is_refusal(&e) => {
-                        let why = format!("{e:#}");
-                        if let Err(e) = self.move_held_tree(slug, &tree_dir, &why) {
-                            if revoke && own_off.is_none() {
-                                return self.held_left_in_place(
-                                    slug, &skill_dir, &path_key, removed, unread, e,
-                                );
+                        match self.settle_held(slug, &tree_dir) {
+                            super::reparse_hold::Pass::Stays { why, newly } => {
+                                if revoke && own_off.is_none() {
+                                    return self.held_left_in_place(
+                                        slug, &skill_dir, &path_key, removed, unread, &why, newly,
+                                    );
+                                }
+                                anyhow::bail!("pusher: {why}");
                             }
-                            return Err(e);
+                            super::reparse_hold::Pass::Normal => return Err(e),
+                            _ => {}
                         }
                     }
                     Err(e) => return Err(e),
@@ -1348,64 +1368,62 @@ impl ManagedPathsPusher {
             backup_failure,
             own: own_info,
             left_in_place: None,
+            incomplete: None,
         })
     }
 
-    /// Move a tree that holds a special entry whole into
-    /// `restore-backups/<ts>/reparse-held/<slug>` (see
-    /// [`super::reparse_hold`]); nothing is copied or deleted. `Err` when the
-    /// rename cannot be made (another drive, a file in use), the tree as it
-    /// was.
-    fn move_held_tree(&self, slug: &str, tree_dir: &Path, why: &str) -> Result<()> {
-        let dest = super::reparse_hold::move_whole_into_backups(
-            &self.journal(),
+    /// One look at a tree that may hold a special entry
+    /// ([`super::reparse_hold::pass`]): moved whole into
+    /// `restore-backups/<ts>/reparse-held/<slug>`, or left as it is.
+    fn settle_held(&self, slug: &str, tree_dir: &Path) -> super::reparse_hold::Pass {
+        let journal = self.journal();
+        super::reparse_hold::pass(&super::reparse_hold::Mover {
+            db: self.db_path.as_std_path(),
+            journal: &journal,
             slug,
-            tree_dir,
-            JournalSource::Adopted,
-            serde_json::json!({}),
-        )?;
-        super::reparse_hold::clear(self.db_path.as_std_path(), tree_dir);
-        warn!(
-            slug,
-            path = %tree_dir.display(),
-            backup = %dest.display(),
-            why,
-            "pusher: the skill folder holds a special file (such as an online-only file); it was moved whole into Scenery's backups, nothing was deleted"
-        );
-        Ok(())
+            src: tree_dir,
+            source: JournalSource::Adopted,
+            extra: serde_json::json!({}),
+            who: "pusher",
+        })
     }
 
     /// An IT removal (revoke, purge, deactivate) of a skill whose folder holds
     /// a special entry and cannot be moved whole: the kill switch still takes
-    /// effect (Claude Code's link is already gone, the marker row goes, so
-    /// nothing of Scenery's serves or projects it again; the install row and
-    /// the revocation keep it from running through Scenery, and
-    /// `tracked::reappear` keeps trying to move a revoked one out). The folder
-    /// stays exactly as it is and is reported once per change of state.
+    /// effect (Claude Code's link is already gone, and the install row and the
+    /// revocation keep it from being served or run through Scenery). The
+    /// folder stays exactly as it is, its marker row is KEPT (so discovery
+    /// never takes it for the user's own skill and drift leaves it alone), the
+    /// hold names that row, and `reparse_hold::revisit_all` retries the whole
+    /// move quietly on later passes, dropping the row once the folder is
+    /// moved or gone. The outcome says the removal is incomplete
+    /// ([`Incomplete`]); it is logged once per change of state.
+    #[allow(clippy::too_many_arguments)]
     fn held_left_in_place(
         &self,
         slug: &str,
         skill_dir: &Path,
         path_key: &str,
-        mut removed: bool,
+        removed: bool,
         unread: Option<anyhow::Error>,
-        e: anyhow::Error,
+        why: &str,
+        newly: bool,
     ) -> Result<RemoveOutcome> {
-        let why = format!("{e:#}");
         let db = self.db_path.as_std_path();
-        if super::reparse_hold::note(db, skill_dir, &super::reparse_hold::Hold::held(&why)) {
+        let hold = super::reparse_hold::Hold::held(why)
+            .at(skill_dir, slug)
+            .with_marker(path_key);
+        super::reparse_hold::note(db, skill_dir, &hold);
+        if newly {
             warn!(
                 slug,
                 path = %skill_dir.display(),
                 error = %why,
-                "pusher: the skill folder holds a special file and could not be moved; it is left as it is (nothing deleted) and the skill is removed from Scenery anyway"
+                "pusher: the skill folder holds a special file and could not be moved; it is left as it is (nothing deleted), the removal is reported as incomplete and retried quietly"
             );
         } else {
             debug!(slug, path = %skill_dir.display(), "pusher: the held skill folder is still left as it is");
         }
-        removed |= self
-            .delete_db_marker(path_key)
-            .context("pusher: failed to delete managed_path_markers for a held skill")?;
         if let Some(e) = unread {
             return Err(unread_after_teardown(slug, e));
         }
@@ -1414,6 +1432,10 @@ impl ManagedPathsPusher {
             backup_failure: None,
             own: None,
             left_in_place: Some(skill_dir.to_path_buf()),
+            incomplete: Some(Incomplete {
+                reason: super::reparse_hold::REASON_HELD,
+                newly,
+            }),
         })
     }
 

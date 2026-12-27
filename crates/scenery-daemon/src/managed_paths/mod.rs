@@ -394,9 +394,7 @@ pub fn register_core_hooks() {
     // backup, and IT is told.
     scenery_core::installer::register_skill_projection_remover(|state, slug| {
         let out = ManagedPathsPusher::new(state).remove_skill_for_revoke(slug)?;
-        if out.backup_failure.is_some() {
-            crate::sync::reconciler::record_revoke_backup_failure(state, slug);
-        }
+        crate::sync::reconciler::report_revoke_outcome(state, slug, &out);
         Ok(())
     });
     scenery_core::installer::register_skill_user_remover(|state, slug| {

@@ -4254,27 +4254,16 @@ async fn handle_deactivate_with(
 
             // F2: Remove the skill from ~/.claude/skills/.
             if let Some(p) = pusher {
-                let slug = state.skill_local_name(&skill_id_for_pusher);
                 // Blocking file work (and the skill-removal flock): keep it
                 // off the runtime thread.
                 let st = state.clone();
                 let p = p.clone();
-                // A user uninstall fails closed on a failed edit backup; an
-                // IT-driven deactivation removes the skill regardless (kill
-                // switch) and reports the backup failure to the backend.
+                let sid = skill_id_for_pusher.clone();
                 let torn_down = tokio::task::spawn_blocking(move || {
-                    if user_uninstall {
-                        crate::managed_paths::own_uninstall::uninstall_projection(&st, &slug)
-                            .map(|_| None)
-                    } else {
-                        p.remove_skill_for_revoke(&slug).map(|o| o.backup_failure)
-                    }
+                    teardown_after_deactivate(&st, &p, &sid, user_uninstall)
                 })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("teardown task failed: {e}")));
-                if let Ok(Some(_)) = &torn_down {
-                    record_revoke_backup_failure(state, &skill_id_for_pusher);
-                }
                 if let Err(e) = torn_down {
                     warn!(
                         skill_id = %skill_id_for_pusher,
@@ -4295,6 +4284,27 @@ async fn handle_deactivate_with(
             false
         }
     }
+}
+
+/// The client-side teardown of a deactivation, after the state row is
+/// deactivated. A user uninstall fails closed on a failed edit backup; an
+/// IT-driven deactivation removes the skill regardless (kill switch) and
+/// reports what it could not do ([`report_revoke_outcome`]: a failed backup,
+/// or a folder left in place because it holds an online-only file).
+fn teardown_after_deactivate(
+    state: &AppState,
+    pusher: &ManagedPathsPusher,
+    skill_id: &str,
+    user_uninstall: bool,
+) -> Result<Option<crate::managed_paths::pusher::RemoveOutcome>> {
+    let slug = state.skill_local_name(skill_id);
+    if user_uninstall {
+        crate::managed_paths::own_uninstall::uninstall_projection(state, &slug)?;
+        return Ok(None);
+    }
+    let out = pusher.remove_skill_for_revoke(&slug)?;
+    report_revoke_outcome(state, skill_id, &out);
+    Ok(Some(out))
 }
 
 /// The folder an install is made in: the one this installation already sits
@@ -4460,6 +4470,43 @@ pub(crate) fn record_revoke_backup_failure(state: &AppState, skill_id: &str) {
     );
 }
 
+/// Tell IT what an IT-driven removal (revoke, purge, deactivate, upstream
+/// delete) could not do: a failed edit backup ([`record_revoke_backup_failure`])
+/// and a folder left in place because it holds a special file such as an
+/// online-only file ([`record_removal_incomplete`], once per change of state:
+/// later passes that still find it held are quiet).
+pub(crate) fn report_revoke_outcome(
+    state: &AppState,
+    skill_id: &str,
+    out: &crate::managed_paths::pusher::RemoveOutcome,
+) {
+    if out.backup_failure.is_some() {
+        record_revoke_backup_failure(state, skill_id);
+    }
+    if let Some(inc) = &out.incomplete {
+        if inc.newly {
+            record_removal_incomplete(state, skill_id, inc.reason);
+        }
+    }
+}
+
+/// Tell IT that a removal left the skill's folder on this device (`reason`,
+/// e.g. `held_reparse_point`). Through the runner audit pipeline (`POST
+/// /runner/audit`), which stores any event type as sent. Carries the skill id
+/// and the fixed reason only: paths stay in the local log.
+pub(crate) fn record_removal_incomplete(state: &AppState, skill_id: &str, reason: &str) {
+    scenery_core::audit::write_audit_event_direct(
+        &state.db_path,
+        &scenery_core::audit::AuditEvent {
+            event_type: "skill_removal_incomplete".to_string(),
+            payload: serde_json::json!({
+                "skill_id": skill_id,
+                "reason": reason,
+            }),
+        },
+    );
+}
+
 /// Idempotent teardown of everything a skill has locally: the internal
 /// install dir, the SQLite rows, and the client-projected content (the
 /// `~/.agents/skills/<slug>` dir, its marker row and the `~/.claude/skills`
@@ -4512,10 +4559,9 @@ fn purge_skill_blocking(state: &AppState, skill_id: &str) -> Result<bool> {
         // (a failed backup is logged at error level by the pusher).
         match pusher.remove_skill_for_revoke(slug) {
             Ok(r) => {
-                removed |= r.removed;
-                if r.backup_failure.is_some() {
-                    record_revoke_backup_failure(state, skill_id);
-                }
+                // A folder left in place is not removed: the report says so.
+                removed |= r.removed && r.incomplete.is_none();
+                report_revoke_outcome(state, skill_id, &r);
             }
             Err(e) => errors.push(format!("F2 remove_skill '{slug}' failed: {e:#}")),
         }
@@ -5549,6 +5595,10 @@ pub(crate) async fn handle_deactivate_mcp_for_test(
 #[cfg(all(test, unix))]
 #[path = "reconciler_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reconciler_held_tests.rs"]
+mod held_tests;
 
 #[cfg(test)]
 #[path = "mcp_reconciler_tests.rs"]

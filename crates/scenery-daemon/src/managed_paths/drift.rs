@@ -58,6 +58,7 @@ use scenery_core::atomic_file;
 use scenery_core::auth::load_all_tokens;
 use scenery_core::fs_retry;
 use scenery_core::http::AsyncSendTrackedExt;
+use scenery_core::restore_journal::{JournalSource, RestoreJournal};
 use scenery_core::state::AppState;
 use scenery_core::upload_guard::GuardedJsonExt;
 use scenery_mcp::ownership;
@@ -536,6 +537,14 @@ impl DriftScanner {
             // cleanup removes it).
             if matches!(marker.kind.as_str(), "skill" | "plugin")
                 && ownership::is_anthropic_native_path(std::path::Path::new(&marker.path))
+            {
+                continue;
+            }
+            // A folder an IT removal had to leave in place (it holds an
+            // online-only file): never hashed (that would open the file),
+            // uploaded or moved here; `reparse_hold::revisit_all` retries it.
+            if marker.kind == "skill"
+                && super::reparse_hold::left_by_removal(&conn, std::path::Path::new(&marker.path))
             {
                 continue;
             }
@@ -1449,7 +1458,10 @@ fn warn_move_aside_failed(slug: &str, e: &anyhow::Error) {
 /// [`quarantine_item`]; with `db`, a folder that cannot be moved whole is
 /// recorded ([`super::reparse_hold`]) so a later pass neither copies it again
 /// nor reports it again.
-fn quarantine_item_in(outcome: &DriftOutcome, db: Option<&Path>) -> Result<PathBuf> {
+fn quarantine_item_in(
+    outcome: &DriftOutcome,
+    ctx: Option<(&Path, &RestoreJournal)>,
+) -> Result<PathBuf> {
     let home = scenery_core::home::home_dir()
         .ok_or_else(|| anyhow::anyhow!("drift: HOME not resolvable"))?;
     let mut ts = scenery_core::timefmt::stamp_compact(scenery_core::timefmt::now());
@@ -1482,39 +1494,59 @@ fn quarantine_item_in(outcome: &DriftOutcome, db: Option<&Path>) -> Result<PathB
                     let _ = fs_retry::remove_dir(ts);
                 }
             };
+            // A folder that holds a special entry, or one recorded earlier,
+            // is settled first: moved whole into `reparse-held/` (its
+            // journal entry is its backup), removed (copied earlier), or
+            // left as it is, quietly.
+            if let Some((db, journal)) = ctx {
+                match super::reparse_hold::pass(&super::reparse_hold::Mover {
+                    db,
+                    journal,
+                    slug: &outcome.slug,
+                    src: &src,
+                    source: JournalSource::Adopted,
+                    extra: serde_json::json!({ "found_by": "drift", "kind": outcome.kind }),
+                    who: "drift",
+                }) {
+                    super::reparse_hold::Pass::Normal => {}
+                    super::reparse_hold::Pass::Gone => {
+                        drop_root();
+                        return Ok(dest_root);
+                    }
+                    super::reparse_hold::Pass::Moved(d) | super::reparse_hold::Pass::Removed(d) => {
+                        drop_root();
+                        return Ok(d);
+                    }
+                    super::reparse_hold::Pass::Stays { why, newly } => {
+                        drop_root();
+                        return Err(anyhow::Error::new(HeldInPlace { why, newly }));
+                    }
+                }
+            } else if let Some(why) = super::reparse_hold::held_reason(&src) {
+                drop_root();
+                return Err(anyhow::Error::new(HeldInPlace { why, newly: true }));
+            }
             // Try rename first (the folder moves whole, links inside as
             // links); fall back to copy+delete on cross-FS.
+            let db = ctx.map(|(db, _)| db);
             let renamed = super::reparse_hold::rename(&src, &dest);
             if renamed.is_ok() {
-                if let Some(db) = db {
-                    super::reparse_hold::clear(db, &src);
-                }
                 return Ok(dest);
             }
             let rename_err = renamed.err().map(|e| e.to_string()).unwrap_or_default();
-            // A special entry inside (an online-only file): never copied
-            // (that would open it), never deleted.
+            // A special entry that appeared meanwhile: never copied (that
+            // would open it), never deleted.
             if let Some(why) = super::reparse_hold::held_reason(&src) {
                 drop_root();
                 let why = format!("{why}; it could not be moved whole ({rename_err})");
                 let newly = db.map_or(true, |db| {
-                    super::reparse_hold::note(db, &src, &super::reparse_hold::Hold::held(&why))
+                    super::reparse_hold::note(
+                        db,
+                        &src,
+                        &super::reparse_hold::Hold::held(&why).at(&src, &outcome.slug),
+                    )
                 });
                 return Err(anyhow::Error::new(HeldInPlace { why, newly }));
-            }
-            // One copy already made of this folder while it stays: not another.
-            if let Some(prior) = db.and_then(|db| super::reparse_hold::recorded(db, &src)) {
-                if prior
-                    .backup
-                    .as_deref()
-                    .is_some_and(|b| fs::symlink_metadata(b).is_ok())
-                {
-                    drop_root();
-                    return Err(anyhow::Error::new(HeldInPlace {
-                        why: prior.why,
-                        newly: false,
-                    }));
-                }
             }
             if let Err(e) = copy_dir_recursive(&src, &dest) {
                 drop_root();
@@ -1531,13 +1563,11 @@ fn quarantine_item_in(outcome: &DriftOutcome, db: Option<&Path>) -> Result<PathB
                     super::reparse_hold::note(
                         db,
                         &src,
-                        &super::reparse_hold::Hold::copied(&why, &dest),
+                        &super::reparse_hold::Hold::copied(&why, &dest, &src)
+                            .at(&src, &outcome.slug),
                     )
                 });
                 return Err(anyhow::Error::new(HeldInPlace { why, newly }));
-            }
-            if let Some(db) = db {
-                super::reparse_hold::clear(db, &src);
             }
             Ok(dest)
         }
@@ -1573,7 +1603,8 @@ fn quarantine_item_in(outcome: &DriftOutcome, db: Option<&Path>) -> Result<PathB
 
 /// [`quarantine_item`] plus the record `put_back` needs to find the copy again.
 fn quarantine_and_record(state: &AppState, outcome: &DriftOutcome) -> Result<PathBuf> {
-    let dest = quarantine_item_in(outcome, Some(state.db_path.as_std_path()))?;
+    let journal = RestoreJournal::for_state(state);
+    let dest = quarantine_item_in(outcome, Some((state.db_path.as_std_path(), &journal)))?;
     super::put_back::record_origin(
         state,
         &outcome.kind,

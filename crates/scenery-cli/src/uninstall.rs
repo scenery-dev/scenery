@@ -1014,7 +1014,7 @@ pub(crate) fn restore_from_journal_in(
     let entries = entries.as_slice();
     // Folders moved whole because they hold an online-only file go back by
     // a rename first; they are never copied.
-    restore_held_folders(entries, report, originals_dir);
+    restore_held_folders(entries, report);
     let choice_slugs = choice_slugs(entries);
     let mut handled: HashSet<&str> = HashSet::new();
 
@@ -1143,14 +1143,14 @@ fn is_held_entry(e: &JournalEntry) -> bool {
 }
 
 /// Put each held folder back with one rename (a copy would open the
-/// online-only file): at its own path when nothing is there, else into
-/// `originals_dir` beside the report. A rename that fails (another drive)
-/// is a failure with the backup kept, so a second run can finish it.
-fn restore_held_folders(
-    entries: &[JournalEntry],
-    report: &mut RestoreReport,
-    originals_dir: &Path,
-) {
+/// online-only file), only ever at its own path. When that path is taken, or
+/// the rename fails (the backups are on another drive, a file is in use), the
+/// entry fails with a message naming the backup folder: like any failed
+/// entry it goes to `report.failed` (non-zero exit), the backup and its
+/// journal entry stay where they are, and `--purge` keeps `restore-backups/`
+/// and the journal (see [`run_purge_step`]), so a second run can finish it.
+/// The rest of the restore goes on.
+fn restore_held_folders(entries: &[JournalEntry], report: &mut RestoreReport) {
     for e in entries.iter().filter(|e| is_held_entry(e)) {
         let Some(bp) = e.backup_path.as_deref() else {
             continue;
@@ -1165,43 +1165,33 @@ fn restore_held_folders(
         }
         let target = Path::new(&e.target_path);
         let name = e.slug.clone().unwrap_or_else(|| e.target_path.clone());
-        let free = matches!(
+        let fail = |report: &mut RestoreReport, why: String| {
+            let msg = format!(
+                "could not put back '{}': {why}. The folder holds an online-only file, so Scenery only ever moves it whole, never copies it; it is kept at {bp}. Move it back yourself, or free the path and run `scenery uninstall` again",
+                e.target_path
+            );
+            report.warnings.push(msg.clone());
+            report.failed.push(msg);
+        };
+        if !matches!(
             scenery_core::reparse::classify(target),
             Ok(scenery_core::reparse::Entry::Missing)
-        );
-        let dest = if free {
-            target.to_path_buf()
-        } else {
-            originals_dir.join("reparse-held").join(format!(
-                "{name}-{}",
-                scenery_core::safe_copy::unique_token()
-            ))
-        };
-        let placed = dest
+        ) {
+            fail(report, "something else is at that path now".into());
+            continue;
+        }
+        let placed = target
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| fs_retry::rename(backup, &dest));
+            .and_then(|()| fs_retry::rename(backup, target));
         match placed {
-            Ok(()) if free => report.restored.push(RestoredItem {
+            Ok(()) => report.restored.push(RestoredItem {
                 client: e.client.clone().unwrap_or_else(|| "Scenery".into()),
                 name,
                 restored_to: e.target_path.clone(),
                 from_backup: bp.to_string(),
             }),
-            Ok(()) => report.preserved.push(PreservedItem {
-                name,
-                restored_original_at: e.target_path.clone(),
-                current_copy_at: dest.display().to_string(),
-                reason: "something else is at that path now, so the folder Scenery moved aside (it holds an online-only file) was put here".into(),
-            }),
-            Err(err) => {
-                let msg = format!(
-                    "could not put back '{}' from {bp}: {err} (the folder holds an online-only file and is only ever moved, never copied; it stays in Scenery's backups)",
-                    e.target_path
-                );
-                report.warnings.push(msg.clone());
-                report.failed.push(msg);
-            }
+            Err(err) => fail(report, format!("it could not be moved there ({err})")),
         }
     }
 }
@@ -4144,11 +4134,7 @@ mod held_restore_tests {
         std::fs::write(backup.join("cloud.txt"), b"c").unwrap();
         let target = t.path().join("home/.agents/skills/x");
         let mut report = RestoreReport::default();
-        restore_held_folders(
-            &[held_entry(&target, &backup)],
-            &mut report,
-            &t.path().join("report"),
-        );
+        restore_held_folders(&[held_entry(&target, &backup)], &mut report);
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         assert_eq!(report.restored.len(), 1);
         assert_eq!(std::fs::read(target.join("cloud.txt")).unwrap(), b"c");
@@ -4159,7 +4145,7 @@ mod held_restore_tests {
     }
 
     #[test]
-    fn a_held_folder_whose_path_is_taken_goes_beside_the_report() {
+    fn a_held_folder_whose_path_is_taken_fails_and_keeps_its_backup() {
         let t = tempfile::tempdir().unwrap();
         let backup = t.path().join("data/restore-backups/ts/reparse-held/x");
         std::fs::create_dir_all(&backup).unwrap();
@@ -4168,13 +4154,45 @@ mod held_restore_tests {
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("SKILL.md"), b"new").unwrap();
         let mut report = RestoreReport::default();
-        let originals = t.path().join("report");
-        restore_held_folders(&[held_entry(&target, &backup)], &mut report, &originals);
-        assert!(report.failed.is_empty(), "{:?}", report.failed);
-        assert_eq!(report.preserved.len(), 1);
+        restore_held_folders(&[held_entry(&target, &backup)], &mut report);
+        assert_eq!(report.failed.len(), 1);
+        assert!(
+            report.failed[0].contains(&backup.display().to_string()),
+            "{}",
+            report.failed[0]
+        );
+        assert!(report.restored.is_empty() && report.preserved.is_empty());
         assert_eq!(std::fs::read(target.join("SKILL.md")).unwrap(), b"new");
-        let kept = PathBuf::from(&report.preserved[0].current_copy_at);
-        assert!(kept.starts_with(originals.join("reparse-held")));
-        assert_eq!(std::fs::read(kept.join("cloud.txt")).unwrap(), b"c");
+        assert_eq!(
+            std::fs::read(backup.join("cloud.txt")).unwrap(),
+            b"c",
+            "kept"
+        );
+    }
+
+    #[test]
+    fn a_failed_held_restore_keeps_its_entry_and_backups_on_purge() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("data");
+        let journal = scenery_core::restore_journal::RestoreJournal::new(
+            camino::Utf8PathBuf::from_path_buf(root.clone()).unwrap(),
+        );
+        let backup = root.join("restore-backups/ts/reparse-held/x");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("cloud.txt"), b"c").unwrap();
+        let target = t.path().join("home/.agents/skills/x");
+        std::fs::create_dir_all(&target).unwrap();
+        journal.append(held_entry(&target, &backup)).unwrap();
+        let mut report = RestoreReport::default();
+        restore_from_journal_in(
+            &journal.read_all().unwrap(),
+            &mut report,
+            &t.path().join("r"),
+        );
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        // `--purge` with a failed entry keeps the backups and the journal.
+        purge_data_dir_at(&root, !report.failed.is_empty()).unwrap();
+        assert_eq!(std::fs::read(backup.join("cloud.txt")).unwrap(), b"c");
+        assert_eq!(journal.read_all().unwrap().len(), 1, "the entry stays");
     }
 }
