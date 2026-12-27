@@ -104,9 +104,12 @@ pub fn mask_paths_with(text: &str, ctx: &MaskContext) -> String {
 /// ranges of the name: the server of a UNC path (`\\HOST\...`, `//HOST/...`,
 /// `\\?\UNC\HOST\...`, at the start of the text or after whitespace, a
 /// quote, `=`, `,`, `;`, `(`, `[`, `{`, `<`, `>` or `|`) or the host of a URL
-/// (`scheme://[userinfo@]HOST[:port][/...]`), when that host is the name or
-/// starts with it as its first dot-separated label (`pc-alice.corp.example.com`).
+/// (`scheme://[userinfo@]HOST[:port][/...]`), when that WHOLE host is the name,
+/// or the name followed by exactly one of `.local`, `.lan`, `.home` or
+/// `.internal` (only the name is masked). A multi-label DNS name such as
+/// `pc-alice.corp.example.com` or `acme.com` is never this computer.
 /// A longer name in `hosts` wins (`pc-alice.corp` before `pc-alice`).
+/// Linear in `text`: each opening reads only up to the next separator.
 ///
 /// This is the one rule for the computer name outside free text (Plan 3
 /// ruling, 2026-12-26): masking, the upload guard and its leak check use it,
@@ -174,14 +177,29 @@ pub fn host_spans(text: &str, hosts: &[String]) -> Vec<(usize, usize)> {
                 .find(|c: char| {
                     matches!(
                         c,
-                        '/' | '\\' | '?' | '#' | ':' | '@' | '"' | '\'' | '<' | '>'
+                        '/' | '\\'
+                            | '?'
+                            | '#'
+                            | ':'
+                            | '@'
+                            | '"'
+                            | '\''
+                            | '<'
+                            | '>'
+                            | ')'
+                            | ','
+                            | ';'
+                            | ']'
+                            | '}'
+                            | '|'
+                            | '`'
                     ) || c.is_whitespace()
                 })
                 .map_or(text.len(), |k| h + k);
             let host = &text[h..host_end];
             for name in &names {
                 if let Some(n) = match_word(host, name) {
-                    if n == host.len() || host.as_bytes()[n] == b'.' {
+                    if is_local_suffix(&host[n..]) {
                         out.push((h, h + n));
                         break;
                     }
@@ -193,23 +211,55 @@ pub fn host_spans(text: &str, hosts: &[String]) -> Vec<(usize, usize)> {
     out
 }
 
-/// A URL scheme (`[A-Za-z][A-Za-z0-9+.-]*`) ends right before `b[colon]`.
+/// What may follow the computer name in a host: nothing, or exactly one of
+/// the local suffixes (any case). A longer DNS name is never this computer.
+fn is_local_suffix(rest: &str) -> bool {
+    rest.is_empty()
+        || [".local", ".lan", ".home", ".internal"]
+            .iter()
+            .any(|s| rest.eq_ignore_ascii_case(s))
+}
+
+/// A URL scheme (`[A-Za-z][A-Za-z0-9+.-]*`, 2 or more characters, so a drive
+/// letter `C:` is not one) ends right before `b[colon]`.
 fn scheme_ends_at(b: &[u8], colon: usize) -> bool {
     let mut k = colon;
     while k > 0 && (b[k - 1].is_ascii_alphanumeric() || matches!(b[k - 1], b'+' | b'.' | b'-')) {
         k -= 1;
     }
-    k < colon && b[k].is_ascii_alphabetic()
+    colon - k >= 2 && b[k].is_ascii_alphabetic()
 }
 
 /// Where the server name starts after a UNC opening `\\`: at once, or after
 /// `?\UNC\`; None for a verbatim drive or device path (`\\?\C:`, `\\.\pipe`).
+///
+/// Only a few bytes at the start of `rest` are read (plus the separator run
+/// after `UNC`), so a text with many openings stays linear.
 fn unc_server_start(rest: &str) -> Option<usize> {
-    let sc = Scan::new(rest);
-    if let Some(n) = sc.match_at(0, r"?\UNC\") {
-        return Some(n);
+    let b = rest.as_bytes();
+    let sep = |c: u8| c == b'\\' || c == b'/';
+    if b.first() == Some(&b'?') {
+        let mut k = 1;
+        let seps = |mut k: usize| {
+            while k < b.len() && sep(b[k]) {
+                k += 1;
+            }
+            k
+        };
+        let after_q = seps(k);
+        if after_q > k
+            && b.len() >= after_q + 3
+            && b[after_q..after_q + 3].eq_ignore_ascii_case(b"unc")
+        {
+            k = after_q + 3;
+            let end = seps(k);
+            if end > k {
+                return Some(end);
+            }
+        }
+        return None;
     }
-    if rest.starts_with(['?', '.']) {
+    if rest.starts_with('.') {
         return None;
     }
     Some(0)

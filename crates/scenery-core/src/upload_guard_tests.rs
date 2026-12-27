@@ -679,6 +679,60 @@ fn a_root_level_leaking_key_is_reported_by_the_root_pointer() {
     assert_eq!(v, json!({"[removed]": 1}));
 }
 
+// ── Fix round 3: a whole host only ──────────────────────────────────────────
+
+#[test]
+fn a_host_is_the_computer_only_when_the_whole_host_is_its_name() {
+    let p = pc_alice_ctx();
+    for (t, want) in [
+        ("http://PC-ALICE:3000", "http://<host>:3000"),
+        ("http://pc-alice.local/x", "http://<host>.local/x"),
+        ("http://pc-alice.LAN/x", "http://<host>.LAN/x"),
+        ("http://pc-alice.home", "http://<host>.home"),
+        (
+            "https://pc-alice.internal:8443/x",
+            "https://<host>.internal:8443/x",
+        ),
+        (r"\\PC-ALICE\c$", r"\\<host>\c$"),
+        (r"\\pc-alice.local\share", r"\\<host>.local\share"),
+        // Ends of a host the openers allow before it.
+        (r"(\\PC-ALICE)", r"(\\<host>)"),
+        (
+            "--hosts=http://PC-ALICE,http://x",
+            "--hosts=http://<host>,http://x",
+        ),
+    ] {
+        assert_eq!(mask_paths_with(t, &p), want, "{t}");
+        assert!(leaks(t, &p, false), "{t}");
+    }
+    for t in [
+        "http://pc-alice.corp.example.com/x",
+        "http://pc-alice.local.example.com/x",
+        "http://pc-alice.localhost/x",
+        r"\\pc-alice.corp\share",
+        // A drive and a doubled separator is a path, not a URL.
+        r"C:\\PC-ALICE\x",
+        "C://PC-ALICE/x",
+    ] {
+        assert_eq!(mask_paths_with(t, &p), t, "{t}");
+        assert!(!leaks(t, &p, false), "{t}");
+    }
+    // PC ACME: what the user typed goes up as written.
+    let a = acme_ctx();
+    for t in [
+        "https://acme.com/mcp",
+        "npx mcp-remote https://acme.example.com/mcp",
+    ] {
+        assert_eq!(mask_paths_with(t, &a), t, "{t}");
+        assert!(!leaks(t, &a, false), "{t}");
+        let mut v = json!({ "url": t, "raw_input": t });
+        let before = v.clone();
+        let g = gv("t", &mut v, &a, &[]);
+        assert!(g.cut.is_empty());
+        assert_eq!(v, before);
+    }
+}
+
 // ── Fix round 2: the computer name only as a UNC server or URL host ─────────
 
 fn surface_ctx() -> MaskContext {
@@ -719,9 +773,10 @@ fn the_computer_name_is_masked_only_as_a_unc_server_or_url_host() {
         mask_paths_with("http://PC-ALICE:3000/mcp", &p),
         "http://<host>:3000/mcp"
     );
+    // A multi-label DNS name is never the computer (fix round 3).
     assert_eq!(
         mask_paths_with("http://pc-alice.corp.example.com/x", &p),
-        "http://<host>.corp.example.com/x"
+        "http://pc-alice.corp.example.com/x"
     );
     assert_eq!(
         mask_paths_with("https://user:pw@PC-ALICE/x?PC-ALICE=1", &p),

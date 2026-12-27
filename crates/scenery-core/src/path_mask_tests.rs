@@ -653,6 +653,13 @@ fn masking_is_linear_in_the_input_length() {
             "doubled after a match",
             format!(r"C:\Users\bob{}", rep("\\")),
         ),
+        // Task 11 fix round 3: one UNC or URL opening after another.
+        ("space slashes", rep(" //")),
+        ("scheme slashes", rep("://")),
+        ("unc openings", rep(" \\\\")),
+        ("urls", rep("http://a")),
+        ("comment lines", rep("\n    // comment")),
+        ("host urls", rep(" http://desktop-7q2.local:1/")),
     ];
     let unix = MaskContext {
         homes: vec!["/Users/alice".into()],
@@ -673,6 +680,13 @@ fn masking_is_linear_in_the_input_length() {
                     mask_free_text_with as fn(&str, &MaskContext) -> String,
                 ),
                 ("redact", crate::crash_redact::redact),
+                (
+                    "mask_paths_with",
+                    mask_paths_with as fn(&str, &MaskContext) -> String,
+                ),
+                ("leaks", |t: &str, c: &MaskContext| {
+                    crate::upload_guard::leaks(t, c, false).to_string()
+                }),
             ] {
                 let t = std::time::Instant::now();
                 let _ = f(text, ctx);
