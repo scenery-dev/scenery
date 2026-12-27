@@ -1358,31 +1358,33 @@ fn remove_path_for(marker: &ManagedPathMarker) -> Result<()> {
 /// rehashing canonical here.
 ///
 /// Three states at the Claude path are all "intact":
-/// 1. A symlink resolving to canonical.
+/// 1. A link resolving to canonical.
 /// 2. Absent — a surfacing failure the pusher heals on the next reconcile,
 ///    not tampering.
-/// 3. A **real directory** whose `SKILL.md` hash matches the DB-verified
-///    `expected_hash` — the legitimate `LinkMode::Copy` steady state on
-///    hosts where a symlink could not be created (Windows without Developer
-///    Mode). `link_dir` deliberately leaves this alone rather than
-///    converting it on every run (see `links::link_dir`), so drift must
-///    recognise it as healthy too, or every cycle would report false
-///    `link_replaced` drift on a perfectly good install.
+/// 3. A **real directory** whose whole tree hashes like canonical's
+///    (`skill_tree::survey`, the hash drift and uploads use) — the
+///    legitimate `LinkMode::Copy` steady state where no link can be made.
+///    `link_dir` deliberately leaves this alone rather than converting it on
+///    every run (see `links::link_dir`), so drift must recognise it as
+///    healthy too, or every cycle would report false `link_replaced` drift.
 ///
-///    This runs on every clean skill every scan cycle (300s by default), so
-///    it deliberately hashes only `SKILL.md` rather than doing a full
-///    recursive tree compare (`links::dirs_identical`) — the latter is
-///    O(entire tree) on both sides and cannot early-exit when the trees are
-///    identical, which is the permanent steady state on a copy-mode host.
-///    This matches the granularity `current_hash_for` already uses
-///    everywhere else in drift detection: it too hashes only `SKILL.md`, so
-///    a copy that diverges *only* in some other file (e.g. a bundled
-///    reference doc) reads as intact here, same as it would for canonical.
+/// Cost: this runs on every clean skill every scan cycle. A link costs what
+/// it always did (`is_symlink`, then `points_at`), with no tree work. A copy
+/// costs `SKILL.md`'s memoised hash (one `stat` when unchanged), then
+/// `skill_tree_cache::survey_cached` of the copy and of canonical: each a
+/// metadata-only stamp walk, with the content read and hashed only when the
+/// stamp changed. Canonical's survey was already memoised by `classify` in
+/// the same cycle. So N unchanged copies cost 2N stamp walks per cycle, held
+/// in the daemon's process-wide tree cache (`skill_tree_cache::global`,
+/// at most 1024 folders).
 ///
-/// Only a real directory whose `SKILL.md` diverges from canonical's returns
-/// `false` — that is the actual tamper signal:
-/// something outside Scenery is serving content to Claude Code under a
-/// managed slug.
+/// Only a real directory whose tree differs from canonical's (or cannot be
+/// read) returns `false`, reported as `link_replaced`; drift never replaces
+/// it. The next `push_skill` (every push and every daemon start) replaces it
+/// through `links::link_dir`, which backs up whatever is there first, so an
+/// edit to a copy is never lost. A copy that differs because canonical was
+/// just updated is re-copied in that same push, right after canonical is
+/// written, and backed up the same way.
 pub fn check_link_integrity(slug: &str, expected_hash: &str) -> Result<bool> {
     let (Some(canonical_root), Some(link_root)) = (
         super::paths::agents_skills_dir(),
@@ -1403,19 +1405,19 @@ pub fn check_link_integrity(slug: &str, expected_hash: &str) -> Result<bool> {
     }
 
     // A real directory sits where Claude Code expects a link. Canonical is
-    // DB-verified (the caller only gets here from the Clean arm: row at its
-    // exact path, hash matching), so a copy is ours iff its SKILL.md hashes
-    // to that same value. Match `current_hash_for`'s single-file
-    // granularity rather than a full recursive tree compare. The
+    // DB-verified (the caller only gets here from the Clean arm). The
     // `.scenery-managed.json` sidecar is not consulted: any skill author can
-    // ship one.
-    if let Ok(bytes) = fs::read(link.join("SKILL.md")) {
-        if hex_sha256(&bytes) == expected_hash {
-            return Ok(true);
-        }
+    // ship one. First the cheap check: a different `SKILL.md` is a
+    // difference without walking anything.
+    match scenery_core::skill_tree_cache::sha256_file_cached(&link.join("SKILL.md")) {
+        Ok(h) if h == expected_hash => {}
+        _ => return Ok(false),
     }
-
-    Ok(false)
+    let canonical_tree = scenery_core::skill_tree_cache::survey_cached(&canonical)
+        .with_context(|| format!("drift: could not hash the skill tree of {slug}"))?;
+    // "Cannot prove they match" is never "they match".
+    Ok(scenery_core::skill_tree_cache::survey_cached(&link)
+        .is_ok_and(|copy| copy.tree_hash == canonical_tree.tree_hash))
 }
 
 // ── Quarantine ────────────────────────────────────────────────────────────────

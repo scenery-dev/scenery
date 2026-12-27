@@ -489,16 +489,10 @@ fn link_integrity_false_when_managed_copy_diverged() {
     assert!(!result.unwrap());
 }
 
-/// Documents a deliberate blind spot introduced by matching
-/// `current_hash_for`'s single-file granularity: `check_link_integrity` only
-/// hashes `SKILL.md`, so a managed copy that diverges *solely* in some other
-/// bundled file (e.g. a reference doc or script) is NOT detected as drift —
-/// it reads as intact, same as canonical's own drift classification would.
-/// This is intentional for consistency with the rest of drift detection, not
-/// an oversight; this test exists so the limitation stays visible rather
-/// than being silently reintroduced or "fixed" without discussion.
+/// A managed copy that diverges *solely* in a file other than `SKILL.md`
+/// (a reference doc or script) is drift: the check compares whole trees.
 #[test]
-fn link_integrity_true_when_managed_copy_diverges_only_in_reference_file() {
+fn link_integrity_false_when_managed_copy_diverges_only_in_reference_file() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let fake_home = tempfile::tempdir().unwrap();
     let _home_guard = HomeGuard::set(fake_home.path());
@@ -527,9 +521,7 @@ fn link_integrity_true_when_managed_copy_diverges_only_in_reference_file() {
 
     let result = super::check_link_integrity("demo", &hex_sha256(b"managed"));
 
-    // Blind spot, not a bug: SKILL.md-only hashing cannot see this, exactly
-    // like `current_hash_for` cannot see it for canonical either.
-    assert!(result.unwrap());
+    assert!(!result.unwrap());
 }
 
 #[test]
