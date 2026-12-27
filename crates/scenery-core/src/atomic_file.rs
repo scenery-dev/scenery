@@ -14,29 +14,64 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Replace `path` with `contents` via a temp file in the same directory and
-/// a rename, so readers see either the old or the new file, never a partial
-/// one.
+/// Replace `path` with `contents` via a temp file in the same directory, so
+/// readers see either the old or the new file, never a partial one.
 ///
 /// The new file gets the permission bits `path` has now. When `path` does
 /// not exist yet it gets `new_file_mode`, or the umask default when that is
-/// `None`. `path` is replaced as given: a symlink there is replaced, not
-/// followed — resolve it first to write through it.
+/// `None`. On failure the temp file is removed and `path` is left untouched.
 ///
-/// On failure the temp file is removed and `path` is left untouched. Windows
-/// has no mode bits; the same rule holds through access lists. The new file
-/// is owner-only ([`crate::owner_only`]) when `path` is owner-only now, or
-/// when `path` does not exist and `new_file_mode` has no group or other bits;
-/// otherwise it gets the folder's entries. The temp file is opened with no
-/// sharing, so nobody else can open it while it is being made owner-only.
+/// Unix: the temp file is renamed over `path`. `path` is replaced as given:
+/// a symlink there is replaced, not followed (resolve it first to write
+/// through it).
+///
+/// Windows has no mode bits; the same rule holds through access lists. The
+/// temp file is owner-only ([`crate::owner_only`]) when `path` is owner-only
+/// now, or when `path` does not exist and `new_file_mode` has no group or
+/// other bits; otherwise it gets the folder's entries. It is opened with no
+/// sharing, so nobody else can open it while it is being made owner-only,
+/// and flushed to the drive before it is closed. Then, by what `path` is
+/// (read with [`crate::reparse::classify`], without following it):
+/// - absent: the temp file is moved there (`MoveFileExW` with
+///   `MOVEFILE_WRITE_THROUGH`) and keeps its own access list;
+/// - a plain file: it is replaced in place (`ReplaceFileW`), so `path` keeps
+///   its access list (an inherited one stays inherited), owner, attributes,
+///   creation time, short name, object ID and named streams. The file at
+///   `path` is a new file (Windows gives it the temp file's file ID): other
+///   hard links to the old file keep the old content. A read-only file is
+///   refused at once. A file another program holds (and Windows' own
+///   "could not move or remove" replace errors) is retried for about a
+///   second, then the error names `path`; `path` keeps its old content;
+/// - a link (symlink or junction): refused with `InvalidInput`, "<path> is a
+///   link; Scenery does not write through it";
+/// - any other reparse point (an online-only cloud file and the like):
+///   refused with `InvalidInput`, named as an online-only file;
+/// - a folder: refused with `InvalidInput`.
+///
+/// A refusal happens before the temp file is created, so nothing is written
+/// next to a refused target. Every path is passed to Windows `\\?\`-prefixed,
+/// so paths past `MAX_PATH` work.
 pub fn write_atomic(path: &Path, contents: &[u8], new_file_mode: Option<u32>) -> io::Result<()> {
+    #[cfg(windows)]
+    win::check_target(path)?;
     let tmp = temp_path_for(path);
-    let result = write_new(&tmp, contents, mode_for(path, new_file_mode)?)
-        .and_then(|()| crate::fs_retry::rename(&tmp, path));
+    let result =
+        write_new(&tmp, contents, mode_for(path, new_file_mode)?).and_then(|()| swap(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// Unix: the rename `write_atomic` has always made.
+#[cfg(unix)]
+fn swap(tmp: &Path, path: &Path) -> io::Result<()> {
+    crate::fs_retry::rename(tmp, path)
+}
+
+#[cfg(windows)]
+fn swap(tmp: &Path, path: &Path) -> io::Result<()> {
+    win::swap(tmp, path)
 }
 
 /// `.<name>.vh-tmp-<pid>-<nanos>-<seq>` next to `path`. The sequence number
@@ -109,7 +144,9 @@ fn write_new(tmp: &Path, contents: &[u8], mode: Option<u32>) -> io::Result<()> {
     if mode.is_some_and(|m| m & 0o077 == 0) {
         crate::owner_only::restrict(tmp, crate::owner_only::Protect::File)?;
     }
-    file.write_all(contents)
+    file.write_all(contents)?;
+    // FlushFileBuffers: the content is on the drive before the swap.
+    file.sync_all()
 }
 
 /// Create `tmp` (which must not exist) with no sharing: until this handle
@@ -125,6 +162,265 @@ fn create_unshared(tmp: &Path) -> io::Result<fs::File> {
         .create_new(true)
         .share_mode(0)
         .open(tmp)
+}
+
+/// The Windows swap [`write_atomic`] describes.
+#[cfg(windows)]
+mod win {
+    use super::temp_path_for;
+    use crate::fs_retry::{is_transient, RETRY_WAITS_MS};
+    use crate::reparse::Entry;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::MetadataExt;
+    use std::path::{Component, Path, PathBuf, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, ReplaceFileW, FILE_ATTRIBUTE_READONLY, MOVEFILE_WRITE_THROUGH,
+        REPLACEFILE_IGNORE_MERGE_ERRORS,
+    };
+
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    const ACCESS_DENIED: i32 = 5;
+    const FILE_EXISTS: i32 = 80;
+    const ALREADY_EXISTS: i32 = 183;
+    /// `ERROR_UNABLE_TO_REMOVE_REPLACED`: both files keep their names.
+    const UNABLE_TO_REMOVE_REPLACED: i32 = 1175;
+    /// `ERROR_UNABLE_TO_MOVE_REPLACEMENT`: with a backup name both files keep
+    /// their names (with none, the target would be gone).
+    const UNABLE_TO_MOVE_REPLACEMENT: i32 = 1176;
+    /// `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2`: the old file is at the backup
+    /// name, `path` is free; [`replace`] moves it back.
+    const UNABLE_TO_MOVE_REPLACEMENT_2: i32 = 1177;
+
+    /// Refuses a link, another reparse point or a folder at `path`; returns
+    /// what is there otherwise (`Missing` or `File`).
+    pub(super) fn check_target(path: &Path) -> io::Result<Entry> {
+        let refuse = |why: &str| {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} {why}", path.display()),
+            ))
+        };
+        match crate::reparse::classify(path)? {
+            e @ (Entry::Missing | Entry::File) => Ok(e),
+            Entry::Link(_) => refuse("is a link; Scenery does not write through it"),
+            Entry::OtherReparse { .. } => refuse(
+                "is an online-only file (a cloud placeholder or another special file); Scenery does not write through it",
+            ),
+            Entry::Dir => refuse("is a folder, not a file"),
+        }
+    }
+
+    /// Moves `tmp` to an absent `path` or replaces the file there, retrying
+    /// what another program's hold causes. Every error names `path`.
+    pub(super) fn swap(tmp: &Path, path: &Path) -> io::Result<()> {
+        let src = verbatim(tmp)?;
+        let dst = verbatim(path)?;
+        let mut waits = RETRY_WAITS_MS.iter();
+        loop {
+            let attempt = match check_target(path)? {
+                Entry::Missing => move_new(&src, &dst),
+                _ => replace(&src, &dst, path),
+            };
+            let e = match attempt {
+                Ok(()) => return Ok(()),
+                Err(e) => e,
+            };
+            if e.raw_os_error() == Some(ACCESS_DENIED) && read_only(path) {
+                return Err(named(path, e, "the file is read-only", false));
+            }
+            if !retryable(&e) {
+                return Err(named(path, e, "", false));
+            }
+            match waits.next() {
+                Some(ms) => std::thread::sleep(std::time::Duration::from_millis(*ms)),
+                None => return Err(named(path, e, "", true)),
+            }
+        }
+    }
+
+    fn retryable(e: &io::Error) -> bool {
+        is_transient(e)
+            || matches!(
+                e.raw_os_error(),
+                Some(
+                    UNABLE_TO_REMOVE_REPLACED
+                        | UNABLE_TO_MOVE_REPLACEMENT
+                        | UNABLE_TO_MOVE_REPLACEMENT_2
+                        // A file appeared at `path` since it was found absent:
+                        // the next attempt replaces it.
+                        | FILE_EXISTS
+                        | ALREADY_EXISTS
+                )
+            )
+    }
+
+    fn read_only(path: &Path) -> bool {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_READONLY != 0)
+    }
+
+    /// `MoveFileExW(src, dst, MOVEFILE_WRITE_THROUGH)`: never over an
+    /// existing file.
+    fn move_new(src: &[u16], dst: &[u16]) -> io::Result<()> {
+        // SAFETY: both are NUL-terminated wide strings alive for the call.
+        if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// `ReplaceFileW(dst, src, backup, ..)`. A backup name of Scenery's own is
+    /// passed so that no documented failure leaves `path` missing: with one,
+    /// 1175 and 1176 leave both files under their names, and 1177 leaves the
+    /// old file at the backup name, which is moved straight back. On success
+    /// the backup (the old file) is deleted.
+    fn replace(src: &[u16], dst: &[u16], path: &Path) -> io::Result<()> {
+        let backup_path = temp_path_for(path);
+        let backup = verbatim(&backup_path)?;
+        // SAFETY: all three are NUL-terminated wide strings alive for the
+        // call; the two reserved pointers are null as required.
+        let ok = unsafe {
+            ReplaceFileW(
+                dst.as_ptr(),
+                src.as_ptr(),
+                backup.as_ptr(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if ok != 0 {
+            if let Err(e) = crate::fs_retry::remove_file(&backup_path) {
+                tracing::warn!(
+                    "replaced {} but could not delete its old copy {}: {e}",
+                    path.display(),
+                    backup_path.display()
+                );
+            }
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() == Some(UNABLE_TO_MOVE_REPLACEMENT_2) {
+            // The old file is at the backup name and `path` is free.
+            if let Err(back) = move_new(&backup, dst) {
+                return Err(io::Error::new(
+                    back.kind(),
+                    Failed {
+                        message: format!(
+                            "{} could not be replaced, and its old content could not be put back from {}: {back}",
+                            path.display(),
+                            backup_path.display()
+                        ),
+                        os: back,
+                    },
+                ));
+            }
+        }
+        Err(e)
+    }
+
+    /// The error `write_atomic` returns, in `fs_retry`'s words: "in use by
+    /// another program" for a sharing or lock violation after the retries,
+    /// else what Windows said, with `path` (never the temp file) in front.
+    /// Kind and source are the OS error's.
+    fn named(path: &Path, os: io::Error, note: &str, tried: bool) -> io::Error {
+        if os.get_ref().is_some_and(|inner| inner.is::<Failed>()) {
+            return os;
+        }
+        let p = path.display();
+        let tail = if tried {
+            " (tried for about a second)"
+        } else {
+            ""
+        };
+        let message = match os.raw_os_error() {
+            Some(SHARING_VIOLATION | LOCK_VIOLATION) if tried => {
+                format!("{p} is in use by another program{tail}")
+            }
+            _ if !note.is_empty() => format!("{p}: {os} ({note})"),
+            _ => format!("{p}: {os}{tail}"),
+        };
+        io::Error::new(os.kind(), Failed { message, os })
+    }
+
+    #[derive(Debug)]
+    struct Failed {
+        message: String,
+        os: io::Error,
+    }
+
+    impl std::fmt::Display for Failed {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.message)
+        }
+    }
+
+    impl std::error::Error for Failed {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.os)
+        }
+    }
+
+    /// `p` as a NUL-terminated `\\?\` (drive) or `\\?\UNC\` (share) path with
+    /// every name kept as written (a trailing dot or space is not stripped;
+    /// no name goes through `GetFullPathNameW`). A relative path is joined to
+    /// the current folder; separators are fixed, `.` dropped and `..` taken
+    /// off the name before it. A drive-relative (`C:x`) or device path is
+    /// refused. (A small copy of `reparse`'s rule, kept private here.)
+    fn verbatim(p: &Path) -> io::Result<Vec<u16>> {
+        let invalid = |why: &str| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{}: {why}", p.display()),
+            )
+        };
+        let abs: PathBuf = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(p)
+        };
+        let units = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+        let mut comps = abs.components();
+        let mut out = match comps.next() {
+            Some(Component::Prefix(pc)) => match pc.kind() {
+                Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {
+                    units(&format!(r"\\?\{}:", (d as char).to_ascii_uppercase()))
+                }
+                Prefix::UNC(s, sh) | Prefix::VerbatimUNC(s, sh) => [
+                    units(r"\\?\UNC\"),
+                    s.encode_wide().collect(),
+                    units(r"\"),
+                    sh.encode_wide().collect(),
+                ]
+                .concat(),
+                _ => return Err(invalid("a device path is not a file")),
+            },
+            _ => return Err(invalid("the path could not be made absolute")),
+        };
+        if comps.next() != Some(Component::RootDir) {
+            return Err(invalid("a drive-relative path is not supported"));
+        }
+        let mut names = Vec::new();
+        for c in comps {
+            match c {
+                Component::Normal(n) => names.push(n),
+                Component::ParentDir => {
+                    if names.pop().is_none() {
+                        return Err(invalid("the path goes above its root"));
+                    }
+                }
+                Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+            }
+        }
+        for n in names {
+            out.extend(units(r"\"));
+            out.extend(n.encode_wide());
+        }
+        out.push(0);
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -227,6 +523,239 @@ mod tests {
         crate::owner_only::restrict(&tmp, crate::owner_only::Protect::File).unwrap();
         drop(file);
         let _ = crate::fs_retry::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    mod replace {
+        use super::*;
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use std::time::{Duration, Instant};
+
+        const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+
+        fn attrib(p: &Path, flag: &str) {
+            let ok = std::process::Command::new("attrib")
+                .arg(flag)
+                .arg(p)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "attrib {flag} failed");
+        }
+
+        fn attributes(p: &Path) -> u32 {
+            fs::metadata(p).unwrap().file_attributes()
+        }
+
+        fn temp_files_in(dir: &Path) -> Vec<String> {
+            entries(dir)
+                .into_iter()
+                .filter(|n| n.contains(".vh-tmp"))
+                .collect()
+        }
+
+        /// Holds `p` open for reading, sharing read and write but not delete,
+        /// for `ms` milliseconds.
+        fn hold(p: PathBuf, ms: u64) -> std::thread::JoinHandle<()> {
+            const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+            let (tx, rx) = std::sync::mpsc::channel();
+            let t = std::thread::spawn(move || {
+                let f = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ_WRITE)
+                    .open(&p)
+                    .unwrap();
+                tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(ms));
+                drop(f);
+            });
+            rx.recv().unwrap();
+            t
+        }
+
+        #[test]
+        fn replace_keeps_the_access_list_and_attributes() {
+            let dir = temp_dir("keepacl");
+            let target = dir.join("settings.json");
+            fs::write(&target, "old").unwrap();
+            let user = scenery_ipc::windows_security::current_user_sid_string().unwrap();
+            crate::owner_only::set_dacl_from_sddl(
+                &target,
+                &format!("D:P(A;;FA;;;{user})(A;;FR;;;BU)"),
+            )
+            .unwrap();
+            attrib(&target, "+h");
+            let before = crate::owner_only::raw_dacl(&target).unwrap();
+
+            write_atomic(&target, b"new", None).unwrap();
+
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(crate::owner_only::raw_dacl(&target).unwrap(), before);
+            assert_ne!(
+                attributes(&target) & FILE_ATTRIBUTE_HIDDEN,
+                0,
+                "still hidden"
+            );
+            assert!(temp_files_in(&dir).is_empty());
+            attrib(&target, "-h");
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        /// A file with the folder's inherited entries keeps them, still
+        /// marked inherited (not turned into explicit, protected entries).
+        /// Windows sets `SE_DACL_AUTO_INHERITED` (0x0400) on the control bits
+        /// when it copies the list over; the entries are byte for byte the same.
+        #[test]
+        fn replace_keeps_an_inherited_access_list_inherited() {
+            let dir = temp_dir("inherit");
+            let target = dir.join("config.json");
+            fs::write(&target, "old").unwrap();
+            let before = crate::owner_only::raw_dacl(&target).unwrap();
+            assert!(!crate::owner_only::read_dacl(&target).unwrap().0);
+            write_atomic(&target, b"new", None).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            const SE_DACL_AUTO_INHERITED: u16 = 0x0400;
+            let after = crate::owner_only::raw_dacl(&target).unwrap();
+            assert_eq!(after.1, before.1, "same entries");
+            assert_eq!(
+                after.0 & !SE_DACL_AUTO_INHERITED,
+                before.0 & !SE_DACL_AUTO_INHERITED
+            );
+            let (protected, aces) = crate::owner_only::read_dacl(&target).unwrap();
+            assert!(!protected);
+            const INHERITED_ACE: u8 = 0x10;
+            assert!(aces.unwrap().iter().all(|a| a.flags & INHERITED_ACE != 0));
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn sharing_violation_is_retried_then_named() {
+            let dir = temp_dir("held");
+            let target = dir.join("claude.json");
+
+            // (a) A short hold is waited out.
+            fs::write(&target, "old").unwrap();
+            let t = hold(target.clone(), 150);
+            write_atomic(&target, b"new", None).unwrap();
+            t.join().unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+
+            // (b) A long hold fails within 2 s, naming the file.
+            fs::write(&target, "old").unwrap();
+            let t = hold(target.clone(), 3000);
+            let start = Instant::now();
+            let err = write_atomic(&target, b"newer", None).unwrap_err();
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(2), "took {took:?}");
+            let text = err.to_string();
+            assert!(text.contains(&target.display().to_string()), "{text}");
+            assert!(text.contains("in use by another program"), "{text}");
+            assert!(!text.contains(".vh-tmp"), "{text}");
+            assert!(
+                std::error::Error::source(&err).is_some(),
+                "keeps the OS error"
+            );
+            t.join().unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"old");
+            assert!(temp_files_in(&dir).is_empty(), "{:?}", entries(&dir));
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn replace_refuses_a_junction_target() {
+            let dir = temp_dir("junction");
+            let real = dir.join("real");
+            fs::create_dir_all(&real).unwrap();
+            fs::write(real.join("inside.txt"), "kept").unwrap();
+            let link = dir.join("claude.json");
+            let ok = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(&link)
+                .arg(&real)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "mklink /J failed");
+
+            let err = write_atomic(&link, b"new", None).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains("is a link"), "{err}");
+            assert_eq!(
+                crate::reparse::classify(&link).unwrap(),
+                crate::reparse::Entry::Link(crate::reparse::LinkKind::Junction)
+            );
+            assert_eq!(entries(&real), vec!["inside.txt".to_string()]);
+            assert_eq!(fs::read(real.join("inside.txt")).unwrap(), b"kept");
+            assert_eq!(
+                entries(&dir),
+                vec!["claude.json".to_string(), "real".to_string()]
+            );
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn replace_works_past_max_path() {
+            let base = temp_dir("long");
+            let mut dir = base.clone();
+            while dir.as_os_str().len() < 300 {
+                dir.push("d".repeat(40));
+            }
+            fs::create_dir_all(&dir).unwrap();
+            let target = dir.join("claude.json");
+            write_atomic(&target, b"first", Some(0o600)).unwrap();
+            write_atomic(&target, b"second", None).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"second");
+            assert!(crate::owner_only::is_owner_only(&target).unwrap());
+            assert_eq!(entries(&dir), vec!["claude.json".to_string()]);
+            let _ = crate::fs_retry::remove_dir_all(&base);
+        }
+
+        #[test]
+        fn a_read_only_target_is_refused_at_once() {
+            let dir = temp_dir("readonly");
+            let target = dir.join("claude.json");
+            fs::write(&target, "old").unwrap();
+            attrib(&target, "+r");
+            assert_ne!(attributes(&target) & FILE_ATTRIBUTE_READONLY, 0);
+            let start = Instant::now();
+            let err = write_atomic(&target, b"new", None).unwrap_err();
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "{:?}",
+                start.elapsed()
+            );
+            assert!(
+                err.to_string().contains(&target.display().to_string()),
+                "{err}"
+            );
+            assert!(err.to_string().contains("read-only"), "{err}");
+            assert_eq!(fs::read(&target).unwrap(), b"old");
+            assert!(temp_files_in(&dir).is_empty());
+            attrib(&target, "-r");
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        /// The replaced file's other hard links keep the old content: the
+        /// file at `path` is a new file (Windows gives it the replacement's
+        /// file ID), and the old file lives on under its other names.
+        #[test]
+        fn a_hard_link_to_the_target_keeps_the_old_content() {
+            let dir = temp_dir("hardlink");
+            let target = dir.join("claude.json");
+            let other = dir.join("other-name.json");
+            fs::write(&target, "old").unwrap();
+            fs::hard_link(&target, &other).unwrap();
+            write_atomic(&target, b"new", None).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(fs::read(&other).unwrap(), b"old");
+            assert!(temp_files_in(&dir).is_empty());
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
     }
 
     #[cfg(unix)]
