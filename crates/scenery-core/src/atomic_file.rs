@@ -45,23 +45,38 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// - a link (symlink or junction): refused with `InvalidInput`, "<path> is a
 ///   link; Scenery does not write through it";
 /// - an online-only file ([`crate::reparse::is_online_only`]: decided by its
-///   attributes): refused with `InvalidInput`, "<path> is an online-only
-///   file; …";
+///   attributes): refused with `InvalidInput`, "<path> is marked offline or
+///   online-only …";
 /// - any other reparse point (a deduplicated file, an app alias and so on):
 ///   refused with `InvalidInput`, named as a special file;
 /// - a folder: refused with `InvalidInput`.
 ///
-/// The replace's backup is `.<name>.scenery-prev-<unique>` in the same
-/// folder. With `ReplaceFileW` the backup is the old file itself, renamed, so
-/// it keeps the old file's access list (owner-only when the config was);
-/// Scenery never creates it. It is deleted after a successful replace
-/// (retried for about a second, then a warning naming the folder). It
-/// survives only an interrupted replace (a crash, or Windows' 1177 with the
-/// move back failing), so at the start of each call: when `path` is missing
-/// and exactly one `.<name>.scenery-prev-*` is beside it, it is moved back to
-/// `path` (with a warning) before anything else; when `path` exists, every
-/// `.<name>.scenery-prev-*` found then is a stale copy of an older version
-/// and is deleted.
+/// The replace's backup is `.<name>.scenery-prev-<pid>-<nanos>-<seq>` in the
+/// same folder, `<nanos>` the time it was named. With `ReplaceFileW` the
+/// backup is the old file itself, renamed, so it keeps the old file's access
+/// list (owner-only when the config was); Scenery never creates it. It is
+/// deleted after a successful replace (retried for about a second, then a
+/// warning naming the folder). It survives only an interrupted replace (a
+/// crash, or Windows' 1177 with the move back failing). At the start of each
+/// call, looking only at plain files whose whole name has exactly that shape
+/// for this `path`'s file name (compared without case, as Windows compares
+/// names; never a link, a folder or an online-only entry):
+/// - `path` missing: the newest backup by its stamp is moved back to `path`
+///   (with a warning) before anything else; any others are kept;
+/// - `path` present: backups stamped more than an hour ago are stale copies
+///   of an older version and are deleted. A younger one (or one stamped in
+///   the future) is never touched: it may be another writer's, in use.
+///
+/// When a 1177's move back finds its backup gone, the error says the file
+/// could not be restored and names the folder; if `path` is then missing,
+/// the newest other backup is put back first.
+///
+/// Two writers to one `path` at once (two threads, or the daemon and the
+/// CLI) are not coordinated here: the last replace wins and the other
+/// writer's change is lost. Neither deletes the other's backup, so the old
+/// content is never lost to that race; the worst case is a writer whose
+/// replace fails while the other has already moved its backup back to
+/// `path`: it reports an error and `path` holds the old content.
 ///
 /// The replace passes `REPLACEFILE_IGNORE_MERGE_ERRORS` (the plan's flag): a
 /// failure to merge the access list (no `WRITE_DAC`, a file system without
@@ -127,22 +142,15 @@ fn prev_path_for(path: &Path) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let mut name = prev_prefix(path);
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().unwrap_or_else(|| "config".as_ref()));
+    name.push(".scenery-prev-");
     name.push(format!(
         "{}-{nanos}-{}",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     parent.join(name)
-}
-
-/// `.<name>.scenery-prev-`, the start of every backup name for `path`.
-#[cfg(windows)]
-fn prev_prefix(path: &Path) -> std::ffi::OsString {
-    let mut name = std::ffi::OsString::from(".");
-    name.push(path.file_name().unwrap_or_else(|| "config".as_ref()));
-    name.push(".scenery-prev-");
-    name
 }
 
 #[cfg(unix)]
@@ -217,13 +225,14 @@ fn create_unshared(tmp: &Path) -> io::Result<fs::File> {
 /// The Windows swap [`write_atomic`] describes.
 #[cfg(windows)]
 mod win {
-    use super::{prev_path_for, prev_prefix};
+    use super::prev_path_for;
     use crate::fs_retry::{is_transient, RETRY_WAITS_MS};
     use crate::reparse::Entry;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::MetadataExt;
     use std::path::{Component, Path, PathBuf, Prefix};
+    use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, ReplaceFileW, FILE_ATTRIBUTE_READONLY, MOVEFILE_WRITE_THROUGH,
         REPLACEFILE_IGNORE_MERGE_ERRORS,
@@ -257,7 +266,7 @@ mod win {
             Entry::Missing | Entry::File => Ok(entry),
             Entry::Link(_) => refuse("is a link; Scenery does not write through it"),
             e if crate::reparse::is_online_only(&e) => refuse(
-                "is an online-only file (its content is in the cloud, not on this PC); Scenery does not write through it",
+                "is marked offline or online-only (its content may not be on this PC); Scenery does not write through it",
             ),
             Entry::OtherReparse { .. } => refuse(
                 "is a special file (such as a deduplicated file or an app alias); Scenery does not write through it",
@@ -267,60 +276,134 @@ mod win {
     }
 
     /// [`check_target`], then the backup rule of [`super::write_atomic`]:
-    /// put back the one backup of a missing `path`, or delete the stale
-    /// backups beside an existing one.
+    /// put back the newest backup of a missing `path`, or delete the backups
+    /// beside an existing one that are over an hour old.
     pub(super) fn prepare(path: &Path) -> io::Result<()> {
         let entry = check_target(path)?;
-        let prevs = leftover_backups(path);
+        #[cfg(test)]
+        seam::run_on_prepare();
         if entry == Entry::Missing {
-            match prevs.as_slice() {
-                [] => {}
-                [prev] => {
-                    move_new(&verbatim(prev)?, &verbatim(path)?).map_err(|e| {
-                        named(
-                            path,
-                            e,
-                            &format!("its copy {} could not be put back", prev.display()),
-                            false,
-                        )
-                    })?;
-                    tracing::warn!(
-                        "put back {} from the copy an interrupted write left beside it",
-                        path.display()
-                    );
-                    return check_target(path).map(|_| ());
-                }
-                _ => tracing::warn!(
-                    "{} is missing and {} copies left by interrupted writes are beside it; they are kept",
-                    path.display(),
-                    prevs.len()
-                ),
-            }
-        } else {
-            for prev in prevs {
-                delete_backup(&prev);
+            restore_newest(path)?;
+            return Ok(());
+        }
+        let now = now_nanos();
+        for b in own_backups(path) {
+            if now
+                .checked_sub(b.nanos)
+                .is_some_and(|age| age > STALE_AFTER_NANOS)
+            {
+                delete_backup(&b.path);
             }
         }
         Ok(())
     }
 
-    /// Every `.<name>.scenery-prev-*` beside `path` (none when the folder
-    /// cannot be read).
-    fn leftover_backups(path: &Path) -> Vec<PathBuf> {
-        let prefix: Vec<u16> = prev_prefix(path).encode_wide().collect();
+    /// One hour: a backup younger than this may be another writer's.
+    const STALE_AFTER_NANOS: u128 = 3_600_000_000_000;
+
+    fn now_nanos() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    }
+
+    /// A backup of `path` found beside it, with the time in its name.
+    struct Backup {
+        path: PathBuf,
+        nanos: u128,
+    }
+
+    /// Moves the newest backup of the missing `path` back to it. `Ok(false)`
+    /// when there is none.
+    fn restore_newest(path: &Path) -> io::Result<bool> {
+        let mut backups = own_backups(path);
+        backups.sort_by_key(|b| b.nanos);
+        let Some(newest) = backups.pop() else {
+            return Ok(false);
+        };
+        move_new(&verbatim(&newest.path)?, &verbatim(path)?).map_err(|e| {
+            named(
+                path,
+                e,
+                &format!("its copy {} could not be put back", newest.path.display()),
+                false,
+            )
+        })?;
+        tracing::warn!(
+            "put back {} from the copy an interrupted write left beside it ({} older copies kept)",
+            path.display(),
+            backups.len()
+        );
+        check_target(path)?;
+        Ok(true)
+    }
+
+    /// The plain files beside `path` whose whole name is
+    /// `.<path's name>.scenery-prev-<pid>-<nanos>-<seq>` (the name part
+    /// compared without case, as Windows does). None when the folder cannot
+    /// be read.
+    fn own_backups(path: &Path) -> Vec<Backup> {
+        let Some(target) = path.file_name() else {
+            return Vec::new();
+        };
+        let target: Vec<u16> = target.encode_wide().collect();
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
         let Ok(dir) = std::fs::read_dir(parent) else {
             return Vec::new();
         };
         dir.filter_map(Result::ok)
-            .filter(|e| {
-                e.file_name()
-                    .encode_wide()
-                    .take(prefix.len())
-                    .eq(prefix.iter().copied())
+            .filter_map(|e| {
+                let nanos =
+                    backup_stamp(&e.file_name().encode_wide().collect::<Vec<_>>(), &target)?;
+                let p = e.path();
+                (crate::reparse::classify(&p).ok()? == Entry::File)
+                    .then_some(Backup { path: p, nanos })
             })
-            .map(|e| e.path())
             .collect()
+    }
+
+    /// The `<nanos>` of a backup name of `target`, or `None` when `name` is
+    /// not exactly `.<target>.scenery-prev-<digits>-<digits>-<digits>`.
+    fn backup_stamp(name: &[u16], target: &[u16]) -> Option<u128> {
+        let marker: Vec<u16> = ".scenery-prev-".encode_utf16().collect();
+        let at = name
+            .windows(marker.len())
+            .rposition(|w| w == marker.as_slice())?;
+        if name.first() != Some(&u16::from(b'.')) || at < 2 {
+            return None;
+        }
+        let rest = String::from_utf16(&name[at + marker.len()..]).ok()?;
+        let parts: Vec<&str> = rest.split('-').collect();
+        let [pid, nanos, seq] = parts.as_slice() else {
+            return None;
+        };
+        if ![pid, nanos, seq]
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        pid.parse::<u32>().ok()?;
+        seq.parse::<u64>().ok()?;
+        let nanos = nanos.parse::<u128>().ok()?;
+        same_name(&name[1..at], target).then_some(nanos)
+    }
+
+    /// Windows' comparison of two names without case
+    /// (`CompareStringOrdinal`, ignore case).
+    fn same_name(a: &[u16], b: &[u16]) -> bool {
+        let (Ok(la), Ok(lb)) = (i32::try_from(a.len()), i32::try_from(b.len())) else {
+            return false;
+        };
+        if la == 0 || lb == 0 {
+            return la == lb;
+        }
+        // SAFETY: both pointers point at live, non-empty slices of exactly
+        // `la` and `lb` units that outlive the call; the lengths are explicit,
+        // so no NUL is needed; the function only reads.
+        let r = unsafe { CompareStringOrdinal(a.as_ptr(), la, b.as_ptr(), lb, 1) };
+        r == CSTR_EQUAL
     }
 
     /// Deletes a backup (`fs_retry::remove_file` retries a hold for about a
@@ -410,6 +493,7 @@ mod win {
             // Stand in for Windows' failure, in the state its docs give.
             if code == UNABLE_TO_MOVE_REPLACEMENT_2 {
                 crate::fs_retry::rename(path, &backup_path)?;
+                seam::run_after_rename();
             }
             return Err(after_failure(
                 io::Error::from_raw_os_error(code),
@@ -450,13 +534,27 @@ mod win {
     ) -> io::Error {
         if e.raw_os_error() == Some(UNABLE_TO_MOVE_REPLACEMENT_2) {
             if let Err(back) = move_new(backup, dst) {
+                let folder = path.parent().unwrap_or_else(|| Path::new("."));
+                let other = if crate::reparse::classify(path).ok() == Some(Entry::Missing) {
+                    match restore_newest(path) {
+                        Ok(true) => format!(
+                            "; the newest other copy in {} was put back instead",
+                            folder.display()
+                        ),
+                        Ok(false) => String::new(),
+                        Err(e) => format!("; putting back another copy failed too: {e}"),
+                    }
+                } else {
+                    String::new()
+                };
                 return io::Error::new(
                     back.kind(),
                     Failed {
                         message: format!(
-                            "{} could not be replaced, and its old content could not be put back from {}: {back}",
+                            "{} could not be replaced and could not be restored from its copy in {} ({}): {back}{other}",
                             path.display(),
-                            backup_path.display()
+                            folder.display(),
+                            backup_path.file_name().unwrap_or_default().to_string_lossy()
                         ),
                         os: back,
                     },
@@ -480,6 +578,29 @@ mod win {
                 let mut f = f.borrow_mut();
                 (!f.is_empty()).then(|| f.remove(0))
             })
+        }
+
+        type Hook = RefCell<Option<Box<dyn FnOnce()>>>;
+        thread_local!(static ON_PREPARE: Hook = const { RefCell::new(None) });
+        thread_local!(static AFTER_RENAME: Hook = const { RefCell::new(None) });
+        /// Runs once in the next `prepare`, after `path` was classified and
+        /// before the backups are looked at (another writer acting then).
+        pub(in super::super) fn on_prepare(f: impl FnOnce() + 'static) {
+            ON_PREPARE.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+        }
+        /// Runs once after a forced 1177 has moved the old file to the backup.
+        pub(in super::super) fn after_rename(f: impl FnOnce() + 'static) {
+            AFTER_RENAME.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+        }
+        pub(super) fn run_on_prepare() {
+            if let Some(f) = ON_PREPARE.with(|h| h.borrow_mut().take()) {
+                f();
+            }
+        }
+        pub(super) fn run_after_rename() {
+            if let Some(f) = AFTER_RENAME.with(|h| h.borrow_mut().take()) {
+                f();
+            }
         }
     }
 
@@ -902,13 +1023,6 @@ mod tests {
             let _ = crate::fs_retry::remove_dir_all(&dir);
         }
 
-        fn prev_files_in(dir: &Path) -> Vec<String> {
-            entries(dir)
-                .into_iter()
-                .filter(|n| n.contains(".scenery-prev-"))
-                .collect()
-        }
-
         /// A missing `path` with one backup beside it (an interrupted
         /// replace) gets the backup back before the write: the result keeps
         /// the backup's access list, which only a replace of it would give.
@@ -955,15 +1069,187 @@ mod tests {
             let _ = crate::fs_retry::remove_dir_all(&dir);
         }
 
+        fn now_nanos() -> u128 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        }
+
+        const HOUR: u128 = 3_600_000_000_000;
+
+        /// A backup name in the shape Scenery makes, stamped `nanos`.
+        fn backup_name(target: &str, nanos: u128) -> String {
+            format!(".{target}.scenery-prev-7-{nanos}-1")
+        }
+
+        /// The review's interleaving: writer A sees `path`, writer B's replace
+        /// then moves the old file to B's (fresh) backup, and A runs its
+        /// sweep. B's backup must survive so B can still put it back.
         #[test]
-        fn several_backups_of_a_missing_target_are_kept() {
-            let dir = temp_dir("prevmany");
+        fn a_fresh_backup_of_another_writer_survives_the_sweep() {
+            let dir = temp_dir("race");
             let target = dir.join("claude.json");
-            fs::write(dir.join(".claude.json.scenery-prev-1-2-3"), "a").unwrap();
-            fs::write(dir.join(".claude.json.scenery-prev-4-5-6"), "b").unwrap();
+            fs::write(&target, "old").unwrap();
+            let b_backup = dir.join(backup_name("claude.json", now_nanos()));
+            let (t, b) = (target.clone(), b_backup.clone());
+            win::seam::on_prepare(move || crate::fs_retry::rename(&t, &b).unwrap());
+            write_atomic(&target, b"A", None).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"A");
+            assert_eq!(fs::read(&b_backup).unwrap(), b"old");
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        /// The sweep beside an existing `path` deletes only plain files named
+        /// exactly like this target's backups and stamped over an hour ago.
+        #[test]
+        fn only_this_targets_old_backups_are_swept() {
+            let dir = temp_dir("sweep");
+            let target = dir.join("config");
+            fs::write(&target, "current").unwrap();
+            let now = now_nanos();
+            let old = backup_name("config", now - 2 * HOUR);
+            let old_other_case = backup_name("CONFIG", now - 3 * HOUR);
+            let kept_names = [
+                backup_name("config", now - HOUR / 2),
+                backup_name("config", now + HOUR),
+                backup_name("config.json", now - 2 * HOUR),
+                ".config.scenery-prev-x".to_string(),
+                ".config.scenery-prev-7-12-1-1".to_string(),
+                format!(".config.scenery-prev-x.scenery-prev-7-{}-1", now - 2 * HOUR),
+            ];
+            for n in [&old, &old_other_case].into_iter().chain(kept_names.iter()) {
+                fs::write(dir.join(n), "x").unwrap();
+            }
+            let folder = backup_name("config", now - 4 * HOUR + 1);
+            fs::create_dir(dir.join(&folder)).unwrap();
+            let real = dir.join("real");
+            fs::create_dir(&real).unwrap();
+            let junction = backup_name("config", now - 4 * HOUR + 2);
+            let ok = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(dir.join(&junction))
+                .arg(&real)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "mklink /J failed");
+
             write_atomic(&target, b"new", None).unwrap();
+
             assert_eq!(fs::read(&target).unwrap(), b"new");
-            assert_eq!(prev_files_in(&dir).len(), 2);
+            assert!(!dir.join(&old).exists());
+            assert!(!dir.join(&old_other_case).exists());
+            for n in &kept_names {
+                assert!(dir.join(n).exists(), "{n} was deleted");
+            }
+            assert!(dir.join(&folder).is_dir());
+            assert_eq!(
+                crate::reparse::classify(&dir.join(&junction)).unwrap(),
+                crate::reparse::Entry::Link(crate::reparse::LinkKind::Junction)
+            );
+            let _ = crate::fs_retry::remove_dir(&dir.join(&junction));
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        /// `path` missing with several backups: the newest by its stamp is
+        /// put back (the result keeps its access list), the rest are kept, and
+        /// a folder named like a backup is never moved.
+        #[test]
+        fn a_missing_target_gets_the_newest_backup_back() {
+            let dir = temp_dir("newest");
+            let target = dir.join("claude.json");
+            let now = now_nanos();
+            let older = dir.join(backup_name("claude.json", now - 3 * HOUR));
+            let newer = dir.join(backup_name("Claude.json", now - 2 * HOUR));
+            let folder = dir.join(backup_name("claude.json", now - HOUR));
+            fs::write(&older, "older").unwrap();
+            fs::write(&newer, "newer").unwrap();
+            fs::create_dir(&folder).unwrap();
+            let user = scenery_ipc::windows_security::current_user_sid_string().unwrap();
+            crate::owner_only::set_dacl_from_sddl(
+                &newer,
+                &format!("D:P(A;;FA;;;{user})(A;;FR;;;BU)"),
+            )
+            .unwrap();
+            let acl = crate::owner_only::raw_dacl(&newer).unwrap();
+
+            write_atomic(&target, b"new", Some(0o600)).unwrap();
+
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(crate::owner_only::raw_dacl(&target).unwrap(), acl);
+            assert!(!newer.exists());
+            assert_eq!(fs::read(&older).unwrap(), b"older");
+            assert!(folder.is_dir());
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        /// A 1177 whose own backup is gone (as an old, wrong sweep would
+        /// leave it): the error says the file could not be restored and names
+        /// the folder, and the newest other backup is put back at `path`.
+        #[test]
+        fn a_lost_backup_is_reported_and_another_copy_put_back() {
+            const MOVE_REPLACEMENT_2: i32 = 1177;
+            let dir = temp_dir("lost");
+            let target = dir.join("claude.json");
+            let folder = dir.display().to_string();
+            for other in [true, false] {
+                fs::write(&target, "old").unwrap();
+                // Younger than an hour, so the sweep at the start keeps it.
+                let spare = dir.join(backup_name("claude.json", now_nanos() - HOUR / 2));
+                if other {
+                    fs::write(&spare, "spare").unwrap();
+                }
+                let d = dir.clone();
+                win::seam::force(&[MOVE_REPLACEMENT_2]);
+                win::seam::after_rename(move || {
+                    // Delete the backup this replace just made.
+                    for e in fs::read_dir(&d).unwrap() {
+                        let n = e.unwrap().file_name().to_string_lossy().into_owned();
+                        if n.contains(".scenery-prev-7-") {
+                            continue;
+                        }
+                        if n.contains(".scenery-prev-") {
+                            fs::remove_file(d.join(n)).unwrap();
+                        }
+                    }
+                });
+                let err = write_atomic(&target, b"new", None).unwrap_err();
+                win::seam::force(&[]);
+                let text = err.to_string();
+                assert!(text.contains("could not be restored"), "{text}");
+                assert!(text.contains(&folder), "{text}");
+                if other {
+                    assert_eq!(fs::read(&target).unwrap(), b"spare");
+                    assert!(!spare.exists());
+                } else {
+                    assert!(!target.exists());
+                }
+                assert!(temp_files_in(&dir).is_empty(), "{:?}", entries(&dir));
+            }
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+        }
+
+        /// An entry marked offline (no cloud tag) is refused without
+        /// claiming it is in the cloud.
+        #[test]
+        fn an_offline_target_is_refused_without_naming_the_cloud() {
+            let dir = temp_dir("offline");
+            let target = dir.join("claude.json");
+            fs::write(&target, "old").unwrap();
+            attrib(&target, "+O");
+            let err = write_atomic(&target, b"new", None).unwrap_err();
+            attrib(&target, "-O");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            let text = err.to_string();
+            assert!(text.contains("is marked offline or online-only"), "{text}");
+            assert!(!text.to_lowercase().contains("cloud"), "{text}");
+            assert!(!text.contains("OneDrive"), "{text}");
+            assert_eq!(fs::read(&target).unwrap(), b"old");
+            assert_eq!(entries(&dir), vec!["claude.json".to_string()]);
             let _ = crate::fs_retry::remove_dir_all(&dir);
         }
 
