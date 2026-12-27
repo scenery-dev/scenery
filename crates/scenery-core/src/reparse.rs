@@ -83,13 +83,6 @@ pub fn classify(p: &Path) -> std::io::Result<Entry> {
     }
 }
 
-/// `p` as the `\\?\` path [`classify`] hands to Win32 (device paths, such as
-/// a pipe, refused), for other modules that open an entry themselves.
-#[cfg(windows)]
-pub(crate) fn verbatim(p: &Path) -> std::io::Result<PathBuf> {
-    win::verbatim(&entry_path(p)?)
-}
-
 /// `p` rebuilt from its components, so the system call is asked about the
 /// entry itself: no trailing separator (with one, `lstat` follows a link)
 /// and no `.` components. An empty path, or one whose final component is
