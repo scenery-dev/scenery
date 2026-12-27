@@ -1,5 +1,9 @@
+# The platform-only paths do not exist on the other platform, hence allow-invalid.
 disallowed-methods = [
   { path = "dirs::home_dir", reason = "use scenery_core::home::home_dir (test seam)" },
   { path = "std::fs::rename", reason = "use scenery_core::fs_retry" },
   { path = "std::fs::remove_dir_all", reason = "use scenery_core::fs_retry" },
+  { path = "std::os::unix::fs::symlink", reason = "use scenery_core::links", allow-invalid = true },
+  { path = "std::os::windows::fs::symlink_dir", reason = "use scenery_core::links", allow-invalid = true },
+  { path = "std::os::windows::fs::symlink_file", reason = "use scenery_core::links", allow-invalid = true },
 ]

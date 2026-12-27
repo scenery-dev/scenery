@@ -487,16 +487,6 @@ fn remove_stray(intent: &Intent, wd: &Path, hooks: &UseHooks) -> std::result::Re
     Ok(true)
 }
 
-#[cfg(unix)]
-fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(not(unix))]
-fn symlink_dir(_target: &Path, _link: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-}
-
 /// Step 6, also the roll-forward of [`recover_locked`].
 fn finish_forward(root: &Path, intent: &Intent, hooks: &UseHooks) -> Step6 {
     let wd = work_dir(root, &intent.slug);
@@ -507,7 +497,7 @@ fn finish_forward(root: &Path, intent: &Intent, hooks: &UseHooks) -> Step6 {
             if let Some(h) = hooks.before_relink {
                 h(link);
             }
-            match symlink_dir(&intent.canonical, link) {
+            match scenery_core::links::create_dir_link(&intent.canonical, link) {
                 Ok(()) => Relink::Made,
                 Err(e) => Relink::Blocked(e.kind().to_string()),
             }
@@ -533,8 +523,7 @@ fn finish_forward(root: &Path, intent: &Intent, hooks: &UseHooks) -> Step6 {
 }
 
 fn points_at(link: &Path, target: &Path) -> bool {
-    fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink())
-        && matches!((fs::canonicalize(link), fs::canonicalize(target)), (Ok(a), Ok(b)) if a == b)
+    scenery_core::links::points_at(link, target)
 }
 
 /// `old` is about to go: unless the first backup holds exactly it, keep it

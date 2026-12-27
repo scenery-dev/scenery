@@ -29,7 +29,7 @@ pub enum InstallMode {
     Copy,
     /// Make `versions/{ver}/` itself a symlink pointing at the source directory.
     /// Changes to the source directory are immediately visible through `active/`.
-    /// Only supported on Unix; returns an error on other platforms.
+    /// Windows: a junction, so the source must be a folder on a local drive.
     Symlink,
 }
 
@@ -53,18 +53,10 @@ pub fn install_unpacked_skill(
     let source_type = install_with_mode(&skill.root, &version_dir, mode)?;
 
     let active_dir = install_root.join("active");
-    // Use `.exists() || .is_symlink()` so that a dangling symlink (e.g. from a
-    // previous --link install whose source was moved) is also cleaned up.
-    // `.exists()` alone returns false for dangling symlinks, which would leave a
-    // stale symlink entry and cause the following `symlink()` call to fail with
-    // EEXIST on a re-install.
-    if active_dir.exists() || active_dir.is_symlink() {
-        fs::remove_file(&active_dir)
-            .or_else(|_| crate::fs_retry::remove_dir_all(active_dir.as_std_path()))
-            .ok();
-    }
-    #[cfg(target_family = "unix")]
-    std::os::unix::fs::symlink(&version_dir, &active_dir)?;
+    // Replaces an existing `active` link, a dangling one included (e.g. from a
+    // previous --link install whose source was moved), never a real folder.
+    crate::links::set_active(version_dir.as_std_path(), active_dir.as_std_path())
+        .with_context(|| format!("failed to point {active_dir} at {version_dir}"))?;
 
     let conn = Connection::open(&state.db_path)?;
     conn.execute(
@@ -121,38 +113,24 @@ fn install_with_mode(
     }
 }
 
-/// Create `version_dir` as a symlink pointing at the canonical (absolute) path
-/// of `source`.
-///
-/// Only available on Unix. On other platforms this always returns an error.
+/// Create `version_dir` as a link (Unix: a symlink; Windows: a junction)
+/// pointing at the canonical (absolute) path of `source`. A real folder
+/// already there is Scenery's own copy of that version and is removed first.
 fn symlink_version_dir(source: &Utf8Path, version_dir: &Utf8Path) -> Result<()> {
-    #[cfg(target_family = "unix")]
-    {
-        let abs_source = std::fs::canonicalize(source)
-            .with_context(|| format!("failed to canonicalize source path {source}"))?;
-
-        if version_dir.exists() || version_dir.is_symlink() {
-            fs::remove_file(version_dir)
-                .or_else(|_| crate::fs_retry::remove_dir_all(version_dir.as_std_path()))
-                .with_context(|| format!("failed to remove existing {version_dir}"))?;
-        }
-        std::os::unix::fs::symlink(&abs_source, version_dir).with_context(|| {
-            format!(
-                "failed to create symlink {} -> {}",
-                version_dir,
-                abs_source.display()
-            )
-        })?;
-        Ok(())
+    let abs_source = std::fs::canonicalize(source)
+        .with_context(|| format!("failed to canonicalize source path {source}"))?;
+    if crate::reparse::classify(version_dir.as_std_path())? == crate::reparse::Entry::Dir {
+        crate::fs_retry::remove_dir_all(version_dir.as_std_path())
+            .with_context(|| format!("failed to remove existing {version_dir}"))?;
     }
-    #[cfg(not(target_family = "unix"))]
-    {
-        let _ = (source, version_dir);
-        Err(anyhow::anyhow!(
-            "--link (Symlink install mode) is only supported on Unix; \
-             use the default copy mode on this platform"
-        ))
-    }
+    crate::links::set_active(&abs_source, version_dir.as_std_path()).with_context(|| {
+        format!(
+            "failed to create link {} -> {}",
+            version_dir,
+            abs_source.display()
+        )
+    })?;
+    Ok(())
 }
 
 /// Uninstall a skill completely.
@@ -414,11 +392,6 @@ pub fn reactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
     };
 
     let active_path = std::path::Path::new(&install_root).join("active");
-    if active_path.exists() || active_path.is_symlink() {
-        fs::remove_file(&active_path)
-            .or_else(|_| crate::fs_retry::remove_dir_all(&active_path))
-            .ok();
-    }
     link_active(&version_dir, &active_path)?;
 
     // Reset `deactivated`/`deactivated_at` alongside `current_status` even
@@ -440,17 +413,10 @@ pub fn reactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Point `active` at `version_dir` (a symlink).
-#[cfg(unix)]
+/// Point `active` at `version_dir` (see [`crate::links::set_active`]).
 fn link_active(version_dir: &std::path::Path, active_path: &std::path::Path) -> Result<()> {
-    std::os::unix::fs::symlink(version_dir, active_path)?;
+    crate::links::set_active(version_dir, active_path)?;
     Ok(())
-}
-
-/// Windows: the versioned layout's `active` link is not built yet.
-#[cfg(windows)]
-fn link_active(_version_dir: &std::path::Path, _active_path: &std::path::Path) -> Result<()> {
-    crate::platform::require_unix_for_now("installer: active link")
 }
 
 /// Where an installed skill lives: in the global user store, or local to a project.
@@ -592,6 +558,30 @@ mod tests {
         let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
+    #[test]
+    fn install_points_active_at_the_version() {
+        let root = temp_root("install-active");
+        let state = AppState::bootstrap_in(root.clone()).expect("state bootstrap should succeed");
+        let skill =
+            SkillPackage::load_from_dir(example_skill_path()).expect("example skill should load");
+        let version = skill.manifest.version.to_string();
+
+        install_unpacked_skill(&state, &skill, InstallMode::Copy).expect("install should succeed");
+        // A second install replaces the link, never fails on it.
+        install_unpacked_skill(&state, &skill, InstallMode::Copy)
+            .expect("reinstall should succeed");
+
+        let install_root = state.root_dir.join("skills").join("contract-compare");
+        let active = install_root.join("active");
+        assert!(crate::links::points_at(
+            active.as_std_path(),
+            install_root.join("versions").join(&version).as_std_path()
+        ));
+        assert!(active.join("SKILL.md").exists() || active.join("workflow.yaml").exists());
+
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
+    }
+
     /// A source tree with `Twin.md` and `twin.md` side by side. Only a
     /// case-sensitive disk can hold it: returns false where it cannot be made.
     fn add_case_twin(src: &Utf8Path) -> bool {
@@ -708,8 +698,6 @@ mod tests {
         let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
-    // Windows: the versioned install layout's active link is not built yet (Files plan).
-    #[cfg(unix)]
     #[test]
     fn test_reactivate_skill_restores_symlink_and_status() {
         let root = temp_root("reactivate");

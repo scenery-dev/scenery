@@ -497,7 +497,7 @@ fn restore_item(
             );
         }
 
-        fs::remove_file(original_path).with_context(|| {
+        scenery_core::links::remove_link(original_path).with_context(|| {
             format!(
                 "restore_item: failed to remove symlink: {}",
                 original_path.display()

@@ -634,7 +634,7 @@ fn build_and_link(
         persist(conn, slug, &canonical, &[], info)?;
         crash(hooks, Stage::AfterLinkRecorded)?;
         match (hooks.link)(&canonical, &claude_link) {
-            Ok(LinkMode::Symlink) => {}
+            Ok(LinkMode::Link) => {}
             other => {
                 let _ = super::fsops::remove_any(&claude_link);
                 info.link_created = false;

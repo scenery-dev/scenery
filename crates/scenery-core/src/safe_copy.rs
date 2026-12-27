@@ -189,12 +189,17 @@ fn replace_with_symlink(target: &Path, link: &Path) -> Result<()> {
         .with_context(|| format!("symlink {} -> {}", link.display(), target.display()))
 }
 
+/// A link inside a copied tree, made as a link with its target exactly as
+/// read (not a folder link to a skill, so not `crate::links`; tree copying
+/// has its own plan).
 #[cfg(unix)]
+#[allow(clippy::disallowed_methods)]
 fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
 #[cfg(windows)]
+#[allow(clippy::disallowed_methods)] // see the Unix twin
 fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     let resolved = link.parent().map(|p| p.join(target));
     let is_dir = resolved

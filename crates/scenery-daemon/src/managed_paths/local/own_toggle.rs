@@ -466,7 +466,7 @@ fn make_link_at(ctx: &OpCtx, link: &Path) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| ctx.m(e))?;
     }
     match (ctx.hooks.base.link)(&ctx.canonical, link) {
-        Ok(super::super::links::LinkMode::Symlink) => Ok(()),
+        Ok(super::super::links::LinkMode::Link) => Ok(()),
         other => {
             if exists_no_follow(link) {
                 let _ = remove_any(link);

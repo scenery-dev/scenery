@@ -267,7 +267,7 @@ impl OpCtx<'_> {
             fs::create_dir_all(parent).map_err(|e| self.m(e))?;
         }
         match (self.hooks.base.link)(&self.canonical, &self.claude_link) {
-            Ok(LinkMode::Symlink) => Ok(()),
+            Ok(LinkMode::Link) => Ok(()),
             other => {
                 if exists_no_follow(&self.claude_link) {
                     let _ = remove_any(&self.claude_link);

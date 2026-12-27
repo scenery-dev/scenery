@@ -456,23 +456,17 @@ fn restore_link(entry: &Path, target: Option<&str>) -> bool {
         warn!(entry = %entry.display(), "tracked: not recreating link, something is there now");
         return true; // nothing to do; do not retry forever
     }
-    #[cfg(unix)]
-    {
-        if let Some(parent) = entry.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        match std::os::unix::fs::symlink(target, entry) {
-            Ok(()) => true,
-            Err(e) => {
-                warn!(entry = %entry.display(), error = %e, "tracked: could not recreate link");
-                false
-            }
-        }
+    if let Some(parent) = entry.parent() {
+        let _ = fs::create_dir_all(parent);
     }
-    #[cfg(not(unix))]
-    {
-        let _ = target;
-        true
+    // Unix: the symlink as it was (a relative target stays relative).
+    // Windows: a junction; a target it cannot point at is retried later.
+    match scenery_core::links::create_dir_link(Path::new(target), entry) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!(entry = %entry.display(), error = %e, "tracked: could not recreate link");
+            false
+        }
     }
 }
 

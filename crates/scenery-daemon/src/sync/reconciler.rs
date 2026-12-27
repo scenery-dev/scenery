@@ -4023,17 +4023,10 @@ async fn check_version_local(state: &Arc<AppState>, skill_id: &str, version: &st
     Ok(version_dir.exists())
 }
 
-/// Point `active` at `version_dir` (a symlink).
-#[cfg(unix)]
+/// Point `active` at `version_dir` (see [`scenery_core::links::set_active`]).
 fn link_active_dir(version_dir: &camino::Utf8Path, active_dir: &camino::Utf8Path) -> Result<()> {
-    std::os::unix::fs::symlink(version_dir, active_dir)?;
+    scenery_core::links::set_active(version_dir.as_std_path(), active_dir.as_std_path())?;
     Ok(())
-}
-
-/// Windows: the versioned layout's `active` link is not built yet.
-#[cfg(windows)]
-fn link_active_dir(_version_dir: &camino::Utf8Path, _active_dir: &camino::Utf8Path) -> Result<()> {
-    scenery_core::platform::require_unix_for_now("reconciler: active link")
 }
 
 /// Flip the `active/` symlink to point at an already-installed version directory.
@@ -4046,12 +4039,6 @@ async fn flip_active_symlink(
         let install_root = state.root_dir.join("skills").join(&skill_id);
         let version_dir = install_root.join("versions").join(&version);
         let active_dir = install_root.join("active");
-
-        if active_dir.exists() || active_dir.is_symlink() {
-            std::fs::remove_file(&active_dir)
-                .or_else(|_| fs_retry::remove_dir_all(active_dir.as_std_path()))
-                .ok();
-        }
 
         link_active_dir(&version_dir, &active_dir)
             .with_context(|| format!("failed to create active symlink for {skill_id}@{version}"))?;
@@ -4385,8 +4372,12 @@ fn deactivate_skill_blocking(state: &AppState, skill_id: &str) -> Result<()> {
     let install_root = skill_install_root(state, skill_id)?;
     let active_dir = install_root.join("active");
 
-    // Remove the active symlink; keep files on disk.
-    if active_dir.exists() || active_dir.is_symlink() {
+    // Remove the active link (removed as a link, never followed); keep files
+    // on disk.
+    if scenery_core::links::is_link(active_dir.as_std_path()) {
+        scenery_core::links::remove_link(active_dir.as_std_path())
+            .with_context(|| format!("failed to remove active symlink for {skill_id}"))?;
+    } else if active_dir.exists() {
         std::fs::remove_file(&active_dir)
             .or_else(|_| fs_retry::remove_dir_all(active_dir.as_std_path()))
             .with_context(|| format!("failed to remove active symlink for {skill_id}"))?;

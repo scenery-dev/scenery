@@ -122,7 +122,7 @@ pub fn ensure_builtin_skill(state: &AppState) -> Result<BuiltinOutcome> {
 ///
 /// A symlink is unlinked, never followed: its target is not ours to delete.
 fn clear_for_rewrite(state: &AppState, dir: &Path) -> Result<()> {
-    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+    let Ok(_) = std::fs::symlink_metadata(dir) else {
         return Ok(()); // nothing there
     };
     let is_builtin = Connection::open(&state.db_path)
@@ -131,8 +131,9 @@ fn clear_for_rewrite(state: &AppState, dir: &Path) -> Result<()> {
     if !is_builtin {
         back_up_displaced(state, dir)?;
     }
-    if meta.file_type().is_symlink() {
-        std::fs::remove_file(dir).context("builtin skill: could not unlink the old link")?;
+    if scenery_core::links::is_link(dir) {
+        scenery_core::links::remove_link(dir)
+            .context("builtin skill: could not unlink the old link")?;
     } else {
         fs_retry::remove_dir_all(dir).context("builtin skill: could not clear the old copy")?;
     }

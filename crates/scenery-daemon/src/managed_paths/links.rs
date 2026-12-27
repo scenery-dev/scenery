@@ -3,7 +3,7 @@
 //! Scenery writes each managed skill exactly once, as a real directory
 //! under `~/.agents/skills/<slug>/`. Cursor, Codex, and Gemini CLI all scan
 //! that path natively. Claude Code does not, so it gets a directory symlink
-//! at `~/.claude/skills/<slug>` pointing at the canonical directory.
+//! link at `~/.claude/skills/<slug>` pointing at the canonical directory.
 //!
 //! # Why links and not copies
 //!
@@ -20,24 +20,26 @@
 //!
 //! # Platform
 //!
-//! Unix uses `std::os::unix::fs::symlink`. Windows attempts
-//! `std::os::windows::fs::symlink_dir`, which requires Developer Mode or
-//! elevation; when that fails we fall back to a recursive copy and report
-//! `LinkMode::Copy` so callers can select the hash-based drift path instead of
-//! the link-integrity path.
+//! The link itself is made, read and removed by [`scenery_core::links`]: a
+//! symlink on Unix, a junction on Windows (which needs no privilege). When no
+//! link can be made (a target on another computer, a file system without
+//! junctions, the debug-build test seam) we fall back to a recursive copy and
+//! report `LinkMode::Copy` so callers can select the hash-based drift path
+//! instead of the link-integrity path. This module keeps ownership and
+//! backups.
 
 use anyhow::{bail, Context, Result};
-use scenery_core::fs_retry;
+use scenery_core::{fs_retry, links};
 use std::fs;
 use std::path::Path;
 
 /// How a link target was materialised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkMode {
-    /// A real symlink — the normal case.
-    Symlink,
-    /// A recursive copy, used where symlinks are unavailable (Windows without
-    /// Developer Mode). Drift for these must use content hashing.
+    /// A link (Unix: a symlink; Windows: a junction) — the normal case.
+    Link,
+    /// A recursive copy, used where no link can be made. Drift for these must
+    /// use content hashing.
     Copy,
 }
 
@@ -64,11 +66,11 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
         );
     }
 
-    if link_path.is_symlink() {
+    if links::is_link(link_path) {
         if link_is_intact(canonical, link_path)? {
-            return Ok(LinkMode::Symlink);
+            return Ok(LinkMode::Link);
         }
-        fs::remove_file(link_path).with_context(|| {
+        links::remove_link(link_path).with_context(|| {
             format!(
                 "links: failed to remove stale link: {}",
                 link_path.display()
@@ -89,7 +91,7 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
         //
         // If it is already byte-identical to canonical there is nothing to
         // do, and doing something is actively harmful: on a copy-mode host
-        // (Windows without Developer Mode) the symlink below always fails, so
+        // (where no link can be made) the link below always fails, so
         // tearing the directory down and re-copying it would mint a fresh
         // timestamped backup on *every* call — and this function is called on
         // every `push_skill` and every daemon start. That is unbounded disk
@@ -122,13 +124,13 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
         })?;
     }
 
-    match symlink_dir(canonical, link_path) {
-        Ok(()) => Ok(LinkMode::Symlink),
+    match links::create_dir_link(canonical, link_path) {
+        Ok(()) => Ok(LinkMode::Link),
         Err(e) => {
             tracing::warn!(
                 error = %e,
                 link = %link_path.display(),
-                "links: symlink failed, falling back to copy"
+                "links: no link could be made, falling back to copy"
             );
             copy_tree(canonical, link_path)?;
             Ok(LinkMode::Copy)
@@ -156,8 +158,8 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
 ///
 /// A symlink is unlinked outright: removing a link destroys no data.
 pub fn unlink_dir(link_path: &Path, copy_is_ours: bool) -> Result<()> {
-    if link_path.is_symlink() {
-        fs::remove_file(link_path)
+    if links::is_link(link_path) {
+        links::remove_link(link_path)
             .with_context(|| format!("links: failed to remove link: {}", link_path.display()))?;
     } else if link_path.is_dir() {
         if !copy_is_ours {
@@ -172,21 +174,14 @@ pub fn unlink_dir(link_path: &Path, copy_is_ours: bool) -> Result<()> {
     Ok(())
 }
 
-/// True iff `link_path` is a symlink resolving to `canonical`.
+/// True iff `link_path` is a link resolving to `canonical`
+/// ([`scenery_core::links::points_at`]).
 ///
 /// Both sides are canonicalized so `/var` vs `/private/var` on macOS and any
-/// intermediate links compare equal.
+/// intermediate links compare equal; on Windows case and the `\\?\` prefix
+/// do not matter. A dangling link is `false`.
 pub fn link_is_intact(canonical: &Path, link_path: &Path) -> Result<bool> {
-    if !link_path.is_symlink() {
-        return Ok(false);
-    }
-    let Ok(resolved) = fs::canonicalize(link_path) else {
-        return Ok(false);
-    };
-    let Ok(target) = fs::canonicalize(canonical) else {
-        return Ok(false);
-    };
-    Ok(resolved == target)
+    Ok(links::points_at(link_path, canonical))
 }
 
 // ── Content comparison ────────────────────────────────────────────────────────
@@ -322,16 +317,6 @@ fn read_full(f: &mut fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
         }
     }
     Ok(filled)
-}
-
-#[cfg(unix)]
-fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(src, dst)
-}
-
-#[cfg(windows)]
-fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(src, dst)
 }
 
 /// Move `dir` into a timestamped run directory under

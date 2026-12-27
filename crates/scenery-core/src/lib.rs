@@ -34,6 +34,7 @@ pub mod device_uninstall_outbox;
 pub mod fs_retry;
 pub mod governed_plugins;
 pub mod home;
+pub mod links;
 pub mod local_state;
 pub mod managed;
 pub mod mask_context;

@@ -591,8 +591,9 @@ fn own_marketplace_names(
 #[path = "mod_tests.rs"]
 mod mod_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+// Every test that needs a home folder sets it with HomeOverride, which
+// Windows honours too (SCENERY_TEST_HOME).
+#[cfg(test)]
 #[path = "links_tests.rs"]
 mod links_tests;
 

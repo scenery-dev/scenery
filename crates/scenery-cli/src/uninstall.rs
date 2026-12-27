@@ -1572,7 +1572,7 @@ fn restore_choice_original(
     match std::fs::symlink_metadata(target) {
         Ok(m) if m.file_type().is_symlink() => {
             if is_link_to_managed_copy(entries, target) {
-                std::fs::remove_file(target).map_err(|e| fail(&e))?;
+                scenery_core::links::remove_link(target).map_err(|e| fail(&e))?;
             }
         }
         Ok(m) if m.is_dir() => {
@@ -2040,7 +2040,7 @@ fn remove_client_links_to(dir: &Path) {
                 .map(|p| p == canon)
                 .unwrap_or(false)
         {
-            let _ = std::fs::remove_file(&link);
+            let _ = scenery_core::links::remove_link(&link);
         }
     }
 }

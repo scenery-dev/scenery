@@ -107,6 +107,13 @@ fn entry_path(p: &Path) -> std::io::Result<PathBuf> {
     Ok(out)
 }
 
+/// Windows: `p` in the `\\?\` form [`classify`] hands to Win32 (see
+/// `win::verbatim`), for the other modules that call Win32 on a path.
+#[cfg(windows)]
+pub(crate) fn verbatim_path(p: &Path) -> std::io::Result<PathBuf> {
+    win::verbatim(p)
+}
+
 fn invalid(why: &'static str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, why)
 }

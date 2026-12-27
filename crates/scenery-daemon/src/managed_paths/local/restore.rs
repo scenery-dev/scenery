@@ -1490,7 +1490,10 @@ fn put_user_sidecar(ctx: &Ctx, dir: &Path, orig: &Path) -> Step {
     };
     let meta = fs::symlink_metadata(&theirs).map_err(fail)?;
     if meta.file_type().is_symlink() {
+        // The user's own sidecar file link, put back as the file link it was
+        // (not a folder link, so not `scenery_core::links`).
         #[cfg(unix)]
+        #[allow(clippy::disallowed_methods)]
         std::os::unix::fs::symlink(fs::read_link(&theirs).map_err(fail)?, &dest).map_err(fail)?;
     } else if meta.is_file() {
         fs::copy(&theirs, &dest).map_err(fail)?;

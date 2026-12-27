@@ -22,13 +22,64 @@ fn fixture() -> (TempDir, std::path::PathBuf, std::path::PathBuf) {
 }
 
 #[test]
+fn link_dir_makes_a_link_where_it_can() {
+    let (_tmp, canonical, link_path) = fixture();
+    assert_eq!(
+        link_dir(&canonical, &link_path, false).unwrap(),
+        LinkMode::Link
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        scenery_core::reparse::classify(&link_path).unwrap(),
+        scenery_core::reparse::Entry::Link(scenery_core::reparse::LinkKind::Junction)
+    );
+}
+
+/// Restores an environment variable when dropped.
+#[cfg(windows)]
+struct EnvGuard(&'static str);
+
+#[cfg(windows)]
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        // Tests that change the environment hold ENV_MUTEX.
+        std::env::remove_var(self.0);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn link_dir_falls_back_to_copy_when_no_link_can_be_made() {
+    let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (_tmp, canonical, link_path) = fixture();
+    fs::create_dir_all(canonical.join("references")).unwrap();
+    fs::write(canonical.join("references/notes.md"), b"notes").unwrap();
+    // ENV_MUTEX is held; the guard removes the variable again.
+    std::env::set_var(scenery_core::links::NO_DIR_LINKS_ENV, "1");
+    let _env = EnvGuard(scenery_core::links::NO_DIR_LINKS_ENV);
+
+    let mode = link_dir(&canonical, &link_path, false).unwrap();
+
+    assert_eq!(mode, LinkMode::Copy);
+    assert_eq!(
+        scenery_core::reparse::classify(&link_path).unwrap(),
+        scenery_core::reparse::Entry::Dir
+    );
+    let survey = |p: &std::path::Path| {
+        let s = scenery_core::skill_tree::survey(p).unwrap();
+        (s.tree_hash, s.files)
+    };
+    assert_eq!(survey(&link_path), survey(&canonical));
+}
+
+#[test]
 fn link_dir_creates_symlink_that_resolves_to_canonical() {
     let (_tmp, canonical, link_path) = fixture();
 
     let mode = link_dir(&canonical, &link_path, false).unwrap();
 
-    assert_eq!(mode, LinkMode::Symlink);
-    assert!(link_path.is_symlink());
+    assert_eq!(mode, LinkMode::Link);
+    assert!(scenery_core::links::is_link(&link_path));
     assert!(link_path.join("SKILL.md").exists());
     assert!(link_is_intact(&canonical, &link_path).unwrap());
 }
@@ -40,7 +91,7 @@ fn link_dir_is_idempotent() {
     link_dir(&canonical, &link_path, false).unwrap();
     let mode = link_dir(&canonical, &link_path, false).unwrap();
 
-    assert_eq!(mode, LinkMode::Symlink);
+    assert_eq!(mode, LinkMode::Link);
     assert!(link_is_intact(&canonical, &link_path).unwrap());
 }
 
@@ -49,12 +100,11 @@ fn link_dir_replaces_a_stale_link_pointing_elsewhere() {
     let (tmp, canonical, link_path) = fixture();
     let wrong = tmp.path().join("agents/skills/other");
     fs::create_dir_all(&wrong).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&wrong, &link_path).unwrap();
+    scenery_core::links::create_dir_link(&wrong, &link_path).unwrap();
 
     let mode = link_dir(&canonical, &link_path, false).unwrap();
 
-    assert_eq!(mode, LinkMode::Symlink);
+    assert_eq!(mode, LinkMode::Link);
     assert!(link_is_intact(&canonical, &link_path).unwrap());
 }
 
@@ -78,8 +128,6 @@ fn link_dir_refuses_to_clobber_a_real_directory() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn link_dir_replaces_its_own_prior_copy_materialisation() {
     // Simulates the Windows-without-Developer-Mode fallback: `link_path` is
@@ -110,7 +158,7 @@ fn link_dir_replaces_its_own_prior_copy_materialisation() {
     drop(home_override);
 
     let mode = result.unwrap();
-    assert_eq!(mode, LinkMode::Symlink);
+    assert_eq!(mode, LinkMode::Link);
     assert!(link_is_intact(&canonical, &link_path).unwrap());
     // Content now reflects the canonical directory, not the stale copy.
     assert_eq!(
@@ -179,8 +227,6 @@ fn link_dir_does_not_churn_backups_when_the_copy_already_matches_canonical() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn link_dir_still_replaces_a_copy_that_has_diverged() {
     // The identity check must not suppress healing: once the copy differs from
@@ -200,7 +246,7 @@ fn link_dir_still_replaces_a_copy_that_has_diverged() {
 
     drop(home_override);
 
-    assert_eq!(result.unwrap(), LinkMode::Symlink);
+    assert_eq!(result.unwrap(), LinkMode::Link);
     assert!(link_is_intact(&canonical, &link_path).unwrap());
     let backed_up = find_link_backup(fake_home.path(), "demo")
         .expect("a diverged copy must still be backed up before removal");
@@ -210,8 +256,6 @@ fn link_dir_still_replaces_a_copy_that_has_diverged() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn link_dir_treats_a_copy_with_an_extra_file_as_diverged() {
     // Same-name/same-content is not enough: a superset must not read as
@@ -231,7 +275,7 @@ fn link_dir_treats_a_copy_with_an_extra_file_as_diverged() {
 
     drop(home_override);
 
-    assert_eq!(result.unwrap(), LinkMode::Symlink);
+    assert_eq!(result.unwrap(), LinkMode::Link);
     let backed_up =
         find_link_backup(fake_home.path(), "demo").expect("a diverged copy must be backed up");
     assert_eq!(
@@ -254,8 +298,6 @@ fn find_link_backup(home: &std::path::Path, name: &str) -> Option<std::path::Pat
     None
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn link_dir_refuses_to_remove_when_the_backup_cannot_be_made() {
     // If the directory cannot be preserved, the removal must not happen:
@@ -303,8 +345,6 @@ fn link_is_intact_is_false_when_replaced_by_a_real_dir() {
     assert!(!link_is_intact(&canonical, &link_path).unwrap());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn unlink_dir_removes_the_link_but_not_the_canonical_dir() {
     let (_tmp, canonical, link_path) = fixture();
@@ -365,8 +405,6 @@ fn unlink_dir_refuses_to_delete_an_unmanaged_real_dir() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// The `LinkMode::Copy` steady state: a real directory at the link path that
 /// Scenery *did* materialise (it carries the marker). `unlink_dir` may
 /// remove it — but, like every other destructive step on this branch, only

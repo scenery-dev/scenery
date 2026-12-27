@@ -1521,12 +1521,12 @@ fn link_claude_code(ctx: &Ctx, info: &mut PendingInfo, originals: &[String]) -> 
         persist(conn, slug, canonical, originals, info)?;
         crash(ctx, Stage::AfterLinkRecorded)?;
         let mode = (hooks.link)(canonical, claude_link);
-        if !matches!(mode, Ok(LinkMode::Symlink)) {
+        if !matches!(mode, Ok(LinkMode::Link)) {
             let _ = remove_any(claude_link);
             info.link_created = false;
         }
         match mode {
-            Ok(LinkMode::Symlink) => {}
+            Ok(LinkMode::Link) => {}
             Ok(LinkMode::Copy) => {
                 return Err(Fail::Other(
                     "a symlink for Claude Code could not be made on this system".into(),

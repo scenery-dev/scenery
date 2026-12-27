@@ -149,7 +149,13 @@ pub(crate) fn forget_market(root: &Path) -> std::io::Result<bool> {
             Ok(true)
         }
         Ok(_) => {
-            std::fs::remove_file(&dir)?;
+            // A link is removed as a link (on Windows a junction or folder
+            // symlink is not a file to `remove_file`), never followed.
+            if scenery_core::links::is_link(&dir) {
+                scenery_core::links::remove_link(&dir)?;
+            } else {
+                std::fs::remove_file(&dir)?;
+            }
             Ok(true)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),

@@ -617,7 +617,7 @@ impl ManagedPathsPusher {
         };
         match mode {
             super::links::LinkMode::Copy => super::marker::record_link_copy(&conn, link, canonical),
-            super::links::LinkMode::Symlink => super::marker::forget_link_copy(&conn, link),
+            super::links::LinkMode::Link => super::marker::forget_link_copy(&conn, link),
         }
     }
 

@@ -182,9 +182,7 @@ fn relink_if_claude_source(state: &AppState, slug: &str, source: &Path) {
                     super::links::LinkMode::Copy => {
                         super::marker::record_link_copy(&conn, &link, &canonical)
                     }
-                    super::links::LinkMode::Symlink => {
-                        super::marker::forget_link_copy(&conn, &link)
-                    }
+                    super::links::LinkMode::Link => super::marker::forget_link_copy(&conn, &link),
                 }
             }
             let ok = super::projection_outcome::ProjectionOutcome::Ok;
@@ -241,8 +239,8 @@ pub(crate) fn source_is_canonical_dest(slug: &str, source_path: &Path) -> bool {
 /// completely untouched — the caller's pending-takeover record is not
 /// cleared, so a later retry can try again.
 fn remove_source_path(state: &AppState, slug: &str, path: &Path) -> Result<()> {
-    let link_meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             debug!(path = %path.display(), "takeover: source_path already absent (idempotent)");
             return Ok(());
@@ -250,11 +248,12 @@ fn remove_source_path(state: &AppState, slug: &str, path: &Path) -> Result<()> {
         Err(e) => return Err(e).context("failed to stat source_path"),
     };
 
-    if link_meta.file_type().is_symlink() && fs::metadata(path).is_err() {
+    if scenery_core::links::is_link(path) && fs::metadata(path).is_err() {
         // Dangling symlink: whatever it once pointed at is already gone, so
         // there is no data behind it to lose. Unlink directly — no backup
-        // needed or possible.
-        fs::remove_file(path).context("failed to remove dangling symlink")?;
+        // needed or possible. Windows: a junction or folder symlink is
+        // removed as a folder link, which `remove_file` cannot do.
+        scenery_core::links::remove_link(path).context("failed to remove dangling symlink")?;
         debug!(
             path = %path.display(),
             "takeover: removed dangling symlink source_path (nothing to back up)"
@@ -282,8 +281,8 @@ pub fn remove_backed_up_copy(path: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e).context("failed to stat the copy"),
     };
-    if link_meta.file_type().is_symlink() {
-        fs::remove_file(path).context("failed to remove symlink")?;
+    if scenery_core::links::is_link(path) {
+        scenery_core::links::remove_link(path).context("failed to remove symlink")?;
     } else if link_meta.is_dir() {
         fs_retry::remove_dir_all(path).context("failed to remove directory")?;
     } else {
