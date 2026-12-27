@@ -389,3 +389,86 @@ fn a_copied_folder_edited_without_changing_size_or_mtime_is_never_deleted() {
     assert!(matches!(p, Pass::Normal), "{p:?}");
     assert_eq!(std::fs::read(&file).unwrap(), b"t", "the edit is kept");
 }
+
+// ── copied: a fingerprint that cannot be read means unknown ────────────────
+
+fn copied_backup(f: &PassFixture) -> PathBuf {
+    let backup = RestoreJournal::for_state(&f.state)
+        .backups_root()
+        .as_std_path()
+        .join("ts")
+        .join("revoked-reappeared")
+        .join("x");
+    std::fs::create_dir_all(&backup).unwrap();
+    std::fs::write(backup.join("SKILL.md"), b"s").unwrap();
+    backup
+}
+
+/// The fingerprint could not be read when the copy was recorded: whether the
+/// folder still is what the backup holds is unknown, so it is never deleted
+/// (it was edited here) and never backed up again.
+#[test]
+fn a_copied_folder_whose_fingerprint_was_never_read_stays() {
+    let f = pass_fixture();
+    std::fs::remove_file(f.src.join("cloud.txt")).unwrap();
+    let backup = copied_backup(&f);
+    let hold = Hold {
+        fingerprint: None,
+        ..Hold::copied("could not remove", &backup, &f.src).at(&f.src, "x")
+    };
+    note(f.state.db_path.as_std_path(), &f.src, &hold);
+    std::fs::write(f.src.join("SKILL.md"), b"edited since").unwrap();
+    let ticks: Vec<_> = (0..3).map(|_| f.tick()).collect();
+    for (p, _) in &ticks {
+        assert!(matches!(p, Pass::Stays { .. }), "{p:?}");
+    }
+    let warned: usize = ticks
+        .iter()
+        .filter(|(p, _)| matches!(p, Pass::Stays { newly: true, .. }))
+        .count();
+    assert!(warned <= 1, "at most one change of state");
+    assert_eq!(
+        std::fs::read(f.src.join("SKILL.md")).unwrap(),
+        b"edited since",
+        "never deleted"
+    );
+    assert_eq!(f.backups(), 1, "never backed up again");
+    assert!(f.record().is_some());
+}
+
+// Windows: an unreadable folder is made with Unix modes (Files plan).
+#[cfg(unix)]
+#[test]
+fn a_copied_folder_that_cannot_be_read_later_stays_with_one_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = pass_fixture();
+    std::fs::remove_file(f.src.join("cloud.txt")).unwrap();
+    let sub = f.src.join("docs");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("a.md"), b"a").unwrap();
+    let backup = copied_backup(&f);
+    let hold = Hold::copied("could not remove", &backup, &f.src).at(&f.src, "x");
+    assert!(hold.fingerprint.is_some());
+    note(f.state.db_path.as_std_path(), &f.src, &hold);
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let ticks: Vec<_> = (0..3).map(|_| f.tick()).collect();
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let news: Vec<bool> = ticks
+        .iter()
+        .map(|(p, _)| match p {
+            Pass::Stays { newly, .. } => *newly,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        news,
+        [true, false, false],
+        "one warning per change of state"
+    );
+    assert_eq!(
+        std::fs::read(sub.join("a.md")).unwrap(),
+        b"a",
+        "not deleted"
+    );
+    assert_eq!(f.backups(), 1, "not backed up again");
+}

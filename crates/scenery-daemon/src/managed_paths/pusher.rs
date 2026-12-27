@@ -113,11 +113,11 @@ impl std::fmt::Display for DirtyLocalEdit {
 
 impl std::error::Error for DirtyLocalEdit {}
 
-/// An install refused because the folder at its path is held: an earlier
-/// removal left it in place (it holds an online-only file and could not be
-/// moved whole) and it still holds that file. Nothing is written into it; the
-/// install fails (state `error`) and is retried once the folder is no longer
-/// held (`reparse_hold::waiting_installs`).
+/// An install refused because the folder at its path is held: it holds an
+/// online-only file (an earlier removal had to leave it in place, or the user
+/// put the file there). Nothing is written into it and the install fails
+/// (state `error`). The runner keeps no memory of it and never runs it again
+/// by itself: the user installs the tool again from the portal.
 #[derive(Debug, Clone)]
 pub struct HeldFolderAtPath {
     pub path: PathBuf,
@@ -538,16 +538,7 @@ impl ManagedPathsPusher {
             }
             return Ok(None);
         }
-        let deadline = std::time::Instant::now() + GATE_WAIT;
-        let lock = loop {
-            match super::marker::try_lock_skill_removal(self.db_path.as_std_path()) {
-                Ok(Some(f)) => break f,
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(50))
-                }
-                _ => return Err(busy()),
-            }
-        };
+        let lock = self.wait_removal_lock().map_err(|_| busy())?;
         let conn = self.gate_conn().map_err(|_| busy())?;
         let row = scenery_core::local_state::get(&conn, &format!("skill:shared:{slug}"))
             .map_err(|_| busy())?;
@@ -662,47 +653,50 @@ impl ManagedPathsPusher {
         }
     }
 
-    /// [`HeldFolderAtPath`] when an IT removal's hold is recorded for
-    /// `skill_dir` and the folder still holds a special entry
-    /// (`reparse_hold::held_at`). Nothing is dropped here: a hold ends only
-    /// when the folder is moved or gone, or when a push has replaced it
-    /// ([`Self::push_skill_inner`] then calls
-    /// `reparse_hold::install_succeeded`).
-    fn refuse_held_folder(&self, skill_dir: &Path) -> Result<()> {
-        if super::reparse_hold::held_at(self.db_path.as_std_path(), skill_dir) {
+    /// [`HeldFolderAtPath`] when the folder at `skill_dir` holds a special
+    /// entry such as an online-only file, whoever put it there: a push never
+    /// writes into such a folder (one classify pass on Windows, nothing
+    /// elsewhere).
+    ///
+    /// A removal still owed at this path (its hold is recorded, one indexed
+    /// read) is finished by `reparse_hold::revisit_all` under the
+    /// skill-removal lock. The push then takes that lock too, for the whole
+    /// write (returned; `locked`: the caller already holds it), so the two
+    /// take turns: the old folder is either removed before the write starts
+    /// or, the install's row being active before any push, left alone after.
+    fn held_folder_gate(&self, skill_dir: &Path, locked: bool) -> Result<Option<fs::File>> {
+        let db = self.db_path.as_std_path();
+        let owed = super::reparse_hold::recorded(db, skill_dir).is_some_and(|h| h.marker.is_some());
+        let lock = match owed && !locked {
+            true => Some(self.wait_removal_lock().with_context(|| {
+                format!(
+                    "pusher: a removal at {} is being finished; the skill is pushed on a later sync",
+                    skill_dir.display()
+                )
+            })?),
+            false => None,
+        };
+        if super::reparse_hold::held_reason(skill_dir).is_some() {
             return Err(anyhow::Error::new(HeldFolderAtPath {
                 path: skill_dir.to_path_buf(),
             }));
         }
-        Ok(())
+        Ok(lock)
     }
 
-    /// A push that wrote the skill: a hold on its folder (a removal the
-    /// write replaced) is over, with the completion report when IT was
-    /// told, and an install waiting on it is done.
-    fn push_skill_inner(
-        &self,
-        slug: &str,
-        installation_id: Option<&str>,
-        skill_md_bytes: &[u8],
-        referenced_files: &[(&str, &[u8], bool)],
-        adopt_in_place: bool,
-        put_back: bool,
-    ) -> Result<PushOutcome> {
-        let out = self.push_skill_write(
-            slug,
-            installation_id,
-            skill_md_bytes,
-            referenced_files,
-            adopt_in_place,
-            put_back,
-        )?;
-        if !reconciler_disabled() {
-            if let Ok(dir) = resolve_skills_dir() {
-                super::reparse_hold::install_succeeded(self.db_path.as_std_path(), &dir.join(slug));
+    /// The skill-removal lock, waiting up to [`GATE_WAIT`] on the calling
+    /// (blocking) thread.
+    fn wait_removal_lock(&self) -> Result<fs::File> {
+        let deadline = std::time::Instant::now() + GATE_WAIT;
+        loop {
+            match super::marker::try_lock_skill_removal(self.db_path.as_std_path())? {
+                Some(f) => return Ok(f),
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                None => anyhow::bail!("the skill-removal lock stayed busy"),
             }
         }
-        Ok(out)
     }
 
     fn forget_link_copy(&self, link: &Path) {
@@ -711,7 +705,7 @@ impl ManagedPathsPusher {
         }
     }
 
-    fn push_skill_write(
+    fn push_skill_inner(
         &self,
         slug: &str,
         installation_id: Option<&str>,
@@ -741,11 +735,10 @@ impl ManagedPathsPusher {
         );
         // Free mode's record of this slug decides, under the command lock the
         // hand-over commit also takes, held until the write is done.
-        let _free_mode_lock = self.free_mode_gate(slug, &skill_dir, put_back)?;
-        // A folder a removal left in place because it holds an online-only
-        // file is never written into while it still holds it (one classify
-        // pass, only when a hold is recorded for this path).
-        self.refuse_held_folder(&skill_dir)?;
+        let free_mode_lock = self.free_mode_gate(slug, &skill_dir, put_back)?;
+        // A folder that holds an online-only file is never written into, and
+        // a removal still owed at this path never runs during the write.
+        let _removal_lock = self.held_folder_gate(&skill_dir, free_mode_lock.is_some())?;
         let mut conversion: Option<super::conversion::Conversion> = None;
         // Ownership is the state DB's call (a row at this exact path), never
         // the `.scenery-managed.json` file: any skill author can ship one.
@@ -1140,7 +1133,6 @@ impl ManagedPathsPusher {
     }
 
     fn remove_skill_inner(&self, slug: &str, mode: Removal) -> Result<RemoveOutcome> {
-        let revoke = mode == Removal::Revoke;
         if reconciler_disabled() {
             return Ok(RemoveOutcome::default());
         }
@@ -1151,6 +1143,31 @@ impl ManagedPathsPusher {
         // row is still present (it would report a false "deleted"), and a
         // turn off or turn on of this skill cannot interleave.
         let _removal_lock = super::marker::lock_skill_removal(self.db_path.as_std_path())?;
+        self.remove_skill_locked(slug, mode)
+    }
+
+    /// `reparse_hold::revisit_all`'s end of an IT removal that had to leave
+    /// the folder at `path` (it held an online-only file and no longer does):
+    /// the same removal as [`Self::remove_skill_for_revoke`], run under the
+    /// skill-removal lock the CALLER holds.
+    pub(crate) fn finish_held_removal(&self, slug: &str, path: &Path) -> Result<RemoveOutcome> {
+        anyhow::ensure!(
+            !reconciler_disabled(),
+            "pusher: the filesystem reconciler is turned off"
+        );
+        scenery_core::safe_path::validate_single_component("skill slug", slug)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        anyhow::ensure!(
+            resolve_skills_dir()?.join(slug) == path,
+            "pusher: {} is not where the skill {slug} is installed",
+            path.display()
+        );
+        self.remove_skill_locked(slug, Removal::Revoke)
+    }
+
+    /// The removal itself; the caller holds the skill-removal lock.
+    fn remove_skill_locked(&self, slug: &str, mode: Removal) -> Result<RemoveOutcome> {
+        let revoke = mode == Removal::Revoke;
         // Everything that depends on the turned-off state is read HERE, under
         // the lock, and nothing read before it is used. An own skill the user
         // turned off here is not free mode's: IT's removal must reach it.
@@ -1487,9 +1504,7 @@ impl ManagedPathsPusher {
         let hold = super::reparse_hold::Hold::held(why)
             .at(skill_dir, slug)
             .with_marker(path_key);
-        // The removal cancels any install that waited on this folder, in the
-        // same transaction as the hold.
-        super::reparse_hold::note_removal(db, skill_dir, &hold);
+        super::reparse_hold::note(db, skill_dir, &hold);
         if newly {
             warn!(
                 slug,

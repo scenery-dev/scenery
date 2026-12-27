@@ -2988,10 +2988,11 @@ pub(crate) const WINDOWS_INSTALL_ERROR_TEXT: &str =
 
 /// The one install error a Windows device sends as it is (and every device
 /// sends for this outcome): an install refused because the folder at its path
-/// holds an online-only file from a removal that could not finish
-/// (`pusher::HeldFolderAtPath`). Chosen by that outcome, never by matching
-/// message text. A fixed sentence: no path, user or host name.
-pub(crate) const HELD_FOLDER_INSTALL_ERROR_TEXT: &str = "An older copy of this tool could not be removed because it holds an online-only file. Make the file available offline or delete the folder, then sync again.";
+/// holds an online-only file (`pusher::HeldFolderAtPath`). Chosen by that
+/// outcome, never by matching message text. A fixed sentence: no path, user
+/// or host name. Nothing on the runner runs the install again, so it says
+/// what the user does next.
+pub(crate) const HELD_FOLDER_INSTALL_ERROR_TEXT: &str = "An older copy of this tool could not be removed because it holds an online-only file. Make the file available offline or delete the folder, then install the tool again from the portal.";
 
 /// Body of the `error` PATCH for an install refused by a held folder.
 pub(crate) fn held_folder_status_body() -> serde_json::Value {
@@ -3243,55 +3244,24 @@ async fn handle_install(
 
     match result {
         Ok(()) => {
-            // A retried waiting install has run its course: it ends here. One
-            // that returned without installing (the copy on this device has
-            // edits not uploaded yet) is permanent, so the row gets that real
-            // reason instead of keeping the held-folder sentence.
-            if let Some(reason) = end_waiting_install(state, installation_id, skill_id, version) {
-                report_installation_status(
-                    installation_id,
-                    "error",
-                    Some(reason),
-                    registry_url,
-                    state,
-                )
-                .await;
-                decrement_pending_inc_errors(stats);
-                return false;
-            }
             decrement_pending_inc_installed(stats);
             true
         }
         Err(e) => {
-            // A folder a removal left in place (it holds an online-only file)
-            // is at the path: nothing was written. The install fails like any
-            // failed install (state `error`, one fixed sentence), is not
-            // retried in-process, and is retried by the snapshot diff once the
-            // removal has finished (`reparse_hold::waiting_installs`). Any
-            // other failure of a waiting install keeps its wait: it is tried
-            // again on the next snapshot.
-            if let Some(h) = e.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>() {
+            // The folder at the path holds an online-only file: nothing was
+            // written. The install fails like any failed install (state
+            // `error`, one fixed sentence) and that is the end of it: no
+            // in-process retry and no record of it is kept, so nothing on
+            // this device ever runs it again. The user installs the tool
+            // again from the portal, which sends a fresh install command.
+            if e.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>()
+                .is_some()
+            {
                 warn!(
                     skill_id,
                     version,
                     error = %e,
-                    "reconciler: install refused, a held folder is at its path; retried once the removal has finished"
-                );
-                let w = crate::managed_paths::reparse_hold::WaitingInstall {
-                    installation_id: installation_id.to_string(),
-                    skill_id: skill_id.to_string(),
-                    version: version.to_string(),
-                    // The folder's own name, never the registry id.
-                    slug: h
-                        .path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| skill_id.to_string()),
-                };
-                crate::managed_paths::reparse_hold::wait_install(
-                    state.db_path.as_std_path(),
-                    &h.path,
-                    &w,
+                    "reconciler: install refused, the folder at its path holds an online-only file; not retried"
                 );
                 report_install_held(installation_id, registry_url, state).await;
                 decrement_pending_inc_errors(stats);
@@ -3765,8 +3735,6 @@ fn record_installed_row(
     Ok(())
 }
 
-/// Does the managed skill dir for `slug` hold edits that differ from its marker
-/// baseline (plan 4.5.1)?
 /// `Err(HeldFolderAtPath)` when `~/.agents/skills/<slug>` is a folder a
 /// removal left in place that still holds an online-only file
 /// (`reparse_hold::held_at`). Inline, like `registry_key_for`: one indexed
@@ -3783,6 +3751,8 @@ fn held_folder_gate(state: &Arc<AppState>, slug: &str) -> Result<()> {
     Ok(())
 }
 
+/// Does the managed skill dir for `slug` hold edits that differ from its marker
+/// baseline (plan 4.5.1)?
 async fn live_edit_pending(state: &Arc<AppState>, slug: &str) -> bool {
     let (st, slug) = (Arc::clone(state), slug.to_string());
     tokio::task::spawn_blocking(move || {
@@ -3937,8 +3907,7 @@ fn push_skill_to_claude(
         }
         Err(e) => {
             if let Some(h) = e.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>() {
-                // Nothing was written: the install fails (state `error`) and
-                // is retried once the folder is no longer held.
+                // Nothing was written: the install fails (state `error`).
                 record_outcome(ProjectionOutcome::PushRefused {
                     path: h.path.clone(),
                 });
@@ -4389,8 +4358,6 @@ fn teardown_after_deactivate(
     user_uninstall: bool,
 ) -> Result<Option<crate::managed_paths::pusher::RemoveOutcome>> {
     let slug = state.skill_local_name(skill_id);
-    // A removal wins over an install that waited for this tool's folder.
-    cancel_waiting_installs(state, skill_id, &slug);
     if user_uninstall {
         crate::managed_paths::own_uninstall::uninstall_projection(state, &slug)?;
         return Ok(None);
@@ -4605,23 +4572,11 @@ pub(crate) fn report_revoke_outcome(
 ///
 /// The projection is keyed by the LOCAL slug (`skill_local_name`), which can
 /// differ from the registry `skill_id`; both are removed when they differ.
-/// Cancel every install waiting for `skill_id`'s folder (by the event's id,
-/// its registry id or its folder name).
-fn cancel_waiting_installs(state: &AppState, skill_id: &str, slug: &str) {
-    let db = state.db_path.as_std_path();
-    for id in [skill_id, slug, registry_key_for(state, skill_id).as_str()] {
-        crate::managed_paths::reparse_hold::cancel_waits_for(db, id);
-    }
-}
-
 fn purge_skill_blocking(state: &AppState, skill_id: &str) -> Result<bool> {
     let mut removed = false;
     let mut errors: Vec<String> = Vec::new();
     // Read before anything is deleted.
     let local_slug = state.skill_local_name(skill_id);
-    // A purge wins over an install that waited for this tool's folder: a
-    // purged tool is never installed by it.
-    cancel_waiting_installs(state, skill_id, &local_slug);
 
     let install_root = skill_install_root(state, skill_id)?;
     let mut dir_ok = true;
@@ -4934,94 +4889,7 @@ pub(crate) fn build_derived_events_blocking(
         }
     }
 
-    retry_installs_held_back(&installations, state, &mut events);
     events
-}
-
-/// The reason sent when a retried waiting install returned without
-/// installing: the only such return is the unuploaded-edit skip.
-pub(crate) const WAITING_INSTALL_SKIPPED_TEXT: &str =
-    "not installed: the copy of this tool on this device has changes that are not uploaded yet";
-
-/// End the wait of `installation_id`, if it has one. `Some(reason)` when the
-/// install returned without the skill being installed and active at
-/// `version` (skipped), so the caller reports that reason.
-fn end_waiting_install(
-    state: &AppState,
-    installation_id: Uuid,
-    skill_id: &str,
-    version: &str,
-) -> Option<&'static str> {
-    let db = state.db_path.as_std_path();
-    let id = installation_id.to_string();
-    if !crate::managed_paths::reparse_hold::is_waiting(db, &id) {
-        return None;
-    }
-    crate::managed_paths::reparse_hold::end_wait(db, &id);
-    let installed = rusqlite::Connection::open(&state.db_path)
-        .map(|c| {
-            load_local_skill_state(&c)
-                .get(skill_id)
-                .is_some_and(|(v, deactivated)| v == version && !deactivated)
-        })
-        .unwrap_or(true);
-    (!installed).then_some(WAITING_INSTALL_SKIPPED_TEXT)
-}
-
-/// Installs refused because a removal's held folder was at their path
-/// (`pusher::HeldFolderAtPath`) are retried once that removal has finished
-/// (no hold left at the path): one query plus a record read per wait on each
-/// snapshot. The backend row is `error` (left out of the snapshot), so this
-/// is the only retry. The wait stays until the retry has run its course
-/// (`end_waiting_install`): a failure is tried again next snapshot. A tool no
-/// longer wanted drops its wait and is never installed.
-fn retry_installs_held_back(
-    installations: &[InstallationRecord],
-    state: &AppState,
-    events: &mut Vec<SyncEvent>,
-) {
-    let db = state.db_path.as_std_path();
-    for w in crate::managed_paths::reparse_hold::waiting_installs(db) {
-        let Ok(installation_id) = Uuid::parse_str(&w.installation_id) else {
-            crate::managed_paths::reparse_hold::end_wait(db, &w.installation_id);
-            continue;
-        };
-        // Still wanted? The backend leaves an `error` row out of the
-        // snapshot, so being absent is the normal state of a waiting
-        // install. Any snapshot record of this installation or tool in
-        // another state (deactivated, removed) means IT changed its mind,
-        // and a revocation is checked again here. A removal command
-        // (revoke, deactivate, purge) has already cancelled the wait.
-        let unwanted = installations.iter().any(|r| {
-            (r.installation_id == installation_id || r.skill_id == w.skill_id)
-                && !matches!(r.state.as_str(), "desired" | "installing" | "installed")
-        });
-        let revoked = scenery_core::revocation::is_revoked(
-            state,
-            "skill",
-            &registry_key_for(state, &w.skill_id),
-            Some(&w.version),
-        )
-        .unwrap_or(true);
-        if unwanted || revoked {
-            info!(skill_id = %w.skill_id, "reconciler: the tool is no longer wanted; its waiting install is dropped");
-            crate::managed_paths::reparse_hold::end_wait(db, &w.installation_id);
-            continue;
-        }
-        let derived = events
-            .iter()
-            .any(|e| matches!(e, SyncEvent::Install { skill_id, .. } if *skill_id == w.skill_id));
-        if derived {
-            continue;
-        }
-        info!(skill_id = %w.skill_id, "reconciler: the removal at its path has finished; installing again");
-        events.push(SyncEvent::Install {
-            installation_id,
-            skill_id: w.skill_id,
-            version: w.version,
-            source: None,
-        });
-    }
 }
 
 // ── MCP snapshot diff ─────────────────────────────────────────────────────────

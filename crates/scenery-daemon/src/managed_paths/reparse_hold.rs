@@ -16,7 +16,9 @@
 //!   which `scenery uninstall` puts back with a rename.
 //! - A rename that cannot be made (another drive: a rename across volumes is
 //!   never attempted as a copy, or the folder is in use) leaves the folder
-//!   where it is, untouched, and the error names it. The state is recorded
+//!   where it is, untouched, and the error names it. Once such a folder no
+//!   longer holds the special entry, an IT removal of it finishes by the
+//!   pusher's normal removal when it still cannot be moved ([`revisit_all`]). The state is recorded
 //!   in `sync_state` ([`note`]), so the next tick does not copy it, does not
 //!   make another backup, and does not log the same failure again: a warning
 //!   is written once per change of state ([`note`] answers whether it
@@ -382,31 +384,16 @@ fn journal_move(
     )
 }
 
-/// An install refused because a removal's held folder was at its path
-/// (`pusher::HeldFolderAtPath`). Kept under its own key
-/// (`reparse_wait:<path>`), apart from the hold, so nothing that records or
-/// clears a hold carries it along: a later IT removal of the tool cancels it
-/// ([`note_removal`], [`cancel_waits_for`]), a successful install of the path
-/// ends it ([`install_succeeded`]), and the reconciler ends it once the retry
-/// has run its course ([`end_wait`]).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WaitingInstall {
-    pub installation_id: String,
-    /// The id the install event named (the local folder id).
-    pub skill_id: String,
-    pub version: String,
-    /// The folder's name under `~/.agents/skills`.
-    #[serde(default)]
-    pub slug: String,
-}
-
 /// A recorded hold: what was found, and the one backup already made of the
 /// folder, if any.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Hold {
-    /// `held` (a special entry, nothing copied), `copied` (a backup was
-    /// made but the folder could not be removed) or `moving` (a whole move
-    /// is being tried for the first time).
+    /// `held` (a special entry, nothing copied), `moving` (a whole move is
+    /// being tried for the first time), `copied` (a backup was made but the
+    /// folder could not be removed), `unreadable` (`copied`, and whether the
+    /// folder still is what the backup holds cannot be read) or `freed` (an
+    /// IT removal's folder no longer holds a special entry and its normal
+    /// removal failed). The last two exist so their warning is written once.
     pub state: String,
     /// Why, in words (for the log and `doctor`).
     pub why: String,
@@ -416,7 +403,8 @@ pub struct Hold {
     /// `copied`: a stat-level fingerprint of the folder left in place, taken
     /// right after its removal failed (see [`stat_print`]). The removal is
     /// retried only while the folder still matches it (and so the backup
-    /// holds everything in it).
+    /// holds everything in it). `None`: it could not be read, so nothing is
+    /// known about the folder and it is never removed on the backup's word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
     /// The folder, as given (the key holds it only in its stored form).
@@ -461,12 +449,19 @@ impl Hold {
     }
 
     /// A backup was made but the folder could not be removed. The folder's
-    /// stat fingerprint is taken now, as it was left.
+    /// stat fingerprint is taken now, as it was left; one that cannot be
+    /// read records the hold as `unreadable`.
     pub fn copied(why: impl Into<String>, backup: &Path, left: &Path) -> Self {
+        let fingerprint = stat_print(left);
         Self {
-            state: "copied".into(),
+            state: if fingerprint.is_some() {
+                "copied"
+            } else {
+                "unreadable"
+            }
+            .into(),
             backup: Some(backup.to_string_lossy().to_string()),
-            fingerprint: stat_print(left),
+            fingerprint,
             ..Self::held(why)
         }
     }
@@ -495,10 +490,10 @@ impl Hold {
 /// It is the only guard before a `copied` folder's retried removal, so it
 /// must catch an edit that keeps size and mtime (`touch -r`, `rsync -t`, an
 /// edit within the mtime granularity): the change stamp moves with every
-/// write or rename and no tool can set it back. Any doubt reads as changed,
-/// never as the same: an entry whose stamp cannot be read, a listing that
-/// fails (`None`, and `None` never equals a recorded print). The caller then
-/// takes its usual path (a new backup of what is there), never a delete.
+/// write or rename and no tool can set it back. An entry whose stamp cannot
+/// be read, or a listing that fails, gives `None`: UNKNOWN, at record time or
+/// later. [`pass`] then neither removes the folder nor lets it be backed up
+/// again; it stays as it is.
 fn stat_print(p: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     if !matches!(scenery_core::reparse::classify(p), Ok(Entry::Dir)) {
@@ -593,42 +588,15 @@ pub fn left_by_removal(conn: &Connection, path: &Path) -> bool {
 
 /// Record `hold` for `path`. What an earlier record knew and `hold` does
 /// not (the kept marker row, the skill id, whether IT was told, where a
-/// whole move goes) is kept. A waiting install is never part of a hold (it
-/// has its own key). `true` when this is a change of state (nothing was
+/// whole move goes) is kept. `true` when this is a change of state (nothing was
 /// recorded, or another state or backup was): the caller then writes its
 /// warning; otherwise it stays quiet. A write that fails also answers
 /// `true`, so a failure is never hidden.
 pub fn note(db: &Path, path: &Path, hold: &Hold) -> bool {
-    match open(db) {
-        Ok(c) => note_on(&c, path, hold),
-        Err(_) => true,
-    }
-}
-
-/// An IT removal left the folder at `path` in place: record `hold` and
-/// cancel any install waiting on that path, in ONE transaction (a removal
-/// always wins over an install made before it). `true` as for [`note`].
-pub fn note_removal(db: &Path, path: &Path, hold: &Hold) -> bool {
-    let Ok(mut conn) = open(db) else {
+    let Ok(conn) = open(db) else {
         return true;
     };
-    let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
-        Ok(t) => t,
-        Err(_) => return true,
-    };
-    let changed = note_on(&tx, path, hold);
-    if tx
-        .execute("DELETE FROM sync_state WHERE key = ?1", [wait_key(path)])
-        .is_err()
-        || tx.commit().is_err()
-    {
-        return true;
-    }
-    changed
-}
-
-fn note_on(conn: &Connection, path: &Path, hold: &Hold) -> bool {
-    let prior = read(conn, path);
+    let prior = read(&conn, path);
     let changed = prior
         .as_ref()
         .map_or(true, |p| p.state != hold.state || p.backup != hold.backup);
@@ -648,7 +616,7 @@ fn note_on(conn: &Connection, path: &Path, hold: &Hold) -> bool {
     if prior.as_ref() == Some(&merged) {
         return false;
     }
-    if write_on(conn, path, &merged).is_err() {
+    if write_on(&conn, path, &merged).is_err() {
         return true;
     }
     changed
@@ -787,122 +755,13 @@ fn drop_record(db: &Path, path: &Path) -> bool {
 /// holds a special entry (one classify pass, only when such a hold is
 /// recorded). A hold drift recorded (no marker row) is not one: drift held
 /// the folder because it holds an edit, so an install meets the usual
-/// unuploaded-edit check instead (`DirtyLocalEdit` / the skipped install),
-/// never this removal's words.
+/// unuploaded-edit check first (`DirtyLocalEdit` / the skipped install); one
+/// that gets past it is refused by the push itself, which never writes into
+/// a folder holding a special entry (`pusher::HeldFolderAtPath`).
 pub fn held_at(db: &Path, path: &Path) -> bool {
     recorded(db, path).is_some_and(|h| h.marker.is_some())
         && std::fs::symlink_metadata(path).is_ok()
         && held_reason(path).is_some()
-}
-
-const WAIT_PREFIX: &str = "reparse_wait:";
-
-fn wait_key(path: &Path) -> String {
-    format!("{WAIT_PREFIX}{}", scenery_core::path_key::stored(path))
-}
-
-/// Remember that the install `w` was refused because a removal's held
-/// folder is at `path` (it replaces any earlier wait on that path).
-pub fn wait_install(db: &Path, path: &Path, w: &WaitingInstall) {
-    let Ok(value) = serde_json::to_string(w) else {
-        return;
-    };
-    if let Ok(c) = open(db) {
-        let _ = c.execute(
-            "INSERT INTO sync_state (key, value) VALUES (?1, ?2) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![wait_key(path), value],
-        );
-    }
-}
-
-/// Every waiting install, with the folder it waits on.
-pub fn waits(db: &Path) -> Vec<(PathBuf, WaitingInstall)> {
-    let Ok(c) = open(db) else {
-        return Vec::new();
-    };
-    let Ok(mut st) = c.prepare("SELECT value FROM sync_state WHERE key LIKE 'reparse_wait:%'")
-    else {
-        return Vec::new();
-    };
-    let rows: Vec<String> = st
-        .query_map([], |r| r.get(0))
-        .map(|it| it.filter_map(|r| r.ok()).collect())
-        .unwrap_or_default();
-    let Some(skills) = super::paths::agents_skills_dir() else {
-        return Vec::new();
-    };
-    rows.iter()
-        .filter_map(|v| serde_json::from_str::<WaitingInstall>(v).ok())
-        .filter(|w| !w.slug.is_empty())
-        .map(|w| (skills.join(&w.slug), w))
-        .collect()
-}
-
-/// Waiting installs that may run now: their folder is gone, or no hold is
-/// recorded for it any more (the removal it was left over from finished).
-/// Nothing is changed here: the caller checks the tool is still wanted
-/// first, and a wait ends only through [`end_wait`], [`install_succeeded`]
-/// or a removal. Cost: one query, plus a record read per wait.
-pub fn waiting_installs(db: &Path) -> Vec<WaitingInstall> {
-    waits(db)
-        .into_iter()
-        .filter(|(path, _)| {
-            let still = recorded(db, path).is_some();
-            if still {
-                debug!(path = %path.display(), "an install still waits for a removal to finish");
-            }
-            !still
-        })
-        .map(|(_, w)| w)
-        .collect()
-}
-
-/// End the wait of `installation_id` (its retry ran its course: installed,
-/// skipped with its own reason, or the tool is no longer wanted).
-pub fn end_wait(db: &Path, installation_id: &str) {
-    for (path, w) in waits(db) {
-        if w.installation_id == installation_id {
-            if let Ok(c) = open(db) {
-                let _ = c.execute("DELETE FROM sync_state WHERE key = ?1", [wait_key(&path)]);
-            }
-        }
-    }
-}
-
-/// Whether `installation_id` has a waiting install.
-pub fn is_waiting(db: &Path, installation_id: &str) -> bool {
-    waits(db)
-        .iter()
-        .any(|(_, w)| w.installation_id == installation_id)
-}
-
-/// An IT removal of `skill_id` (revoke, deactivate, purge) cancels every
-/// install waiting for it, matched by the event's id or its folder name.
-pub fn cancel_waits_for(db: &Path, skill_id: &str) {
-    for (path, w) in waits(db) {
-        if w.skill_id == skill_id || w.slug == skill_id {
-            if let Ok(c) = open(db) {
-                let _ = c.execute("DELETE FROM sync_state WHERE key = ?1", [wait_key(&path)]);
-            }
-            debug!(
-                skill_id,
-                "a removal cancels the install that waited for its folder"
-            );
-        }
-    }
-}
-
-/// An install wrote the tool into `path` (the normal path replaced the
-/// folder): any hold there is over and any install waiting on it is done.
-/// A removal hold IT was told about counts as completed: the old folder is
-/// replaced, so `skill_removal_completed` is sent, once (same transaction as
-/// the delete, [`clear`]).
-pub fn install_succeeded(db: &Path, path: &Path) {
-    clear(db, path);
-    if let Ok(c) = open(db) {
-        let _ = c.execute("DELETE FROM sync_state WHERE key = ?1", [wait_key(path)]);
-    }
 }
 
 fn list(db: &Path) -> Vec<(String, Hold)> {
@@ -922,22 +781,21 @@ fn list(db: &Path) -> Vec<(String, Hold)> {
         .collect()
 }
 
-/// Whether the skill named `slug` is installed and active on this device:
-/// its folder is not pending removal, so [`revisit_all`] never moves it.
-fn tool_active(db: &Path, slug: &str) -> bool {
+/// Whether the skill named `slug` is installed and active on this device
+/// (its folder is then not pending removal, so [`revisit_all`] never moves
+/// it). `None`: it cannot be read.
+fn tool_active(db: &Path, slug: &str) -> Option<bool> {
     open(db)
-        .and_then(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM installed_skills WHERE COALESCE(deactivated, 0) = 0 \
-                 AND (skill_id = ?1 OR skill_id IN \
-                      (SELECT registry_id FROM skill_local_names WHERE local_slug = ?1))",
-                [slug],
-                |r| r.get::<_, i64>(0),
-            )
-            .context("reparse hold: tool state")
-        })
-        // Unknown reads as active: never move what may be in use.
-        .map_or(true, |n| n > 0)
+        .ok()?
+        .query_row(
+            "SELECT COUNT(*) FROM installed_skills WHERE COALESCE(deactivated, 0) = 0 \
+             AND (skill_id = ?1 OR skill_id IN \
+                  (SELECT registry_id FROM skill_local_names WHERE local_slug = ?1))",
+            [slug],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+        .map(|n| n > 0)
 }
 
 /// A folder one pass looks at, and how a whole move of it is journaled.
@@ -983,8 +841,12 @@ pub enum Pass {
 ///   ([`move_whole_into_backups`]); it stays held otherwise.
 /// - Recorded `copied`, still matching its stat fingerprint: only the
 ///   removal is retried. Changed since (the user edited it): the record is
-///   cleared and the caller takes its usual path (a new backup).
-/// - Recorded `held`, no longer holding a special entry: cleared, usual path.
+///   cleared and the caller takes its usual path (a new backup). A
+///   fingerprint that could not be read, then or now, is UNKNOWN: the folder
+///   is neither removed nor backed up again, it stays (`unreadable`).
+/// - Recorded `held`, no longer holding a special entry: cleared, usual
+///   path. An IT removal's record (it keeps its marker row) is not cleared
+///   here: [`revisit_all`] finishes that removal.
 ///
 /// A record cleared here is logged at warn (a change of state); a pass that
 /// changes nothing is quiet.
@@ -1055,13 +917,29 @@ pub fn pass(m: &Mover<'_>) -> Pass {
     let Some(rec) = rec else {
         return Pass::Normal;
     };
-    if rec.state == "copied" {
+    if matches!(rec.state.as_str(), "copied" | "unreadable") {
         let backup = rec.backup.as_deref().map(PathBuf::from);
         let backup_kept = backup
             .as_deref()
             .is_some_and(|b| std::fs::symlink_metadata(b).is_ok());
-        let same = rec.fingerprint.is_none() || stat_print(m.src) == rec.fingerprint;
-        if let (true, true, Some(backup)) = (backup_kept, same, backup) {
+        let (Some(was), Some(is)) = (rec.fingerprint.clone(), stat_print(m.src)) else {
+            // Unknown whether the folder still is what the backup holds:
+            // never removed on the backup's word, never backed up again.
+            let why = format!(
+                "{}; whether it changed since its backup cannot be read, so it is neither removed nor copied again",
+                rec.why
+            );
+            let newly = note(
+                m.db,
+                m.src,
+                &Hold {
+                    state: "unreadable".into(),
+                    ..rec
+                },
+            );
+            return Pass::Stays { why, newly };
+        };
+        if let (true, true, Some(backup)) = (backup_kept, was == is, backup) {
             return match remove_entry(m.src) {
                 Ok(()) => {
                     clear(m.db, m.src);
@@ -1125,18 +1003,26 @@ fn cannot_rename(src: &Path, journal: &RestoreJournal) -> Option<String> {
 }
 
 /// Every hold an IT removal recorded with a kept marker row, looked at again
-/// under the skill-removal lock:
+/// under the skill-removal lock (the lock a push onto such a path takes too,
+/// so the two never interleave):
 ///
 /// - IT not told yet (the queue write failed): told now ([`tell_it`]).
-/// - The tool is installed and active again, or an install waits on the
-///   folder: never moved here (only a folder pending removal is).
+/// - The tool's state cannot be read: nothing is done on this pass.
+/// - The tool is installed and active again: its folder is never moved or
+///   removed here. Once that folder no longer holds a special entry (or is
+///   gone) the removal left over is finished: the record is cleared, with
+///   `skill_removal_completed` when IT was told, and the marker row stays
+///   (it is the install's). This is the only way such a hold ends, so a
+///   push that crashed right after writing needs nothing more.
 /// - Otherwise one [`pass`]: moved whole, removed or gone, the marker row
-///   goes and the record is cleared (with `skill_removal_completed` when IT
-///   was told).
+///   goes and the record is cleared (with its completion). A folder that no
+///   longer holds a special entry is always removed ([`finish_freed`]):
+///   moved whole, or by the pusher's normal removal when it cannot be.
 ///
 /// Any other recorded hold whose folder is gone is cleared too. Cheap with
 /// nothing recorded: one query.
-pub fn revisit_all(db: &Path, journal: &RestoreJournal) {
+pub fn revisit_all(state: &scenery_core::state::AppState) {
+    let db = state.db_path.as_std_path();
     let rows = list(db);
     if rows.is_empty() {
         return;
@@ -1145,81 +1031,121 @@ pub fn revisit_all(db: &Path, journal: &RestoreJournal) {
         Ok(Some(l)) => l,
         _ => return,
     };
+    let journal = RestoreJournal::for_state(state);
     for (_, hold) in rows {
         let Some(path) = hold.path.as_deref().map(PathBuf::from) else {
             continue;
         };
         let slug = hold.slug.clone().unwrap_or_default();
-        let Some(marker) = hold.marker.clone() else {
-            // Another owner's hold whose folder is gone: cleared, or, when a
-            // whole move of it was cut short, journaled first (by `pass`).
-            if std::fs::symlink_metadata(&path).is_err() {
-                pass(&Mover {
-                    db,
-                    journal,
-                    slug: &slug,
-                    src: &path,
-                    source: JournalSource::Adopted,
-                    extra: serde_json::json!({}),
-                    who: "revisit",
-                });
-            }
-            continue;
-        };
-        if let (false, Some(id)) = (hold.it_told, hold.skill_id.as_deref()) {
-            tell_it(db, &path, &slug, id);
-        }
-        // A waiting install never keeps the removal from finishing: it runs
-        // once the old folder is gone.
-        if tool_active(db, &slug) {
-            debug!(path = %path.display(), "a held folder of an active tool is not moved");
-            continue;
-        }
         let m = Mover {
             db,
-            journal,
+            journal: &journal,
             slug: &slug,
             src: &path,
             source: JournalSource::Adopted,
             extra: serde_json::json!({}),
             who: "revisit",
         };
+        let there = std::fs::symlink_metadata(&path).is_ok();
+        let Some(marker) = hold.marker.clone() else {
+            // Another owner's hold whose folder is gone: cleared, or, when a
+            // whole move of it was cut short, journaled first (by `pass`).
+            if !there {
+                pass(&m);
+            }
+            continue;
+        };
+        if let (false, Some(id)) = (hold.it_told, hold.skill_id.as_deref()) {
+            tell_it(db, &path, &slug, id);
+        }
+        match tool_active(db, &slug) {
+            // Unknown: never move or remove what may be in use.
+            None => continue,
+            Some(true) => {
+                if !there {
+                    pass(&m);
+                } else if held_reason(&path).is_some() {
+                    debug!(path = %path.display(), "a held folder of an active tool is not moved");
+                } else if clear(db, &path) {
+                    warn!(path = %path.display(), "the tool is installed again at a folder an earlier removal had left; that removal is finished");
+                }
+                continue;
+            }
+            Some(false) => {}
+        }
         match pass(&m) {
             Pass::Gone | Pass::Moved(_) | Pass::Removed(_) => drop_marker(db, &marker),
-            Pass::Normal => {
-                // No longer held: the IT removal it was left over from
-                // finishes with the same whole move (a rename is the backup),
-                // so nothing of it is ever copied here. A move that fails is
-                // recorded again and retried on the next pass.
-                match move_whole_into_backups(
-                    db,
-                    journal,
-                    &slug,
-                    &path,
-                    JournalSource::Adopted,
-                    serde_json::json!({}),
-                ) {
-                    Ok(dest) => {
-                        clear(db, &path);
-                        drop_marker(db, &marker);
-                        warn!(path = %path.display(), backup = %dest.display(), "a skill folder Scenery removed is moved whole into Scenery's backups now");
-                    }
-                    Err(e) => {
-                        let h = Hold::held(format!("{e:#}"))
-                            .at(&path, &slug)
-                            .with_marker(&marker);
-                        if note(db, &path, &h) {
-                            warn!(path = %path.display(), error = %format!("{e:#}"), "a skill folder Scenery removed cannot be moved; it is left as it is");
-                        }
-                    }
-                }
-            }
+            Pass::Normal => finish_freed(state, &path, &slug, &marker, hold.skill_id.as_deref()),
             Pass::Stays { why, newly } => {
                 if newly {
                     warn!(path = %path.display(), error = %why, "a skill folder Scenery removed still holds a special file and cannot be moved; it is left as it is");
                 } else {
                     debug!(path = %path.display(), "a held skill folder is still where it was");
                 }
+            }
+        }
+    }
+}
+
+/// The folder an IT removal left at `path` no longer holds a special entry,
+/// so the removal finishes now. The lossless way first: one rename of the
+/// whole folder into the backups (it is its own backup, so nothing the user
+/// put there is lost). When that rename cannot be made (the backups are on
+/// another drive) the removal finishes the way any tool's does, by the
+/// pusher's normal removal: its usual backup copy, then the delete. The
+/// caller holds the skill-removal lock. Then the record is cleared, with its
+/// completion. A removal that fails is recorded (`freed`, one warning) and
+/// tried again on the next pass.
+fn finish_freed(
+    state: &scenery_core::state::AppState,
+    path: &Path,
+    slug: &str,
+    marker: &str,
+    skill_id: Option<&str>,
+) {
+    let db = state.db_path.as_std_path();
+    let journal = RestoreJournal::for_state(state);
+    let whole = serde_json::json!({});
+    match move_whole_into_backups(db, &journal, slug, path, JournalSource::Adopted, whole) {
+        Ok(dest) => {
+            clear(db, path);
+            drop_marker(db, marker);
+            warn!(path = %path.display(), backup = %dest.display(), "a skill folder Scenery had to leave is moved whole into Scenery's backups now");
+            return;
+        }
+        Err(e) => {
+            debug!(path = %path.display(), error = %format!("{e:#}"), "the freed folder cannot be moved whole; removing it the normal way")
+        }
+    }
+    let out = super::pusher::ManagedPathsPusher::new(state).finish_held_removal(slug, path);
+    if let (Ok(out), Some(id)) = (&out, skill_id) {
+        // What any IT removal reports (a failed edit backup).
+        crate::sync::reconciler::report_revoke_outcome(state, id, out);
+    }
+    match out {
+        // It holds a special entry again: the removal recorded that itself.
+        Ok(out) if out.incomplete.is_some() => {}
+        Ok(out) => {
+            clear(db, path);
+            match out.left_in_place {
+                // Not Scenery's copy any more (the user replaced it): theirs.
+                Some(_) => {
+                    warn!(path = %path.display(), "a skill folder Scenery had to leave is no longer its own copy; it stays as the user's")
+                }
+                None => {
+                    warn!(path = %path.display(), "a skill folder Scenery had to leave is removed now")
+                }
+            }
+        }
+        Err(e) => {
+            let h = Hold {
+                state: "freed".into(),
+                ..Hold::held(format!("{e:#}"))
+            }
+            .at(path, slug)
+            .with_marker(marker);
+            if note(db, path, &h) {
+                warn!(path = %path.display(), error = %format!("{e:#}"), "a skill folder Scenery removed could not be removed yet; it is left as it is and tried again");
             }
         }
     }

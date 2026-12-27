@@ -547,12 +547,9 @@ pub fn reconcile(state: &AppState) {
         return;
     }
     // A skill folder an IT removal had to leave in place (it holds an
-    // online-only file): one quiet try at the whole move. One query when
-    // nothing is held.
-    super::reparse_hold::revisit_all(
-        state.db_path.as_std_path(),
-        &scenery_core::restore_journal::RestoreJournal::for_state(state),
-    );
+    // online-only file): one quiet try at finishing the removal. One query
+    // when nothing is held.
+    super::reparse_hold::revisit_all(state);
     // A revoked skill copied back into a client folder: out again, with a
     // backup (`reappear`). Cheap when nothing is revoked or nothing is back.
     let _ = reappear::sweep(state);

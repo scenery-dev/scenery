@@ -202,12 +202,12 @@ fn a_held_folder_left_by_a_removal_is_moved_later_and_its_marker_row_goes() {
         let _seam = seam::set(seam::cloud_txt_is_online_only, true);
         purge_skill_blocking(&f.state, "x").unwrap();
         // Still held: each revisit tries one rename, copies nothing.
-        reparse_hold::revisit_all(db, &journal);
+        reparse_hold::revisit_all(&f.state);
         assert_eq!(seam::renames(), 2, "one try per pass");
         assert!(std::fs::symlink_metadata(&f.dir).is_ok());
     }
     let _seam = seam::set(seam::cloud_txt_is_online_only, false);
-    reparse_hold::revisit_all(db, &journal);
+    reparse_hold::revisit_all(&f.state);
     assert!(std::fs::symlink_metadata(&f.dir).is_err(), "moved whole");
     assert_eq!(
         count(
@@ -231,7 +231,7 @@ fn a_held_folder_left_by_a_removal_is_moved_later_and_its_marker_row_goes() {
         b"in the cloud"
     );
     // A later pass has nothing left to do.
-    reparse_hold::revisit_all(db, &journal);
+    reparse_hold::revisit_all(&f.state);
     assert_eq!(seam::renames(), 1);
 }
 
@@ -276,16 +276,15 @@ fn a_hold_drift_noted_first_is_still_reported_once_by_a_later_revoke() {
 fn a_report_whose_audit_write_fails_is_sent_on_the_next_pass() {
     let f = fixture();
     let db = f.state.db_path.as_std_path();
-    let journal = scenery_core::restore_journal::RestoreJournal::for_state(&f.state);
     let _seam = seam::set(seam::cloud_txt_is_online_only, true);
     seam::fail_audit(1);
     purge_skill_blocking(&f.state, "x").unwrap();
     assert!(incomplete_reports(&f.state).is_empty(), "the write failed");
     assert!(!reparse_hold::recorded(db, &f.dir).unwrap().it_told);
-    reparse_hold::revisit_all(db, &journal);
+    reparse_hold::revisit_all(&f.state);
     assert_eq!(incomplete_reports(&f.state).len(), 1);
     assert!(reparse_hold::recorded(db, &f.dir).unwrap().it_told);
-    reparse_hold::revisit_all(db, &journal);
+    reparse_hold::revisit_all(&f.state);
     assert_eq!(incomplete_reports(&f.state).len(), 1, "once");
 }
 
@@ -298,27 +297,22 @@ fn a_restart_between_passes_does_not_report_a_hold_twice() {
     // A new daemon on the same data folder.
     let again = AppState::bootstrap_in(f.state.root_dir.clone()).unwrap();
     revoke_skill_locally(&again, "x", None).unwrap();
-    reparse_hold::revisit_all(
-        again.db_path.as_std_path(),
-        &scenery_core::restore_journal::RestoreJournal::for_state(&again),
-    );
+    reparse_hold::revisit_all(&again);
     assert_left_in_place(&f);
 }
 
 #[test]
 fn a_hold_it_was_told_about_reports_its_completion_once() {
     let f = fixture();
-    let db = f.state.db_path.as_std_path();
-    let journal = scenery_core::restore_journal::RestoreJournal::for_state(&f.state);
     {
         let _seam = seam::set(seam::cloud_txt_is_online_only, true);
         purge_skill_blocking(&f.state, "x").unwrap();
     }
     assert_eq!(completed_reports(&f.state), 0);
     let _seam = seam::set(seam::cloud_txt_is_online_only, false);
-    reparse_hold::revisit_all(db, &journal);
+    reparse_hold::revisit_all(&f.state);
     assert!(std::fs::symlink_metadata(&f.dir).is_err(), "moved whole");
-    reparse_hold::revisit_all(db, &journal);
+    reparse_hold::revisit_all(&f.state);
     assert_eq!(completed_reports(&f.state), 1);
     let conn = rusqlite::Connection::open(&f.state.db_path).unwrap();
     let payload: String = conn
@@ -368,7 +362,6 @@ fn reinstate_row(state: &AppState) {
 fn an_active_tool_s_held_folder_is_never_moved_by_revisit_all() {
     let f = fixture();
     let db = f.state.db_path.as_std_path();
-    let journal = scenery_core::restore_journal::RestoreJournal::for_state(&f.state);
     {
         let _seam = seam::set(seam::cloud_txt_is_online_only, true);
         purge_skill_blocking(&f.state, "x").unwrap();
@@ -376,7 +369,7 @@ fn an_active_tool_s_held_folder_is_never_moved_by_revisit_all() {
     // IT reinstates the tool: it is installed and active again.
     reinstate_row(&f.state);
     let _seam = seam::set(seam::cloud_txt_is_online_only, false);
-    reparse_hold::revisit_all(db, &journal);
+    reparse_hold::revisit_all(&f.state);
     assert_eq!(seam::renames(), 0, "no move tried");
     assert_eq!(
         std::fs::read(f.dir.join("SKILL.md")).unwrap(),
@@ -389,8 +382,8 @@ fn an_active_tool_s_held_folder_is_never_moved_by_revisit_all() {
 const NO_REGISTRY: &str = "http://127.0.0.1:9";
 
 /// IT installs `x` again while its old folder is held: the real install
-/// handler refuses it (nothing is fetched: the gate comes first) and records
-/// the waiting install. Returns the installation id.
+/// handler refuses it (nothing is fetched: the gate comes first). Returns the
+/// installation id.
 async fn refused_reinstall(f: &Fixture) -> Uuid {
     let state = Arc::new(AppState::bootstrap_in(f.state.root_dir.clone()).unwrap());
     let stats = Arc::new(Mutex::new(ReconcilerStats::default()));
@@ -434,113 +427,49 @@ fn revoke(state: &AppState) {
     revoke_skill_locally(state, "x", None).unwrap();
 }
 
-/// After a removal command while an install waits: the folder clears, the
-/// removal finishes (moved whole, one completion), nothing is installed.
-fn assert_removal_finishes_and_nothing_installs(f: &Fixture) {
-    let db = f.state.db_path.as_std_path();
-    let journal = scenery_core::restore_journal::RestoreJournal::for_state(&f.state);
+// ── The runner keeps no memory of a refused install ───────────────────────
+
+fn revisit(f: &Fixture) {
+    reparse_hold::revisit_all(&f.state);
+}
+
+/// Whatever happens after an install was refused, and however often the
+/// runner looks again once the file is available offline (no stand-in):
+/// the old folder is removed (one completion) and NOTHING is installed.
+fn assert_nothing_is_ever_installed(f: &Fixture) {
+    for _ in 0..3 {
+        revisit(f);
+        let events = build_derived_events_blocking(vec![], &f.state);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, SyncEvent::Install { .. })),
+            "{events:?}"
+        );
+    }
     assert!(
-        reparse_hold::waits(db).is_empty(),
-        "the removal cancelled the wait"
+        std::fs::symlink_metadata(&f.dir).is_err(),
+        "the old folder is removed and nothing is written in its place"
     );
-    // The file is available offline now (no stand-in).
-    reparse_hold::revisit_all(db, &journal);
-    assert!(std::fs::symlink_metadata(&f.dir).is_err(), "moved whole");
-    assert_eq!(completed_reports(&f.state), 1);
-    assert!(
-        build_derived_events_blocking(vec![], &f.state).is_empty(),
-        "nothing installed"
-    );
-    reparse_hold::revisit_all(db, &journal);
     assert_eq!(completed_reports(&f.state), 1, "once");
-    assert!(reparse_hold::recorded(db, &f.dir).is_none());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_revoke_while_an_install_waits_finishes_the_removal_and_installs_nothing() {
-    let f = fixture();
-    held_after(&f, purge);
-    refused_reinstall(&f).await;
-    assert_eq!(reparse_hold::waits(f.state.db_path.as_std_path()).len(), 1);
-    {
-        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
-        revoke(&f.state);
-    }
-    assert_removal_finishes_and_nothing_installs(&f);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_deactivate_while_an_install_waits_finishes_the_removal_and_installs_nothing() {
-    let f = fixture();
-    held_after(&f, deactivate);
-    refused_reinstall(&f).await;
-    assert_eq!(reparse_hold::waits(f.state.db_path.as_std_path()).len(), 1);
-    {
-        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
-        deactivate(&f.state);
-    }
-    assert_removal_finishes_and_nothing_installs(&f);
-}
-
-/// Kill switch: a purged tool is never installed by an install that waited.
-#[tokio::test(flavor = "current_thread")]
-async fn a_purge_while_an_install_waits_never_installs_the_tool() {
-    let f = fixture();
-    held_after(&f, purge);
-    refused_reinstall(&f).await;
-    {
-        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
-        purge(&f.state);
-    }
-    assert_removal_finishes_and_nothing_installs(&f);
+    assert!(reparse_hold::recorded(f.state.db_path.as_std_path(), &f.dir).is_none());
     assert_eq!(
         count(
             &f.state,
-            "SELECT COUNT(*) FROM installed_skills WHERE skill_id = 'x'"
+            "SELECT COUNT(*) FROM installed_skills WHERE skill_id = 'x' AND COALESCE(deactivated, 0) = 0"
         ),
-        0
+        0,
+        "not installed"
     );
 }
 
-/// The wait itself is checked against what IT wants now: a snapshot naming
-/// the installation deactivated, or a revocation, drops it before it runs.
 #[tokio::test(flavor = "current_thread")]
-async fn a_waiting_install_no_longer_wanted_is_dropped_before_it_runs() {
+async fn a_refused_install_writes_nothing_and_leaves_no_record() {
     let f = fixture();
     let db = f.state.db_path.as_std_path();
     held_after(&f, purge);
-    let id = refused_reinstall(&f).await;
-    reparse_hold::revisit_all(
-        db,
-        &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
-    );
-    assert!(std::fs::symlink_metadata(&f.dir).is_err());
-    let deactivated = InstallationRecord {
-        installation_id: id,
-        skill_id: "x".into(),
-        version: "1.0.0".into(),
-        state: "deactivated".into(),
-        ..serde_json::from_value(serde_json::json!({
-            "installation_id": id, "skill_id": "x", "version": "1.0.0", "state": "deactivated"
-        }))
-        .unwrap()
-    };
-    let events = build_derived_events_blocking(vec![deactivated], &f.state);
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, SyncEvent::Install { .. })),
-        "{events:?}"
-    );
-    assert!(reparse_hold::waits(db).is_empty(), "dropped");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_reinstall_waits_for_the_removal_to_finish_then_installs() {
-    let f = fixture();
-    let db = f.state.db_path.as_std_path();
-    held_after(&f, purge);
-    let id = refused_reinstall(&f).await;
+    let before = count(&f.state, "SELECT COUNT(*) FROM sync_state");
+    refused_reinstall(&f).await;
     assert_eq!(
         std::fs::read(f.dir.join("SKILL.md")).unwrap(),
         b"original",
@@ -560,131 +489,194 @@ async fn a_reinstall_waits_for_the_removal_to_finish_then_installs() {
     );
     let h = reparse_hold::recorded(db, &f.dir).unwrap();
     assert!(h.marker.is_some() && h.it_told, "the hold is intact: {h:?}");
-    let waits = reparse_hold::waits(db);
-    assert_eq!(waits.len(), 1);
-    assert_eq!(waits[0].1.slug, "x", "the folder's name");
-    assert_eq!(waits[0].1.installation_id, id.to_string());
-    // Still held: nothing is derived.
+    assert_eq!(
+        count(&f.state, "SELECT COUNT(*) FROM sync_state"),
+        before,
+        "the refusal is not remembered"
+    );
+}
+
+/// The purge event never reached the device (offline, a dropped stream):
+/// the next snapshot simply lacks the row.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_install_then_a_purge_never_received_installs_nothing() {
+    let f = fixture();
+    held_after(&f, deactivate);
+    refused_reinstall(&f).await;
+    assert_nothing_is_ever_installed(&f);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_install_then_a_purge_installs_nothing() {
+    let f = fixture();
+    held_after(&f, deactivate);
+    refused_reinstall(&f).await;
     {
         let _seam = seam::set(seam::cloud_txt_is_online_only, true);
-        reparse_hold::revisit_all(
-            db,
-            &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
-        );
-        assert!(build_derived_events_blocking(vec![], &f.state).is_empty());
+        purge(&f.state);
     }
-    // Available offline: the removal finishes first (moved whole, one
-    // completion), then the install runs on the next sync.
-    reparse_hold::revisit_all(
-        db,
-        &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
+    assert_nothing_is_ever_installed(&f);
+    assert_eq!(
+        count(
+            &f.state,
+            "SELECT COUNT(*) FROM installed_skills WHERE skill_id = 'x'"
+        ),
+        0
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_install_then_a_revoke_installs_nothing() {
+    let f = fixture();
+    held_after(&f, purge);
+    refused_reinstall(&f).await;
+    {
+        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+        revoke(&f.state);
+    }
+    assert_nothing_is_ever_installed(&f);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_install_then_a_deactivate_installs_nothing() {
+    let f = fixture();
+    held_after(&f, deactivate);
+    refused_reinstall(&f).await;
+    {
+        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+        deactivate(&f.state);
+    }
+    assert_nothing_is_ever_installed(&f);
+}
+
+/// IT revokes the device and it is paired again as a new device (the
+/// identity is cleared), or another user signs in.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_install_then_a_new_device_identity_installs_nothing() {
+    let f = fixture();
+    held_after(&f, purge);
+    refused_reinstall(&f).await;
+    f.state.mark_device_revoked().unwrap();
+    f.state.clear_device_revoked().unwrap();
+    assert_nothing_is_ever_installed(&f);
+}
+
+// ── A freed folder is always removed ───────────────────────────────────────
+
+/// The folder no longer holds an online-only file, but it cannot be renamed
+/// into the backups (they are on another drive): the removal finishes by the
+/// pusher's normal path (its usual backup copy, then the delete).
+#[test]
+fn a_freed_folder_that_cannot_be_renamed_is_removed_by_the_normal_path() {
+    let f = fixture();
+    held_after(&f, purge);
+    // The user's edit made while it was held.
+    std::fs::write(f.dir.join("notes.md"), b"mine").unwrap();
+    // Nothing is online-only any more; every whole-folder rename fails.
+    let _seam = seam::set(scenery_core::reparse::classify, true);
+    revisit(&f);
+    assert!(std::fs::symlink_metadata(&f.dir).is_err(), "removed");
+    assert_eq!(completed_reports(&f.state), 1);
+    assert_eq!(
+        count(
+            &f.state,
+            "SELECT COUNT(*) FROM managed_path_markers WHERE slug = 'x'"
+        ),
+        0
+    );
+    assert!(reparse_hold::recorded(f.state.db_path.as_std_path(), &f.dir).is_none());
+    let journal = scenery_core::restore_journal::RestoreJournal::for_state(&f.state);
+    let backups: Vec<_> = journal
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| e.backup_path)
+        .filter(|b| std::fs::read(std::path::Path::new(b).join("notes.md")).is_ok())
+        .collect();
+    assert_eq!(backups.len(), 1, "the usual backup of an edited own skill");
+    revisit(&f);
+    assert_eq!(completed_reports(&f.state), 1, "once");
+}
+
+/// With a rename that works the freed folder is moved whole: what the user
+/// put into it is in the backup, not deleted.
+#[test]
+fn a_freed_folder_is_moved_whole_when_it_can_be() {
+    let f = fixture();
+    held_after(&f, purge);
+    std::fs::write(f.dir.join("mine.txt"), b"mine").unwrap();
+    revisit(&f);
     assert!(std::fs::symlink_metadata(&f.dir).is_err());
     assert_eq!(completed_reports(&f.state), 1);
-    let events = build_derived_events_blocking(vec![], &f.state);
-    assert!(
-        matches!(events.as_slice(), [SyncEvent::Install { installation_id, skill_id, .. }]
-            if *installation_id == id && skill_id == "x"),
-        "{events:?}"
-    );
-    // The wait stays until the install has run its course.
-    assert_eq!(reparse_hold::waits(db).len(), 1);
-    ManagedPathsPusher::new(&f.state)
-        .push_skill_files("x", Some("inst-x"), b"new version", &[], false)
-        .unwrap();
+    let journal = scenery_core::restore_journal::RestoreJournal::for_state(&f.state);
+    let backup = reparse_hold::held_backup_for(&journal, "x").unwrap();
+    assert_eq!(std::fs::read(backup.join("mine.txt")).unwrap(), b"mine");
     assert_eq!(
-        std::fs::read(f.dir.join("SKILL.md")).unwrap(),
-        b"new version"
-    );
-    assert!(reparse_hold::waits(db).is_empty(), "the install ended it");
-    assert_eq!(completed_reports(&f.state), 1);
-}
-
-/// A retried install that fails keeps its wait and is derived again on the
-/// next sync (the download fails here: no registry).
-#[tokio::test(flavor = "current_thread")]
-async fn a_retried_install_that_fails_keeps_its_wait_for_the_next_sync() {
-    let f = fixture();
-    let db = f.state.db_path.as_std_path();
-    held_after(&f, purge);
-    let id = refused_reinstall(&f).await;
-    reparse_hold::revisit_all(
-        db,
-        &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
-    );
-    assert_eq!(build_derived_events_blocking(vec![], &f.state).len(), 1);
-    let state = Arc::new(AppState::bootstrap_in(f.state.root_dir.clone()).unwrap());
-    let pusher = ManagedPathsPusher::new(&state);
-    assert!(
-        do_install(id, "x", "1.0.0", None, &state, NO_REGISTRY, Some(&pusher))
-            .await
-            .is_err()
-    );
-    assert!(reparse_hold::is_waiting(db, &id.to_string()), "kept");
-    assert_eq!(
-        build_derived_events_blocking(vec![], &f.state).len(),
-        1,
-        "retried on the next sync"
+        std::fs::read(backup.join("cloud.txt")).unwrap(),
+        b"in the cloud"
     );
 }
 
-/// A retried install that returned without installing (skipped: the copy
-/// here has edits not uploaded yet) ends its wait and reports that reason,
-/// not the held-folder sentence. One that installed ends it quietly.
+/// A hold never outlives the tool being installed and active again at its
+/// path, whether or not the push that wrote it got to say so (a crash): the
+/// next pass ends it, with its one completion, and moves nothing.
 #[test]
-fn a_retried_install_that_was_skipped_reports_its_own_reason() {
-    let f = fixture();
-    let db = f.state.db_path.as_std_path();
-    let w = |id: Uuid| reparse_hold::WaitingInstall {
-        installation_id: id.to_string(),
-        skill_id: "x".into(),
-        version: "2.0.0".into(),
-        slug: "x".into(),
-    };
-    let skipped = Uuid::new_v4();
-    reparse_hold::wait_install(db, &f.dir, &w(skipped));
-    assert_eq!(
-        end_waiting_install(&f.state, skipped, "x", "2.0.0"),
-        Some(WAITING_INSTALL_SKIPPED_TEXT)
-    );
-    assert_ne!(WAITING_INSTALL_SKIPPED_TEXT, HELD_FOLDER_INSTALL_ERROR_TEXT);
-    assert!(reparse_hold::waits(db).is_empty());
-    let installed = Uuid::new_v4();
-    reparse_hold::wait_install(db, &f.dir, &w(installed));
-    rusqlite::Connection::open(&f.state.db_path)
-        .unwrap()
-        .execute(
-            "UPDATE installed_skills SET active_version = '2.0.0' WHERE skill_id = 'x'",
-            [],
-        )
-        .unwrap();
-    assert_eq!(end_waiting_install(&f.state, installed, "x", "2.0.0"), None);
-    assert!(reparse_hold::waits(db).is_empty());
-    // No wait: nothing to report.
-    assert_eq!(end_waiting_install(&f.state, installed, "x", "2.0.0"), None);
-}
-
-/// A reinstall that writes over the old folder (no longer held, not moved
-/// yet) completes the removal: exactly one `skill_removal_completed`.
-#[test]
-fn a_reinstall_over_a_told_hold_reports_its_completion_once() {
+fn a_hold_on_an_active_tool_s_freed_folder_ends_with_one_completion() {
     let f = fixture();
     let db = f.state.db_path.as_std_path();
     held_after(&f, purge);
     ManagedPathsPusher::new(&f.state)
         .push_skill_files("x", Some("inst-x"), b"new version", &[], false)
         .unwrap();
+    reinstate_row(&f.state);
+    revisit(&f);
+    revisit(&f);
     assert_eq!(completed_reports(&f.state), 1);
     assert!(reparse_hold::recorded(db, &f.dir).is_none());
-    reparse_hold::revisit_all(
-        db,
-        &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
-    );
-    assert_eq!(completed_reports(&f.state), 1);
     assert_eq!(
         std::fs::read(f.dir.join("SKILL.md")).unwrap(),
-        b"new version"
+        b"new version",
+        "left where it is"
     );
+    assert_eq!(
+        count(
+            &f.state,
+            "SELECT COUNT(*) FROM managed_path_markers WHERE slug = 'x'"
+        ),
+        1,
+        "the marker row is the install's"
+    );
+}
+
+/// The same when no push wrote anything yet (the tool's row is active, the
+/// old folder is still there, no longer held).
+#[test]
+fn a_hold_on_an_active_tool_ends_without_a_push() {
+    let f = fixture();
+    held_after(&f, purge);
+    reinstate_row(&f.state);
+    revisit(&f);
+    revisit(&f);
+    assert_eq!(completed_reports(&f.state), 1);
+    assert!(reparse_hold::recorded(f.state.db_path.as_std_path(), &f.dir).is_none());
+    assert_eq!(std::fs::read(f.dir.join("SKILL.md")).unwrap(), b"original");
+}
+
+/// No hold is recorded (the user put an online-only file into an installed
+/// tool's folder): a push still never writes into it.
+#[test]
+fn a_push_never_writes_into_a_folder_that_holds_an_online_only_file() {
+    let f = fixture();
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    let err = ManagedPathsPusher::new(&f.state)
+        .push_skill_files("x", Some("inst-x"), b"new version", &[], false)
+        .unwrap_err();
+    assert!(
+        err.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>()
+            .is_some(),
+        "{err:#}"
+    );
+    assert_eq!(std::fs::read(f.dir.join("SKILL.md")).unwrap(), b"original");
 }
 
 /// A hold drift recorded (an edit, not a removal) does not answer an install
@@ -705,6 +697,9 @@ fn a_held_install_refusal_sends_one_fixed_sentence() {
     assert_eq!(body["state"], "error");
     assert_eq!(body["error_message"], HELD_FOLDER_INSTALL_ERROR_TEXT);
     assert_ne!(HELD_FOLDER_INSTALL_ERROR_TEXT, WINDOWS_INSTALL_ERROR_TEXT);
+    // Nothing retries it: the sentence says what the user does next.
+    assert!(HELD_FOLDER_INSTALL_ERROR_TEXT.ends_with("install the tool again from the portal."));
+    assert!(!HELD_FOLDER_INSTALL_ERROR_TEXT.contains("sync again"));
     for word in ["\\", "/", "Users", "home"] {
         assert!(!HELD_FOLDER_INSTALL_ERROR_TEXT.contains(word), "{word}");
     }
