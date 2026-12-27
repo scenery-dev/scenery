@@ -1,0 +1,381 @@
+[
+  {
+    "dirs": [],
+    "expected_full_tree_hash": "ac5fe7d64d497fcabed76890347ef4f326e1929c52de3fd4174e9b7adab0e8ea",
+    "expected_tree_hash": "ac5fe7d64d497fcabed76890347ef4f326e1929c52de3fd4174e9b7adab0e8ea",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      }
+    ],
+    "name": "single_skill_md"
+  },
+  {
+    "dirs": [],
+    "expected_full_tree_hash": "dbd595485ed9b964b7edf3acffba021997777f82dfea89f6ec1e2b879fc39f54",
+    "expected_tree_hash": "dbd595485ed9b964b7edf3acffba021997777f82dfea89f6ec1e2b879fc39f54",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "ZGVlcAo=",
+        "exec": false,
+        "path": "a/b/c.txt"
+      },
+      {
+        "content_b64": "c2hhbGxvdw0Kd2l0aCBjcmxmDQo=",
+        "exec": false,
+        "path": "a/d.txt"
+      },
+      {
+        "content_b64": "IyBkZWVwZXIK",
+        "exec": false,
+        "path": "a/b/e/f/g.md"
+      }
+    ],
+    "name": "nested_folders"
+  },
+  {
+    "dirs": [],
+    "expected_full_tree_hash": "7245ff20f3b6df35170fce2539cd8b6b8b89d61c0cf3e6b712998e37f8e74b4b",
+    "expected_tree_hash": "7245ff20f3b6df35170fce2539cd8b6b8b89d61c0cf3e6b712998e37f8e74b4b",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "IyEvYmluL3NoCmVjaG8gaGkK",
+        "exec": true,
+        "path": "scripts/run.sh"
+      }
+    ],
+    "name": "exec_script_with_shebang"
+  },
+  {
+    "dirs": [],
+    "expected_full_tree_hash": "affba2f33dada8ae2278b0083591a98581d7d1e3d6dd78c21a536304a2e20bee",
+    "expected_tree_hash": "affba2f33dada8ae2278b0083591a98581d7d1e3d6dd78c21a536304a2e20bee",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "ZWNobyBoaQo=",
+        "exec": true,
+        "path": "scripts/run"
+      }
+    ],
+    "name": "exec_script_without_shebang"
+  },
+  {
+    "dirs": [],
+    "expected_full_tree_hash": "9d7b25e5a5bdfb87dcbd5930d2ce28dd7d16255bc2116b7d3b007355e0dd881b",
+    "expected_tree_hash": "9d7b25e5a5bdfb87dcbd5930d2ce28dd7d16255bc2116b7d3b007355e0dd881b",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "IyEvYmluL3NoCiMgbm90IG1lYW50IHRvIHJ1bgo=",
+        "exec": false,
+        "path": "notes.sh"
+      },
+      {
+        "content_b64": "IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwpwcmludCgxKQo=",
+        "exec": true,
+        "path": "scripts/tool.py"
+      }
+    ],
+    "name": "non_exec_file_with_shebang"
+  },
+  {
+    "dirs": [
+      "empty",
+      "x/y",
+      "x/z"
+    ],
+    "expected_full_tree_hash": "373617a8903b9a77d2b8f7a3172a1971a215a2555d2737e9b94094fff4ac9dca",
+    "expected_tree_hash": "373617a8903b9a77d2b8f7a3172a1971a215a2555d2737e9b94094fff4ac9dca",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      }
+    ],
+    "name": "empty_folders"
+  },
+  {
+    "dirs": [
+      ".git/refs"
+    ],
+    "expected_full_tree_hash": "f0d599564c66ccfbf83e3ac60536134a19a54f7db4a4e4b856f6775aaa2e534d",
+    "expected_tree_hash": "ac5fe7d64d497fcabed76890347ef4f326e1929c52de3fd4174e9b7adab0e8ea",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "cmVmOiByZWZzL2hlYWRzL21haW4K",
+        "exec": false,
+        "path": ".git/HEAD"
+      },
+      {
+        "content_b64": "IyEvYmluL3NoCmV4aXQgMAo=",
+        "exec": true,
+        "path": ".git/hooks/pre-commit"
+      },
+      {
+        "content_b64": "b246IHB1c2gK",
+        "exec": false,
+        "path": ".github/workflows/ci.yml"
+      }
+    ],
+    "name": "dot_git"
+  },
+  {
+    "dirs": [],
+    "expected_full_tree_hash": "3b8c7797fbc13733f16d90d19cbe14aabf4c8dcf41527cfa887cb4a4ea1edf42",
+    "expected_tree_hash": "19eb20f280dd91911387b561c2104a0cf762958f2011622c5138937968a5d2e2",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "bW9kdWxlLmV4cG9ydHMgPSAxOwo=",
+        "exec": false,
+        "path": "node_modules/pkg/index.js"
+      },
+      {
+        "content_b64": "IyEvdXNyL2Jpbi9lbnYgbm9kZQo=",
+        "exec": true,
+        "path": "node_modules/.bin/pkg"
+      },
+      {
+        "content_b64": "cmVxdWlyZSgncGtnJyk7Cg==",
+        "exec": false,
+        "path": "index.js"
+      }
+    ],
+    "name": "node_modules"
+  },
+  {
+    "dirs": [],
+    "expected_full_tree_hash": "fc26b2300feba77afdbf2ec2f8b4dad27a402cf073ce96c61c9942419cf3ed4a",
+    "expected_tree_hash": "84a3da8b146e56aca57e11ecacccdf36093b6f9904e3645ec9d71937936f71d8",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "VE9LRU49eAo=",
+        "exec": false,
+        "path": ".env"
+      },
+      {
+        "content_b64": "VE9LRU49eQo=",
+        "exec": false,
+        "path": ".env.local"
+      },
+      {
+        "content_b64": "LS0tLS1CRUdJTi0tLS0tCg==",
+        "exec": false,
+        "path": "server.pem"
+      },
+      {
+        "content_b64": "cHJpdmF0ZQo=",
+        "exec": false,
+        "path": "keys/id_rsa"
+      },
+      {
+        "content_b64": "c3NoLXJzYSBBQUFBCg==",
+        "exec": false,
+        "path": "keys/id_rsa.pub"
+      },
+      {
+        "content_b64": "awo=",
+        "exec": false,
+        "path": "api.key"
+      }
+    ],
+    "name": "secret_named_files"
+  },
+  {
+    "dirs": [],
+    "expected_full_tree_hash": "a8b75e33d4e2ab2f102770296efb02dd57efcfc1ce95ee3193179f35107b6aaa",
+    "expected_tree_hash": "a8b75e33d4e2ab2f102770296efb02dd57efcfc1ce95ee3193179f35107b6aaa",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "Y29mZmVlCg==",
+        "exec": false,
+        "path": "café.md"
+      },
+      {
+        "content_b64": "bmlob25nbwo=",
+        "exec": false,
+        "path": "日本語/ファイル.txt"
+      },
+      {
+        "content_b64": "dW5pdAo=",
+        "exec": false,
+        "path": "Ångström.txt"
+      },
+      {
+        "content_b64": "c21pbGUK",
+        "exec": false,
+        "path": "emoji-😀.md"
+      }
+    ],
+    "name": "nfc_unicode_names"
+  },
+  {
+    "dirs": [],
+    "expected_full_tree_hash": "6d9b35abbddb12bec241731c7a8d0cfe62e64d010e9543cc4f8c9c030623449f",
+    "expected_tree_hash": "6d9b35abbddb12bec241731c7a8d0cfe62e64d010e9543cc4f8c9c030623449f",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "dXBwZXIgYgo=",
+        "exec": false,
+        "path": "B.md"
+      },
+      {
+        "content_b64": "bG93ZXIgYQo=",
+        "exec": false,
+        "path": "a.md"
+      },
+      {
+        "content_b64": "dW5kZXJzY29yZQo=",
+        "exec": false,
+        "path": "_x.md"
+      },
+      {
+        "content_b64": "dXBwZXIgYyBkaXIK",
+        "exec": false,
+        "path": "C/x.txt"
+      },
+      {
+        "content_b64": "bG93ZXIgYiBkaXIK",
+        "exec": false,
+        "path": "b/y.txt"
+      },
+      {
+        "content_b64": "YSB1bWxhdXQK",
+        "exec": false,
+        "path": "ä.md"
+      },
+      {
+        "content_b64": "ego=",
+        "exec": false,
+        "path": "z.md"
+      },
+      {
+        "content_b64": "ZGFzaAo=",
+        "exec": false,
+        "path": "a-b.md"
+      },
+      {
+        "content_b64": "ZG90Cg==",
+        "exec": false,
+        "path": "a.b.md"
+      },
+      {
+        "content_b64": "c2xhc2gK",
+        "exec": false,
+        "path": "a/b.md"
+      }
+    ],
+    "name": "byte_and_case_order"
+  },
+  {
+    "dirs": [
+      "lib/empty-sub"
+    ],
+    "expected_full_tree_hash": "284823c65f224f3c84db5bef0b2f779864255142ef06fefe37ed27aeb3a6ee84",
+    "expected_tree_hash": "e849478cc6986f504b5ca15f1b22480815d25a939e744d8f8525727cf4fb3e49",
+    "files": [
+      {
+        "content_b64": "LS0tCm5hbWU6IGRlbW8KZGVzY3JpcHRpb246IEEgZGVtbyBza2lsbC4KLS0tCgpEbyB0aGUgdGhpbmcuCg==",
+        "exec": false,
+        "path": "SKILL.md"
+      },
+      {
+        "content_b64": "AAAAAUJ1ZDE=",
+        "exec": false,
+        "path": ".DS_Store"
+      },
+      {
+        "content_b64": "c3dhcA==",
+        "exec": false,
+        "path": "draft.md.swp"
+      },
+      {
+        "content_b64": "YmFja3Vw",
+        "exec": false,
+        "path": "draft.md~"
+      },
+      {
+        "content_b64": "AHB5Yw==",
+        "exec": false,
+        "path": "__pycache__/m.cpython-312.pyc"
+      },
+      {
+        "content_b64": "AHB5Yw==",
+        "exec": false,
+        "path": "lib/m.pyc"
+      },
+      {
+        "content_b64": "e30=",
+        "exec": false,
+        "path": ".scenery-managed.json"
+      },
+      {
+        "content_b64": "ZG90IGZpbGUgYXQgcm9vdAo=",
+        "exec": false,
+        "path": ".hidden"
+      },
+      {
+        "content_b64": "ZGVmIGYoKToKICAgIHJldHVybiAxCg==",
+        "exec": false,
+        "path": "lib/m.py"
+      },
+      {
+        "content_b64": "f0VMRiBiaW5hcnktaXNoCg==",
+        "exec": true,
+        "path": "bin/tool"
+      },
+      {
+        "content_b64": "",
+        "exec": false,
+        "path": "empty.txt"
+      }
+    ],
+    "name": "noise_and_mixed"
+  }
+]

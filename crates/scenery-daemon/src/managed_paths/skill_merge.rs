@@ -222,8 +222,14 @@ fn set_exec(path: &Path, exec: bool) {
     let mode = if exec { 0o755 } else { 0o644 };
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
 }
-#[cfg(not(unix))]
-fn set_exec(_path: &Path, _exec: bool) {}
+/// Windows: the bit is a row in state.db (only where it differs from the
+/// `#!` rule). Best effort, like the Unix chmod.
+#[cfg(windows)]
+fn set_exec(path: &Path, exec: bool) {
+    if let Err(e) = scenery_core::exec_bit::set_executable(path, exec) {
+        warn!(path = %path.display(), error = %e, "merge: could not record the executable bit");
+    }
+}
 
 /// Files of `dir` (relative, `/` separated) that still hold a conflict. Only
 /// the files the merge recorded as conflicted are looked at: a text file in

@@ -2270,8 +2270,6 @@ fn atomic_write_with_mode(dest: &Path, content: &[u8], executable: bool) -> Resu
         )
         .with_context(|| format!("pusher: failed to chmod {}", tmp.display()))?;
     }
-    #[cfg(not(unix))]
-    let _ = executable;
     fs_retry::rename(&tmp, dest).with_context(|| {
         format!(
             "pusher: failed to rename {} → {}",
@@ -2279,6 +2277,17 @@ fn atomic_write_with_mode(dest: &Path, content: &[u8], executable: bool) -> Resu
             dest.display()
         )
     })?;
+    // Windows: the bit is a row in state.db keyed by the file's path (only
+    // where it differs from the `#!` rule), recorded once the file is in place.
+    #[cfg(windows)]
+    scenery_core::exec_bit::set_executable(dest, executable).with_context(|| {
+        format!(
+            "pusher: failed to record the executable bit of {}",
+            dest.display()
+        )
+    })?;
+    #[cfg(not(any(unix, windows)))]
+    let _ = executable;
     Ok(())
 }
 

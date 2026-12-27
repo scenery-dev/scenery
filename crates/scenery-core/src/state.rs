@@ -1235,6 +1235,11 @@ fn apply_schema(conn: &Connection) -> Result<()> {
     // Free mode (`scenery local`): what it did to each item.
     conn.execute_batch(SCHEMA_LOCAL_ITEMS_SQL)
         .context("failed to apply free-mode schema additions")?;
+
+    // Windows executable bits (`crate::exec_bit`). Created on every
+    // platform; only Windows reads or writes it.
+    conn.execute_batch(SCHEMA_EXEC_BITS_SQL)
+        .context("failed to apply exec-bit schema additions")?;
     Ok(())
 }
 
@@ -1747,6 +1752,14 @@ CREATE TABLE IF NOT EXISTS artifact_revocations (
     revoked_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (artifact_type, artifact_key, version)
 );
+"#;
+
+/// Executable bits of files on Windows, where the file system keeps none
+/// (`crate::exec_bit`). `path` is `path_key::stored` of the file; a row
+/// exists only where the bit differs from the `#!` rule. Never read or
+/// written on macOS and Linux.
+const SCHEMA_EXEC_BITS_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS exec_bits (path TEXT PRIMARY KEY, executable INTEGER NOT NULL);
 "#;
 
 /// Windows: create the data folder and make it owner-only (see

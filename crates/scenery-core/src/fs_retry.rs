@@ -11,6 +11,11 @@
 //! [`remove_dir`] and [`remove_dir_all`] are exactly the `std::fs` calls, with
 //! no retry and the same errors.
 //!
+//! On Windows each successful call also carries the executable bits recorded
+//! in `state.db` ([`crate::exec_bit`]): a rename moves the rows under the old
+//! path to the new one, a removal drops them. The bookkeeping never fails or
+//! undoes the file operation (a failure is logged at warn).
+//!
 //! [`remove_dir_all`] on Windows first checks the whole tree through
 //! [`crate::reparse::classify`] and refuses it when any entry is a reparse
 //! point other than a link (a cloud placeholder, a volume mount point and so
@@ -78,11 +83,14 @@ pub fn is_transient(e: &io::Error) -> bool {
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
+        crate::exec_bit::before_change(from);
         retry(
             || rename_label(from, to),
             false,
             || std::fs::rename(from, to),
-        )
+        )?;
+        crate::exec_bit::moved(from, to);
+        Ok(())
     }
     #[cfg(not(windows))]
     {
@@ -113,7 +121,10 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 pub fn remove_dir_all(p: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        remove_tree(p, &crate::reparse::classify)
+        crate::exec_bit::before_change(p);
+        remove_tree(p, &crate::reparse::classify)?;
+        crate::exec_bit::removed(p);
+        Ok(())
     }
     #[cfg(not(windows))]
     {
@@ -126,11 +137,14 @@ pub fn remove_dir_all(p: &Path) -> io::Result<()> {
 pub fn remove_file(p: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
+        crate::exec_bit::before_change(p);
         retry(
             || p.display().to_string(),
             false,
             || std::fs::remove_file(p),
-        )
+        )?;
+        crate::exec_bit::removed(p);
+        Ok(())
     }
     #[cfg(not(windows))]
     {
@@ -144,7 +158,9 @@ pub fn remove_file(p: &Path) -> io::Result<()> {
 pub fn remove_dir(p: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        retry(|| p.display().to_string(), false, || std::fs::remove_dir(p))
+        retry(|| p.display().to_string(), false, || std::fs::remove_dir(p))?;
+        crate::exec_bit::removed(p);
+        Ok(())
     }
     #[cfg(not(windows))]
     {

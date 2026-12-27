@@ -90,6 +90,42 @@ struct PackState {
     /// Refuse ANY symlink, not only one that escapes the tree (auto-manage
     /// uploads: a link cannot be shown to be safe once it leaves this machine).
     refuse_links: bool,
+    /// Windows: the executable bits recorded under the tree, read once.
+    #[cfg(windows)]
+    recorded: crate::exec_bit::Recorded,
+}
+
+/// Windows: append one member with a `/`-separated `name` and an explicit
+/// mode (folders `0o755`, files `0o755` or `0o644` from the executable bit),
+/// so the archive is the one a Unix pack of the same tree writes. A file's
+/// first bytes are read once, for the `#!` rule, and sent on in the stream.
+#[cfg(windows)]
+fn append_windows<W: std::io::Write>(
+    tar: &mut tar::Builder<W>,
+    name: &str,
+    abs: &Path,
+    meta: &std::fs::Metadata,
+    file_rel: Option<(&Path, &crate::exec_bit::Recorded)>,
+) -> Result<()> {
+    use std::io::Read;
+    let mut h = tar::Header::new_gnu();
+    h.set_metadata_in_mode(meta, tar::HeaderMode::Complete);
+    match file_rel {
+        None => {
+            h.set_mode(0o755);
+            h.set_size(0);
+            tar.append_data(&mut h, name, std::io::empty())
+        }
+        Some((rel, recorded)) => {
+            let mut f = std::fs::File::open(abs)?;
+            let mut head = Vec::with_capacity(2);
+            (&mut f).take(2).read_to_end(&mut head)?;
+            let exec = crate::skill_tree::exec_bit(meta, rel, &head, recorded);
+            h.set_mode(if exec { 0o755 } else { 0o644 });
+            tar.append_data(&mut h, name, std::io::Cursor::new(head).chain(f))
+        }
+    }
+    .with_context(|| format!("failed to pack {}", abs.display()))
 }
 
 /// Append `dir`'s tree to `tar` under `./`, safely: links are never followed
@@ -114,12 +150,22 @@ pub fn append_skill_tree_with<W: std::io::Write>(
     // upload those files. Links are archived as links (and only if they stay
     // inside the tree; see `pack_walk`).
     tar.follow_symlinks(false);
+    #[cfg(not(windows))]
     tar.append_dir(".", &root)
         .with_context(|| format!("failed to pack directory: {}", dir.display()))?;
+    #[cfg(windows)]
+    {
+        let meta = std::fs::symlink_metadata(&root)
+            .with_context(|| format!("failed to stat {}", root.display()))?;
+        append_windows(tar, ".", &root, &meta, None)?;
+    }
     let mut state = PackState {
         files: 0,
         bytes: 0,
         refuse_links,
+        #[cfg(windows)]
+        recorded: crate::exec_bit::recorded_under(dir)
+            .with_context(|| format!("reading the executable bits under {}", dir.display()))?,
     };
     pack_walk(tar, dir, &root, Path::new(""), 0, &mut state)
 }
@@ -255,8 +301,17 @@ fn pack_walk<W: std::io::Write>(
                 debug!(path = %abs.display(), "publish: excluding directory from pack");
                 continue;
             }
+            #[cfg(not(windows))]
             tar.append_dir(&archive_name, &abs)
                 .with_context(|| format!("failed to pack {}", abs.display()))?;
+            #[cfg(windows)]
+            append_windows(
+                tar,
+                &crate::path_key::rel_slash(&child_rel),
+                &abs,
+                &meta,
+                None,
+            )?;
             pack_walk(tar, top, root, &child_rel, depth + 1, state)?;
         } else if ft.is_file() {
             if is_excluded_file(&name_str) {
@@ -271,8 +326,17 @@ fn pack_walk<W: std::io::Write>(
                     format!("skill exceeds the upload cap ({MAX_PACK_FILES} files / {MAX_PACK_BYTES} bytes)"),
                 ));
             }
+            #[cfg(not(windows))]
             tar.append_path_with_name(&abs, &archive_name)
                 .with_context(|| format!("failed to pack {}", abs.display()))?;
+            #[cfg(windows)]
+            append_windows(
+                tar,
+                &crate::path_key::rel_slash(&child_rel),
+                &abs,
+                &meta,
+                Some((&child_rel, &state.recorded)),
+            )?;
         } else {
             warn!(path = %abs.display(), "publish: skipping special file (FIFO/socket/device)");
         }
@@ -303,24 +367,23 @@ pub struct TreeFile {
 /// skips FIFOs/sockets/devices (reading a FIFO blocks forever), and caps file
 /// count, total bytes and depth. Best-effort: an unreadable file is skipped.
 /// Sorted, so the result is deterministic.
+///
+/// The executable bit is [`crate::exec_bit::is_executable`]'s answer (Unix:
+/// the mode; Windows: the rows under `root`, read once, else the `#!` rule
+/// on the bytes already read).
 pub fn collect_tree_files(root: &Path) -> Vec<TreeFile> {
     let mut out = Vec::new();
     let mut bytes = 0u64;
-    collect_tree_files_inner(root, root, &mut out, 0, &mut bytes);
+    let recorded = crate::exec_bit::recorded_under(root).unwrap_or_else(|e| {
+        warn!(
+            dir = %root.display(),
+            error = %e,
+            "skill tree: could not read the recorded executable bits; using the #! rule"
+        );
+        crate::exec_bit::Recorded::default()
+    });
+    collect_tree_files_inner(root, root, &mut out, 0, &mut bytes, &recorded);
     out
-}
-
-fn is_executable(meta: &std::fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o100 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        false
-    }
 }
 
 fn collect_tree_files_inner(
@@ -329,6 +392,7 @@ fn collect_tree_files_inner(
     out: &mut Vec<TreeFile>,
     depth: usize,
     bytes: &mut u64,
+    recorded: &crate::exec_bit::Recorded,
 ) {
     if depth > MAX_PACK_DEPTH {
         warn!(dir = %dir.display(), "skill tree: nesting too deep, not descending");
@@ -377,14 +441,15 @@ fn collect_tree_files_inner(
             };
             if let Ok(data) = std::fs::read(&path) {
                 *bytes += data.len() as u64;
+                let executable = crate::skill_tree::exec_bit(&meta, rel, &data, recorded);
                 out.push(TreeFile {
                     rel: parts.join("/"),
                     bytes: data,
-                    executable: is_executable(&meta),
+                    executable,
                 });
             }
         } else if ft.is_dir() {
-            collect_tree_files_inner(root, &path, out, depth + 1, bytes);
+            collect_tree_files_inner(root, &path, out, depth + 1, bytes, recorded);
         } else if ft.is_symlink() {
             debug!(path = %path.display(), "skill tree: skipping symlink");
         } else {

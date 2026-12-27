@@ -697,8 +697,6 @@ fn state_with_skill_marker(
     (state, skill_dir)
 }
 
-// Windows: paths come out with backslash separators (Files plan).
-#[cfg(unix)]
 /// `restore_canonical` used to `remove_dir_all` the drifted (user-edited)
 /// skill with no copy. It must back the tree up through the restore journal
 /// first, and the journal entry must be `managed` so uninstall never puts a
@@ -719,7 +717,7 @@ fn restore_canonical_backs_up_the_local_tree_before_removing_it() {
     assert_eq!(e.source, JournalSource::Managed);
     assert_eq!(e.target_path, skill_dir.to_string_lossy());
     let backup = std::path::PathBuf::from(e.backup_path.clone().unwrap());
-    assert!(backup.to_string_lossy().contains("/drift/hello"));
+    assert!(backup.ends_with(std::path::Path::new("drift").join("hello")));
     assert_eq!(
         fs::read(backup.join("SKILL.md")).unwrap(),
         b"my local edits"

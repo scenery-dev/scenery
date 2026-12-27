@@ -627,3 +627,100 @@ fn unpack_refuses_a_destination_that_is_a_non_link_reparse_point() {
     assert!(matches!(err, RepoUnpackError::Unsafe(_)), "{err}");
     assert_nothing_written(&dest);
 }
+
+/// The Unix-generated vector for SKILL.md plus `scripts/run` (mode 0o755, no `#!`).
+#[cfg(windows)]
+fn exec_without_shebang_vector() -> (Vec<u8>, Vec<u8>, String) {
+    use base64::Engine;
+    let all: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/tree_hash/vectors.json")).unwrap();
+    let v = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "exec_script_without_shebang")
+        .unwrap();
+    let body = |p: &str| {
+        let f = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == p)
+            .unwrap();
+        assert_eq!(f["exec"], serde_json::Value::Bool(p == "scripts/run"));
+        base64::engine::general_purpose::STANDARD
+            .decode(f["content_b64"].as_str().unwrap())
+            .unwrap()
+    };
+    (
+        body("SKILL.md"),
+        body("scripts/run"),
+        v["expected_tree_hash"].as_str().unwrap().to_string(),
+    )
+}
+
+#[cfg(windows)]
+fn unpack_the_vector(env: &crate::exec_bit::tests::Env) -> std::path::PathBuf {
+    let (skill_md, run, _) = exec_without_shebang_vector();
+    let work = Utf8PathBuf::from_path_buf(env.home.path().join("work")).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let archive = tar_with(&work, |b| {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(run.len() as u64);
+        h.set_mode(0o755);
+        h.set_cksum();
+        b.append_data(&mut h, "scripts/run", run.as_slice())
+            .unwrap();
+        add_file(b, "SKILL.md", &skill_md);
+    });
+    let dest = work.join("dest");
+    unpack_cskill_archive(&archive, &dest).unwrap();
+    dest.into_std_path_buf()
+}
+
+#[cfg(windows)]
+#[test]
+fn unpacked_skill_rehashes_to_the_registry_hash() {
+    let env = crate::exec_bit::tests::Env::new(true);
+    let dest = unpack_the_vector(&env);
+    let (_, _, expected) = exec_without_shebang_vector();
+    assert_eq!(
+        crate::skill_tree::survey(&dest).unwrap().tree_hash,
+        expected
+    );
+    let run = dest.join("scripts").join("run");
+    assert!(crate::exec_bit::is_executable(
+        &run,
+        &fs::symlink_metadata(&run).unwrap()
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn repack_carries_the_recorded_bits() {
+    let env = crate::exec_bit::tests::Env::new(true);
+    let dest = unpack_the_vector(&env);
+    let gz = crate::pack::pack_dir_to_tar_gz(&dest).unwrap();
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(gz.as_slice()));
+    let mut members: Vec<(Vec<u8>, u32)> = ar
+        .entries()
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (e.path_bytes().into_owned(), e.header().mode().unwrap())
+        })
+        .collect();
+    members.sort();
+    for (name, _) in &members {
+        assert!(!name.contains(&b'\\'), "a member path holds '\\': {name:?}");
+    }
+    let mode_of = |n: &str| {
+        members
+            .iter()
+            .find(|(m, _)| m.as_slice() == n.as_bytes())
+            .unwrap_or_else(|| panic!("no member {n}: {members:?}"))
+            .1
+    };
+    assert_eq!(mode_of("scripts/run") & 0o777, 0o755);
+    assert_eq!(mode_of("SKILL.md") & 0o777, 0o644);
+}

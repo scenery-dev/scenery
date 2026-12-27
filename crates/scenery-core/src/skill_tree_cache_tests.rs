@@ -66,10 +66,11 @@ fn edit_with_restored_mtime_is_still_seen() {
     }
 }
 
-// Windows: relative paths come back with backslash separators, not '/' (Files plan).
-#[cfg(unix)]
 #[test]
 fn added_file_new_secret_and_exec_bit_are_seen() {
+    // Windows keeps the bit in state.db: a fake home with one.
+    #[cfg(windows)]
+    let _env = crate::exec_bit::tests::Env::new(true);
     let tmp = tempfile::tempdir().unwrap();
     skill(tmp.path());
     let cache = TreeCache::new(Duration::ZERO);
@@ -93,6 +94,13 @@ fn added_file_new_secret_and_exec_bit_are_seen() {
         tick();
         let p = tmp.path().join("references/a.md");
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(cache.survey(tmp.path()).unwrap().tree_hash, h1);
+    }
+    #[cfg(windows)]
+    {
+        tick();
+        let p = tmp.path().join("references/a.md");
+        crate::exec_bit::set_executable(&p, true).unwrap();
         assert_ne!(cache.survey(tmp.path()).unwrap().tree_hash, h1);
     }
 }

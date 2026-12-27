@@ -91,6 +91,10 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace --lib --locked -- --test-threads=1
 
+      # The tree hash pinned from Unix (vectors generated once on macOS).
+      - name: Tree hash golden vectors
+        run: cargo test -p scenery-core --test tree_hash_golden --locked
+
       - name: scan.sh tests
         run: sh scripts/test_scan_sh.sh
 
@@ -134,6 +138,10 @@ jobs:
 
       - name: Unit tests
         run: cargo test --workspace --lib --locked -- --test-threads=1
+
+      # The same tree hashes as Unix, byte for byte.
+      - name: Tree hash golden vectors
+        run: cargo test -p scenery-core --test tree_hash_golden --locked
 
       - name: Unfinished Windows paths refuse
         run: cargo test -p scenery-cli --locked --test windows_not_ready -- --test-threads=1

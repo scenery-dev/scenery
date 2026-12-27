@@ -117,7 +117,17 @@ pub fn copy_tree(src: &Path, dest: &Path) -> Result<CopyStats> {
 }
 
 /// [`copy_tree`] with explicit caps.
+///
+/// Windows: after a successful copy the executable bits recorded under `src`
+/// are recorded under `dest` too ([`crate::exec_bit::copied`]; a no-op on
+/// macOS and Linux, where the mode travels with the file).
 pub fn copy_tree_with(src: &Path, dest: &Path, limits: &CopyLimits) -> Result<CopyStats> {
+    let stats = copy_tree_inner(src, dest, limits)?;
+    crate::exec_bit::copied(src, dest);
+    Ok(stats)
+}
+
+fn copy_tree_inner(src: &Path, dest: &Path, limits: &CopyLimits) -> Result<CopyStats> {
     let mut c = Copier {
         #[cfg(windows)]
         root: src,

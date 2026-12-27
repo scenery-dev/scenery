@@ -17,6 +17,9 @@
 //! `__pycache__`) contribute their own metadata but are not walked, mirroring
 //! [`skill_tree::survey`].
 //!
+//! On Windows the executable bits recorded under the tree
+//! ([`crate::exec_bit`]) are stamped too, since they live in `state.db`.
+//!
 //! Any content write, rename, chmod, link retarget, add or delete changes a
 //! stamped field: the kernel updates ctime on every one of them, and ctime
 //! cannot be set from userspace, so even a tool that restores mtime is seen.
@@ -278,6 +281,14 @@ pub(crate) fn stamp(dir: &Path) -> Option<([u8; 32], Option<SystemTime>)> {
     let root_meta = fs::metadata(dir).ok()?;
     walker.add("", &root_meta);
     walker.walk(dir, Path::new(""), 0).ok()?;
+    // Windows: a recorded executable bit is not in the file's metadata, so
+    // the rows under the tree are part of its stamp (one query).
+    #[cfg(windows)]
+    for (rel, exec) in crate::exec_bit::recorded_under(dir).ok()?.entries() {
+        walker.hasher.update(b"x\0");
+        walker.hasher.update(rel.as_bytes());
+        walker.hasher.update([0, u8::from(exec)]);
+    }
     Some((walker.hasher.finalize().into(), walker.newest))
 }
 

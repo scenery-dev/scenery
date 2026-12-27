@@ -183,11 +183,6 @@ fn make_executable(file: &fs::File) -> Result<()> {
         .context("failed to set the executable bit")
 }
 
-#[cfg(not(unix))]
-fn make_executable(_file: &fs::File) -> Result<()> {
-    Ok(())
-}
-
 /// Write one regular file under `dest`, counting bytes actually written.
 /// `executable` is the archive entry's owner-execute bit: scripts must still
 /// be runnable after install.
@@ -242,8 +237,21 @@ fn write_file<R: Read>(
         out.write_all(&buf[..n])
             .context("error writing archive entry")?;
     }
+    #[cfg(unix)]
     if executable {
         make_executable(&out)?;
+    }
+    // Windows: the bit is recorded by path in state.db (a row only when it
+    // differs from the `#!` rule), so a rehash gives the registry's hash.
+    #[cfg(windows)]
+    {
+        drop(out);
+        crate::exec_bit::set_executable(&target, executable).with_context(|| {
+            format!(
+                "failed to record the executable bit of {}",
+                target.display()
+            )
+        })?;
     }
     Ok(())
 }

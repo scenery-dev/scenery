@@ -129,11 +129,16 @@ fn survey_with(dir: &Path, full: bool) -> Result<TreeSurvey> {
     let mut entries: Vec<String> = Vec::new();
     let mut files = 0usize;
     let mut bytes = 0u64;
+    // Windows: the recorded executable bits under `dir`, read in one query
+    // (always empty on Unix, where the bit is the file's mode).
+    let recorded = crate::exec_bit::recorded_under(dir)
+        .with_context(|| format!("reading the executable bits under {}", dir.display()))?;
     walk(
         dir,
         Path::new(""),
         0,
         full,
+        &recorded,
         &mut out,
         &mut entries,
         &mut files,
@@ -186,16 +191,29 @@ pub fn is_secret_file_name(name: &str) -> bool {
     SSH_KEYS.iter().any(|k| n.starts_with(k)) && !n.ends_with(".pub")
 }
 
-fn exec_bit(meta: &fs::Metadata) -> bool {
+/// The executable bit hashed for a file: [`crate::exec_bit::is_executable`],
+/// answered from what the walk already has. Unix: the owner-execute bit of
+/// the mode, as always. Windows: the row recorded for `rel` (read once for
+/// the whole walk), else the `#!` rule on `head`, the first bytes of the
+/// read that hashed the file (no second open).
+pub(crate) fn exec_bit(
+    meta: &fs::Metadata,
+    rel: &Path,
+    head: &[u8],
+    recorded: &crate::exec_bit::Recorded,
+) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let _ = (rel, head, recorded);
         meta.permissions().mode() & 0o100 != 0
     }
     #[cfg(not(unix))]
     {
         let _ = meta;
-        false
+        recorded
+            .get(rel)
+            .unwrap_or_else(|| crate::exec_bit::shebang(head))
     }
 }
 
@@ -297,20 +315,26 @@ pub(crate) mod tests_seam {
     }
 }
 
-fn sha256_file(path: &Path) -> Result<String> {
+/// The file's SHA-256 and its first two bytes (for the `#!` rule).
+fn sha256_file(path: &Path) -> Result<(String, Vec<u8>)> {
     #[cfg(test)]
     tests_seam::note_open(path);
     let mut f = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut h = Sha256::new();
     let mut buf = [0u8; 16 * 1024];
+    let mut head = Vec::with_capacity(2);
     loop {
         let n = f.read(&mut buf)?;
         if n == 0 {
             break;
         }
+        if head.len() < 2 {
+            let take = (2 - head.len()).min(n);
+            head.extend_from_slice(&buf[..take]);
+        }
         h.update(&buf[..n]);
     }
-    Ok(hex::encode(h.finalize()))
+    Ok((hex::encode(h.finalize()), head))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -319,6 +343,7 @@ fn walk(
     rel: &Path,
     depth: usize,
     full: bool,
+    recorded: &crate::exec_bit::Recorded,
     out: &mut TreeSurvey,
     entries: &mut Vec<String>,
     files: &mut usize,
@@ -339,7 +364,8 @@ fn walk(
     for name in names {
         let name_str = name.to_string_lossy().to_string();
         let child_rel = rel.join(&name);
-        let rel_str = child_rel.to_string_lossy().to_string();
+        // `/`-joined on every platform (Unix: the same text as before).
+        let rel_str = crate::path_key::rel_slash(&child_rel);
         let abs = root.join(&child_rel);
         let meta = fs::symlink_metadata(&abs).with_context(|| format!("stat {}", abs.display()))?;
         let ft = meta.file_type();
@@ -389,6 +415,7 @@ fn walk(
                 &child_rel,
                 depth + 1,
                 full,
+                recorded,
                 out,
                 entries,
                 files,
@@ -417,8 +444,9 @@ fn walk(
             );
             out.files += 1;
             out.bytes = *bytes;
-            let h = sha256_file(&abs)?;
-            entries.push(format!("f\0{rel_str}\0{}\0{h}", u8::from(exec_bit(&meta))));
+            let (h, head) = sha256_file(&abs)?;
+            let exec = exec_bit(&meta, &child_rel, &head, recorded);
+            entries.push(format!("f\0{rel_str}\0{}\0{h}", u8::from(exec)));
         }
         // FIFOs, sockets and devices are ignored, as everywhere else.
     }
@@ -602,7 +630,7 @@ fn scan_dir(root: &Path, rel: &Path, depth: usize, hits: &mut Vec<String>) -> Re
             }
             if let Ok(text) = std::str::from_utf8(&data) {
                 if text_has_secret(text) {
-                    hits.push(child_rel.to_string_lossy().to_string());
+                    hits.push(crate::path_key::rel_slash(&child_rel));
                 }
             }
         }
@@ -669,6 +697,19 @@ mod tests {
             fs::set_permissions(tmp.path().join("run.sh"), fs::Permissions::from_mode(0o755))
                 .unwrap();
             assert_ne!(a, survey(tmp.path()).unwrap().tree_hash);
+        }
+        #[cfg(windows)]
+        {
+            let env = crate::exec_bit::tests::Env::new(true);
+            let dir = env.home.path().join("skill");
+            fs::create_dir_all(&dir).unwrap();
+            skill(&dir);
+            fs::write(dir.join("run"), "echo hi").unwrap();
+            let a = survey(&dir).unwrap().tree_hash;
+            crate::exec_bit::set_executable(&dir.join("run"), true).unwrap();
+            assert_ne!(a, survey(&dir).unwrap().tree_hash);
+            crate::exec_bit::set_executable(&dir.join("run"), false).unwrap();
+            assert_eq!(a, survey(&dir).unwrap().tree_hash);
         }
     }
 
@@ -748,16 +789,19 @@ mod tests {
             "d\0references".into(),
             format!(
                 "f\0{}\0{}\0{}",
-                Path::new("references").join("x.md").to_string_lossy(),
+                "references/x.md",
                 0,
-                sha256_file(&tmp.path().join("references/x.md")).unwrap()
+                sha256_file(&tmp.path().join("references/x.md")).unwrap().0
             ),
             format!(
                 "f\0SKILL.md\0{}\0{}",
                 u8::from(exec_bit(
-                    &fs::metadata(tmp.path().join("SKILL.md")).unwrap()
+                    &fs::metadata(tmp.path().join("SKILL.md")).unwrap(),
+                    Path::new("SKILL.md"),
+                    b"--",
+                    &crate::exec_bit::Recorded::default(),
                 )),
-                sha256_file(&tmp.path().join("SKILL.md")).unwrap()
+                sha256_file(&tmp.path().join("SKILL.md")).unwrap().0
             ),
             format!("r\0cloud.md\0reparse:{tag:08x}"),
         ];
