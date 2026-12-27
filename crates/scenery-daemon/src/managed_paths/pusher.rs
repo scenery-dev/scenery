@@ -1007,10 +1007,11 @@ impl ManagedPathsPusher {
         // may hold user edits.
         let link_path = resolve_claude_link_dir()?.join(slug);
         let mut outcome = PushOutcome::default();
-        match super::links::link_dir(
+        match super::links::link_dir_recorded(
             &skill_dir,
             &link_path,
             self.owns_link_copy(&skill_dir, &link_path),
+            self.db_path.as_std_path(),
         ) {
             Ok(mode) => {
                 self.note_link_mode(&skill_dir, &link_path, mode);
@@ -1040,10 +1041,11 @@ impl ManagedPathsPusher {
         // `~/.gemini/config/skills`. Alias there too when Antigravity is
         // installed. Best-effort: a failure never fails the push.
         if let Some(dir) = antigravity_skills_link_dir() {
-            match super::links::link_dir(
+            match super::links::link_dir_recorded(
                 &skill_dir,
                 &dir.join(slug),
                 self.owns_link_copy(&skill_dir, &dir.join(slug)),
+                self.db_path.as_std_path(),
             ) {
                 Ok(mode) => {
                     self.note_link_mode(&skill_dir, &dir.join(slug), mode);
@@ -1255,7 +1257,11 @@ impl ManagedPathsPusher {
         // link to deleted content.
         let link_path = resolve_claude_link_dir()?.join(slug);
         let link_present = link_path.symlink_metadata().is_ok();
-        match super::links::unlink_dir(&link_path, self.owns_link_copy(&skill_dir, &link_path)) {
+        match super::links::unlink_dir_recorded(
+            &link_path,
+            self.owns_link_copy(&skill_dir, &link_path),
+            self.db_path.as_std_path(),
+        ) {
             Ok(()) => {
                 self.forget_link_copy(&link_path);
                 removed |= link_present
@@ -1266,7 +1272,11 @@ impl ManagedPathsPusher {
         if let Some(dir) = antigravity_skills_link_dir() {
             let alias = dir.join(slug);
             let present = alias.symlink_metadata().is_ok();
-            match super::links::unlink_dir(&alias, self.owns_link_copy(&skill_dir, &alias)) {
+            match super::links::unlink_dir_recorded(
+                &alias,
+                self.owns_link_copy(&skill_dir, &alias),
+                self.db_path.as_std_path(),
+            ) {
                 Ok(()) => {
                     self.forget_link_copy(&alias);
                     removed |= present

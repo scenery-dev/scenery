@@ -1361,8 +1361,11 @@ fn remove_path_for(marker: &ManagedPathMarker) -> Result<()> {
 /// 1. A link resolving to canonical.
 /// 2. Absent — a surfacing failure the pusher heals on the next reconcile,
 ///    not tampering.
-/// 3. A **real directory** whose whole tree hashes like canonical's
-///    (`skill_tree::survey`, the hash drift and uploads use) — the
+/// 3. A **real directory** whose surveyed tree hashes like canonical's
+///    (`skill_tree::survey`, the hash drift and uploads use; accepted: it
+///    leaves out dot-directories, `node_modules`, noise, secret-named files
+///    such as `.env` and the sidecar, so an edit only there is not drift
+///    here, though `links::link_dir` still sees it and backs it up) — the
 ///    legitimate `LinkMode::Copy` steady state where no link can be made.
 ///    `link_dir` deliberately leaves this alone rather than converting it on
 ///    every run (see `links::link_dir`), so drift must recognise it as
@@ -1373,18 +1376,18 @@ fn remove_path_for(marker: &ManagedPathMarker) -> Result<()> {
 /// costs `SKILL.md`'s memoised hash (one `stat` when unchanged), then
 /// `skill_tree_cache::survey_cached` of the copy and of canonical: each a
 /// metadata-only stamp walk, with the content read and hashed only when the
-/// stamp changed. Canonical's survey was already memoised by `classify` in
-/// the same cycle. So N unchanged copies cost 2N stamp walks per cycle, held
+/// stamp changed. Canonical is also stamped by `classify` in the same cycle.
+/// So N unchanged copies cost 3N stamp walks per cycle (2N more than links), held
 /// in the daemon's process-wide tree cache (`skill_tree_cache::global`,
 /// at most 1024 folders).
 ///
 /// Only a real directory whose tree differs from canonical's (or cannot be
 /// read) returns `false`, reported as `link_replaced`; drift never replaces
 /// it. The next `push_skill` (every push and every daemon start) replaces it
-/// through `links::link_dir`, which backs up whatever is there first, so an
-/// edit to a copy is never lost. A copy that differs because canonical was
-/// just updated is re-copied in that same push, right after canonical is
-/// written, and backed up the same way.
+/// through `links::link_dir_recorded`, which backs up anything that is not
+/// exactly the copy it last wrote (full-tree hash record), so an edit to a
+/// copy is never lost, and an unedited copy replaced after a canonical
+/// update takes no backup slot.
 pub fn check_link_integrity(slug: &str, expected_hash: &str) -> Result<bool> {
     let (Some(canonical_root), Some(link_root)) = (
         super::paths::agents_skills_dir(),

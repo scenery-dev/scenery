@@ -174,7 +174,12 @@ fn relink_if_claude_source(state: &AppState, slug: &str, source: &Path) {
     let copy_is_ours = rusqlite::Connection::open(&state.db_path)
         .map(|c| super::marker::db_owns_link_copy(&c, &canonical, &link))
         .unwrap_or(false);
-    match super::links::link_dir(&canonical, &link, copy_is_ours) {
+    match super::links::link_dir_recorded(
+        &canonical,
+        &link,
+        copy_is_ours,
+        state.db_path.as_std_path(),
+    ) {
         Ok(mode) => {
             if let Ok(conn) = rusqlite::Connection::open(&state.db_path) {
                 match mode {

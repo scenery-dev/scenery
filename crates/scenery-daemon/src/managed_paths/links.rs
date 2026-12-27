@@ -59,6 +59,36 @@ pub enum LinkMode {
 /// touch a real directory that is not ours — that is user content, and so is
 /// one the DB cannot vouch for (a legacy install with no row).
 pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Result<LinkMode> {
+    link_dir_in(canonical, link_path, copy_is_ours, None)
+}
+
+/// [`link_dir`] that also keeps the copy-hash record in `db`'s `sync_state`
+/// (key `link_copy_hash:<stored link path>`): when it leaves or writes a
+/// copy it records the copy's full-tree hash ([`skill_tree::survey_full`]),
+/// and when it makes a link it drops the record. Before a copy is replaced,
+/// one whose full-tree hash still equals the record is unedited (it is what
+/// Scenery wrote, reproducible from canonical) and is removed without taking
+/// a backup slot; anything else is backed up as always. A record that is
+/// missing, stale or unreadable can only cost an extra backup, never an
+/// edit: the comparison is on the folder's current content, so any edit
+/// makes it differ.
+///
+/// [`skill_tree::survey_full`]: scenery_core::skill_tree::survey_full
+pub fn link_dir_recorded(
+    canonical: &Path,
+    link_path: &Path,
+    copy_is_ours: bool,
+    db: &Path,
+) -> Result<LinkMode> {
+    link_dir_in(canonical, link_path, copy_is_ours, Some(db))
+}
+
+fn link_dir_in(
+    canonical: &Path,
+    link_path: &Path,
+    copy_is_ours: bool,
+    db: Option<&Path>,
+) -> Result<LinkMode> {
     if !canonical.is_dir() {
         bail!(
             "links: canonical dir does not exist: {}",
@@ -68,6 +98,10 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
 
     if links::is_link(link_path) {
         if link_is_intact(canonical, link_path)? {
+            // Link mode: no tree work, no record (only a stale one dropped).
+            if let Some(db) = db {
+                forget_copy_hash(db, link_path);
+            }
             return Ok(LinkMode::Link);
         }
         links::remove_link(link_path).with_context(|| {
@@ -103,6 +137,12 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
         // persist past a content change. What we skip is converting a copy
         // whose content is already correct — which costs nothing.
         if dirs_identical(canonical, link_path) {
+            // Byte-identical to canonical, so reproducible: (re)record it, so
+            // a copy made before the record existed, or a stale record,
+            // stops costing a backup.
+            if let Some(db) = db {
+                record_copy_hash(db, link_path);
+            }
             return Ok(LinkMode::Copy);
         }
         // Diverged. Back it up, then remove it and re-materialise below so the
@@ -115,7 +155,11 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
         // this codebase has a ledger behind it (the migrator backs up before
         // each takeover, `push_skill` journals its own push); this one now
         // does as well.
-        backup_and_remove(link_path)?;
+        let unedited = db.and_then(|db| recorded_copy_hash(db, link_path));
+        backup_and_remove(link_path, unedited.as_deref())?;
+        if let Some(db) = db {
+            forget_copy_hash(db, link_path);
+        }
     }
 
     if let Some(parent) = link_path.parent() {
@@ -124,7 +168,7 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
         })?;
     }
 
-    match links::create_dir_link(canonical, link_path) {
+    match make_link(canonical, link_path) {
         Ok(()) => Ok(LinkMode::Link),
         Err(e) => {
             tracing::warn!(
@@ -133,8 +177,93 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
                 "links: no link could be made, falling back to copy"
             );
             copy_tree(canonical, link_path)?;
+            if let Some(db) = db {
+                record_copy_hash(db, link_path);
+            }
             Ok(LinkMode::Copy)
         }
+    }
+}
+
+/// [`links::create_dir_link`], or (tests) a failure on a thread that asked
+/// for copy mode.
+fn make_link(canonical: &Path, link_path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if NO_LINKS.with(|f| f.get()) {
+        return Err(std::io::Error::other("no link can be made (test)"));
+    }
+    links::create_dir_link(canonical, link_path)
+}
+
+// ── Copy-hash record ──────────────────────────────────────────────────────────
+
+/// `sync_state` key of the copy-hash record for one client path.
+fn copy_hash_key(link_path: &Path) -> String {
+    format!(
+        "link_copy_hash:{}",
+        scenery_core::path_key::stored(link_path)
+    )
+}
+
+/// The full-tree hash of the folder at `p`, `None` when it cannot be read.
+fn full_tree_hash(p: &Path) -> Option<String> {
+    scenery_core::skill_tree::survey_full(p)
+        .ok()
+        .map(|s| s.tree_hash)
+}
+
+/// `state.db` opened read-write, never created.
+fn open_db(db: &Path) -> Option<rusqlite::Connection> {
+    let conn =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .ok()?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+    Some(conn)
+}
+
+/// The recorded hash of the copy Scenery last wrote at `link_path`.
+fn recorded_copy_hash(db: &Path, link_path: &Path) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    open_db(db)?
+        .query_row(
+            "SELECT value FROM sync_state WHERE key = ?1",
+            [copy_hash_key(link_path)],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// Record the full-tree hash of the copy now at `link_path`. A failure only
+/// means the next replacement takes a backup.
+fn record_copy_hash(db: &Path, link_path: &Path) {
+    let Some(hash) = full_tree_hash(link_path) else {
+        forget_copy_hash(db, link_path);
+        return;
+    };
+    let done = open_db(db).is_some_and(|c| {
+        c.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [copy_hash_key(link_path), hash],
+        )
+        .is_ok()
+    });
+    if !done {
+        tracing::warn!(
+            "links: could not record the hash of a copy; its next replacement is backed up"
+        );
+    }
+}
+
+/// Drop the copy-hash record for `link_path`.
+fn forget_copy_hash(db: &Path, link_path: &Path) {
+    if let Some(c) = open_db(db) {
+        let _ = c.execute(
+            "DELETE FROM sync_state WHERE key = ?1",
+            [copy_hash_key(link_path)],
+        );
     }
 }
 
@@ -156,8 +285,30 @@ pub fn link_dir(canonical: &Path, link_path: &Path, copy_is_ours: bool) -> Resul
 /// carries the marker too). So it goes through [`backup_and_remove`] like
 /// every other destructive step on this path, not `remove_dir_all`.
 ///
+#[cfg(test)]
+thread_local! {
+    static NO_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: on this thread, no link can be made (copy mode).
+#[cfg(test)]
+pub(crate) fn no_links_on_this_thread(on: bool) {
+    NO_LINKS.with(|f| f.set(on));
+}
+
 /// A symlink is unlinked outright: removing a link destroys no data.
 pub fn unlink_dir(link_path: &Path, copy_is_ours: bool) -> Result<()> {
+    unlink_dir_in(link_path, copy_is_ours, None)
+}
+
+/// [`unlink_dir`] that also drops the copy-hash record ([`link_dir_recorded`])
+/// once the path is gone. A copy is still always backed up here: its
+/// canonical is usually being removed with it, so nothing could reproduce it.
+pub fn unlink_dir_recorded(link_path: &Path, copy_is_ours: bool, db: &Path) -> Result<()> {
+    unlink_dir_in(link_path, copy_is_ours, Some(db))
+}
+
+fn unlink_dir_in(link_path: &Path, copy_is_ours: bool, db: Option<&Path>) -> Result<()> {
     if links::is_link(link_path) {
         links::remove_link(link_path)
             .with_context(|| format!("links: failed to remove link: {}", link_path.display()))?;
@@ -169,7 +320,10 @@ pub fn unlink_dir(link_path: &Path, copy_is_ours: bool) -> Result<()> {
                 link_path.display()
             );
         }
-        backup_and_remove(link_path)?;
+        backup_and_remove(link_path, None)?;
+    }
+    if let Some(db) = db {
+        forget_copy_hash(db, link_path);
     }
     Ok(())
 }
@@ -329,8 +483,17 @@ fn read_full(f: &mut fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
 /// user content, and re-materialising a link's stale copy over the canonical
 /// directory is not that. The copy is here to be recoverable by hand.
 ///
-/// After each new backup the backups of this name are pruned to the newest
-/// three ([`prune_link_backups`]); a failure to prune is only logged.
+/// After each new backup the backups of this name are pruned to three
+/// ([`prune_link_backups`]), always keeping the one just written; a failure
+/// to prune is only logged.
+///
+/// `unedited`: the full-tree hash Scenery recorded for the copy it wrote here
+/// ([`link_dir_recorded`]). When the folder still hashes to it, it holds
+/// nothing of the user's, so no backup is kept: on the rename path the moved
+/// folder is hashed (so nothing can change between the check and the
+/// removal) and then removed; on the copy path the folder is hashed and
+/// removed in place. Removal goes through `fs_retry::remove_dir_all`; a tree
+/// it refuses stays a backup (rename path) or fails the call (copy path).
 ///
 /// Prefers a rename (cheap, atomic within a filesystem) and falls back to a
 /// recursive copy on **any** rename error — not only `EXDEV`. Crossing a
@@ -341,7 +504,7 @@ fn read_full(f: &mut fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
 /// succeeds the error propagates and the caller must NOT delete: an
 /// unrecoverable removal is worse than a failed relink, which leaves Claude
 /// Code pointed at the pre-existing directory.
-fn backup_and_remove(dir: &Path) -> Result<()> {
+fn backup_and_remove(dir: &Path, unedited: Option<&str>) -> Result<()> {
     let name = dir
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("links: path has no final component: {}", dir.display()))?;
@@ -370,14 +533,32 @@ fn backup_and_remove(dir: &Path) -> Result<()> {
 
     let dest = backup_root.join(name);
 
+    let is_unedited = |p: &Path| unedited.is_some_and(|h| full_tree_hash(p).as_deref() == Some(h));
+
     match fs_retry::rename(dir, &dest) {
         Ok(()) => {
+            if is_unedited(&dest) {
+                match fs_retry::remove_dir_all(&dest) {
+                    Ok(()) => {
+                        drop_empty_run(&backup_root);
+                        tracing::debug!(
+                            path = %dir.display(),
+                            "links: removed an unedited copy without a backup"
+                        );
+                        return Ok(());
+                    }
+                    Err(e) => tracing::debug!(
+                        error = %e,
+                        "links: an unedited copy could not be removed; kept as a backup"
+                    ),
+                }
+            }
             tracing::info!(
                 from = %dir.display(),
                 to = %dest.display(),
                 "links: backed up pre-existing managed dir before relinking"
             );
-            prune_after_backup(&home, name);
+            prune_after_backup(&home, name, &ts);
             return Ok(());
         }
         Err(e) => {
@@ -386,6 +567,17 @@ fn backup_and_remove(dir: &Path) -> Result<()> {
                 "links: rename into backup failed, falling back to copy"
             );
         }
+    }
+
+    if is_unedited(dir) {
+        drop_empty_run(&backup_root);
+        fs_retry::remove_dir_all(dir).with_context(|| {
+            format!(
+                "links: failed to remove an unedited copy: {}",
+                dir.display()
+            )
+        })?;
+        return Ok(());
     }
 
     copy_tree(dir, &dest).with_context(|| {
@@ -404,22 +596,33 @@ fn backup_and_remove(dir: &Path) -> Result<()> {
     fs_retry::remove_dir_all(dir)
         .with_context(|| format!("links: failed to remove stale copy: {}", dir.display()))?;
 
-    prune_after_backup(&home, name);
+    prune_after_backup(&home, name, &ts);
     Ok(())
+}
+
+/// Remove `<ts>/links` and `<ts>` of a run that kept nothing (each only when
+/// empty).
+fn drop_empty_run(backup_root: &Path) {
+    if fs_retry::remove_dir(backup_root).is_ok() {
+        if let Some(run) = backup_root.parent() {
+            let _ = fs_retry::remove_dir(run);
+        }
+    }
 }
 
 /// How many link backups of one name [`backup_and_remove`] keeps (owner
 /// answer 3, 2026-12-26, every platform).
 const LINK_BACKUPS_KEPT: usize = 3;
 
-/// [`prune_link_backups`] after a new backup. A failure never fails the
-/// backup or the relink: it is logged with relative names only.
-fn prune_after_backup(home: &Path, name: &std::ffi::OsStr) {
+/// Prune after a new backup in run folder `ts`, which is always kept (see
+/// [`prune_link_backups_keeping`]). A failure never fails the backup or the
+/// relink: it is logged with relative names only.
+fn prune_after_backup(home: &Path, name: &std::ffi::OsStr, ts: &str) {
     let Some(name) = name.to_str() else {
         tracing::warn!("links: a backup name that is not Unicode is not pruned");
         return;
     };
-    if let Err(e) = prune_link_backups(home, name, LINK_BACKUPS_KEPT) {
+    if let Err(e) = prune_link_backups_keeping(home, name, LINK_BACKUPS_KEPT, Some(ts)) {
         tracing::warn!(skill = name, error = %e, "links: could not prune old link backups");
     }
 }
@@ -458,6 +661,19 @@ fn prune_after_backup(home: &Path, name: &std::ffi::OsStr) {
 /// restore journal covers `restore-backups/` under the data dir, which this
 /// never touches), so nothing is left pointing at a removed folder.
 pub fn prune_link_backups(home: &Path, name: &str, keep: usize) -> Result<usize> {
+    prune_link_backups_keeping(home, name, keep, None)
+}
+
+/// [`prune_link_backups`] that never removes the backup in run folder
+/// `protect` (the one `backup_and_remove` just wrote) and counts it as one of
+/// the `keep`: with `keep = 3` it stays with the two newest others, wherever
+/// its stamp ranks (a clock stepped back makes a new backup look old).
+fn prune_link_backups_keeping(
+    home: &Path,
+    name: &str,
+    keep: usize,
+    protect: Option<&str>,
+) -> Result<usize> {
     use scenery_core::reparse::{classify, Entry};
     use std::path::Component;
 
@@ -475,7 +691,12 @@ pub fn prune_link_backups(home: &Path, name: &str, keep: usize) -> Result<usize>
         Entry::Dir => {}
         Entry::Missing => return Ok(0),
         _ => {
-            tracing::debug!("links: .scenery-backup is not a plain folder; not pruning");
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "links: .scenery-backup is a link or special folder; old link backups are not pruned"
+                );
+            });
             return Ok(0);
         }
     }
@@ -504,10 +725,13 @@ pub fn prune_link_backups(home: &Path, name: &str, keep: usize) -> Result<usize>
         }
     }
 
-    // Newest first.
+    // Newest first; the protected backup holds one of the `keep` places.
     found.sort_by(|a, b| b.cmp(a));
+    let before = found.len();
+    found.retain(|(_, ts)| !protect.is_some_and(|p| ts == std::ffi::OsStr::new(p)));
+    let slots = keep.saturating_sub(before - found.len());
     let mut removed = 0;
-    for (_, ts) in found.into_iter().skip(keep) {
+    for (_, ts) in found.into_iter().skip(slots) {
         let run = base.join(&ts);
         let links = run.join("links");
         let rel = format!("{}/links/{name}", ts.to_string_lossy());
