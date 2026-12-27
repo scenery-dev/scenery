@@ -143,9 +143,11 @@ fn sid_is_masked_in_paths_and_text() {
 
 #[test]
 fn names_are_masked_only_in_free_text() {
+    // The computer name is masked in every string (Plan 3 ruling,
+    // 2026-12-26); the account name only in free text.
     assert_eq!(
         mask_paths_with("alice-notes on DESKTOP-7Q2", &win_ctx()),
-        "alice-notes on DESKTOP-7Q2"
+        "alice-notes on <host>"
     );
     assert_eq!(
         mask_free_text_with("failed for alice on DESKTOP-7Q2", &win_ctx()),
@@ -201,6 +203,10 @@ fn unix_old_entry_points_are_byte_identical_to_the_recorded_outputs() {
     for row in table["paths"].as_array().unwrap() {
         let text = row["text"].as_str().unwrap();
         let home = row["home"].as_str().map(Path::new);
+        // Windows: a Windows host stores a home in Windows form, so a Unix home row reads by the Windows home rule (Files plan).
+        if cfg!(windows) && home.is_some() {
+            continue;
+        }
         let out = row["out"].as_str().unwrap();
         assert_eq!(mask_user_paths_in(text, home), out, "{text}");
         let ctx = home.map(MaskContext::for_home).unwrap_or_default();
@@ -293,4 +299,281 @@ fn non_ascii_names_match_without_case() {
     };
     assert_eq!(mask_paths_with(r"e:\data\øyvind\x", &ctx), "~/x");
     assert_eq!(mask_free_text_with("JÜRGEN: denied", &ctx), "~: denied");
+}
+
+// ---- Fix round 1 ----
+
+/// The masking as it was before the mask context (commit 17ff484), kept
+/// here as the reference every Unix-shaped input must still match.
+mod old_rules {
+    fn ends_component(next: Option<char>) -> bool {
+        matches!(next, None | Some('/') | Some('\\'))
+            || next.is_some_and(|c| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+    }
+
+    fn replace_home(text: &str, home: &str) -> String {
+        if home.len() <= 1 || !text.contains(home) {
+            return text.to_string();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(idx) = rest.find(home) {
+            let after = &rest[idx + home.len()..];
+            out.push_str(&rest[..idx]);
+            if ends_component(after.chars().next()) {
+                out.push('~');
+            } else {
+                out.push_str(home);
+            }
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn collapse_user_paths(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while !rest.is_empty() {
+            let hit = ["/Users/", "/home/", "\\Users\\", "/users/"]
+                .iter()
+                .filter_map(|m| rest.find(m).map(|i| (i, m.len())))
+                .min();
+            let Some((idx, mlen)) = hit else {
+                out.push_str(rest);
+                break;
+            };
+            let (before, after) = rest.split_at(idx);
+            let before = match before.as_bytes() {
+                [.., d, b':'] if d.is_ascii_alphabetic() => &before[..before.len() - 2],
+                _ => before,
+            };
+            out.push_str(before);
+            out.push('~');
+            let tail = &after[mlen..];
+            let end = tail
+                .find(|c: char| {
+                    matches!(c, '/' | '\\') || c.is_whitespace() || c == '"' || c == '\''
+                })
+                .unwrap_or(tail.len());
+            rest = &tail[end..];
+        }
+        out
+    }
+
+    pub fn mask_user_paths_in(text: &str, home: Option<&str>) -> String {
+        let once = match home {
+            Some(h) => replace_home(text, h),
+            None => text.to_string(),
+        };
+        collapse_user_paths(&once)
+    }
+}
+
+#[test]
+fn old_reference_matches_the_recorded_vectors() {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("path_mask_vectors.json")).unwrap();
+    for row in table["paths"].as_array().unwrap() {
+        let text = row["text"].as_str().unwrap();
+        assert_eq!(
+            old_rules::mask_user_paths_in(text, row["home"].as_str()),
+            row["out"].as_str().unwrap(),
+            "{text}"
+        );
+    }
+}
+
+/// Unix-shaped text (no `\`, no single-letter `x:` token) goes through
+/// exactly the old rules, through every entry point.
+#[test]
+fn unix_shaped_text_matches_the_old_rules_property() {
+    let lead = [
+        "",
+        "PATH=",
+        "file:",
+        "key:",
+        "url=https://h/",
+        "\"",
+        "'",
+        "x ",
+        "env HOME=",
+        "a,",
+    ];
+    let paths = [
+        "/Users/bob/bin",
+        "/home/carol",
+        "/usr/bin",
+        "/Users/Shared/xy",
+        "/users/eve",
+        "~/.x",
+        "/data/alice/yz",
+        // A one-letter word or last path name right before `:/` reads as a
+        // drive by the Windows rule (`x:/Users/...`), so the table has none.
+        "/Users/alice xy",
+        "/Users/alice",
+        "//Users/dan/qr",
+        "https://example.com/Users/bob?q=1",
+        "/home/bob/.claude.json\"",
+    ];
+    let joins = [":", " ", ",", ";", "=", "\" \"", "\n", "", " and ", "' '"];
+    let mut count = 0;
+    for l in lead {
+        for a in paths {
+            for j in joins {
+                for b in paths {
+                    let text = format!("{l}{a}{j}{b}");
+                    // Windows: a Windows host stores a home in Windows form, so only the no-home rows apply there (Files plan).
+                    let homes: &[Option<&str>] = if cfg!(windows) {
+                        &[None]
+                    } else {
+                        &[None, Some("/Users/alice"), Some("/home/carol")]
+                    };
+                    for &home in homes {
+                        let want = old_rules::mask_user_paths_in(&text, home);
+                        let home_path = home.map(Path::new);
+                        assert_eq!(mask_user_paths_in(&text, home_path), want, "{text}");
+                        let ctx = home_path.map(MaskContext::for_home).unwrap_or_default();
+                        assert_eq!(mask_paths_with(&text, &ctx), want, "{text}");
+                        #[cfg(unix)]
+                        {
+                            let mut v = json!({"error": text, "p": [text]});
+                            mask_json_with(&mut v, &ctx);
+                            assert_eq!(v, json!({"error": want, "p": [want]}), "{text}");
+                        }
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        count > if cfg!(windows) { 10_000 } else { 40_000 },
+        "{count}"
+    );
+}
+
+#[test]
+fn users_rule_rescans_after_a_match() {
+    let ctx = MaskContext::default();
+    let out = mask_paths_with(r"copy C:\Users\bob to C:\Users\carol\x", &ctx);
+    assert!(!out.contains("bob") && !out.contains("carol"), "{out}");
+    assert_eq!(out, "copy ~ ~/x");
+    assert_eq!(
+        mask_paths_with(r"C:\Users\bob\bin;C:\Users\carol\bin", &ctx),
+        "~/bin;~/bin"
+    );
+    assert_eq!(
+        mask_paths_with(r"C:\Users\Alice Smith\x and D:/Users/Bo Li", &ctx),
+        "~/x and ~"
+    );
+    assert_eq!(
+        mask_paths_with(r"from C:\Users\bob\a \\srv\Users\carol\b", &ctx),
+        "from ~/a \\\\srv~/b"
+    );
+    // A home match rescans its rest too.
+    let out = mask_paths_with(r"C:\Users\Alice Smith\x;C:\Users\carol\y", &win_ctx());
+    assert_eq!(out, "~/x;~/y");
+}
+
+#[test]
+fn a_drive_is_one_letter_at_a_token_start() {
+    let ctx = MaskContext::default();
+    // Not drives: the letter follows a letter or digit.
+    assert_eq!(
+        mask_user_paths_in("PATH=/usr/bin:/Users/Shared/bin:/Users/bob/bin", None),
+        "PATH=/usr/bi~/bi~/bin"
+    );
+    assert_eq!(
+        mask_user_paths_in("file:/Users/bob x and /Users/carol/y", None),
+        "fil~ x and ~/y"
+    );
+    // Drives.
+    assert_eq!(
+        mask_paths_with("file:///C:/Users/bob x/y", &ctx),
+        "file:///~/y"
+    );
+    assert_eq!(mask_paths_with("--flag=C:/Users/bob/x", &ctx), "--flag=~/x");
+}
+
+#[test]
+fn doubled_separators_are_one_separator() {
+    let home = MaskContext {
+        homes: vec![r"C:\Users\alice".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        mask_paths_with(r#"open "C:\\Users\\alice\\x\\y""#, &home),
+        r#"open "~/x/y""#
+    );
+    assert_eq!(
+        mask_paths_with(r#"open "C:\\Users\\al\\x""#, &MaskContext::default()),
+        r#"open "~/x""#
+    );
+    let redirected = MaskContext {
+        homes: vec![r"D:\Profiles\al".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        mask_paths_with(r"D:\\Profiles\\al\\x and D://profiles//AL//y", &redirected),
+        "~/x and ~/y"
+    );
+}
+
+#[test]
+fn entra_and_lowercase_sids_are_masked() {
+    assert_eq!(
+        mask_sids(r"\\.\pipe\scenery-agent-S-1-12-1-1111-2222-3333-4444"),
+        r"\\.\pipe\scenery-agent-<sid>"
+    );
+    assert_eq!(
+        mask_sids(r"\\.\pipe\scenery-agent-S-1-12-1-1111-2222-3333-4444-ab12"),
+        r"\\.\pipe\scenery-agent-<sid>-ab12"
+    );
+    assert_eq!(mask_sids("user s-1-5-21-1-2-3-500 here"), "user <sid> here");
+    assert_eq!(mask_sids("S-1-5-21-1-2-3"), "<sid>");
+    assert_eq!(mask_sids("S-1-5-18 stays"), "S-1-5-18 stays");
+    assert_eq!(
+        mask_paths_with("x S-1-12-1-1-2-3-4", &MaskContext::default()),
+        "x <sid>"
+    );
+}
+
+#[test]
+fn the_computer_name_is_masked_in_every_string() {
+    let ctx = win_ctx();
+    assert_eq!(
+        mask_paths_with(r"\\DESKTOP-7Q2\c$\x", &ctx),
+        r"\\<host>\c$\x"
+    );
+    assert_eq!(mask_paths_with("desktop-7q2.local", &ctx), "<host>.local");
+    let mut v =
+        json!({"path": r"\\desktop-7q2\share", "reason": "on DESKTOP-7Q2", "name": "alice-notes"});
+    mask_json_with(&mut v, &ctx);
+    assert_eq!(
+        v,
+        json!({"path": r"\\<host>\share", "reason": "on <host>", "name": "alice-notes"})
+    );
+    // Part of a longer word: kept.
+    assert_eq!(mask_paths_with("DESKTOP-7Q2X", &ctx), "DESKTOP-7Q2X");
+}
+
+#[test]
+fn a_home_followed_by_a_dot_name_is_masked() {
+    let ctx = MaskContext {
+        homes: vec![r"D:\Profiles\alice".into(), r"C:\Users\alice".into()],
+        ..Default::default()
+    };
+    assert_eq!(mask_paths_with(r"D:\Profiles\alice.old\x", &ctx), "~.old/x");
+    assert_eq!(mask_paths_with(r"C:\Users\alice.smith\x", &ctx), "~/x");
+}
+
+#[test]
+fn parent_steps_out_of_a_system_folder_are_masked() {
+    let ctx = MaskContext::default();
+    assert_eq!(mask_paths_with(r"C:\Users\Public\..\alice\x", &ctx), "~/x");
+    assert_eq!(
+        mask_paths_with(r"C:\Users\Public\x\..\y", &ctx),
+        "C:/Users/Public/x/../y"
+    );
 }

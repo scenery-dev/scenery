@@ -62,57 +62,65 @@ pub fn mask_json_in(value: &mut serde_json::Value, home: Option<&Path>) {
 
 /// Paths only, in any string: each home in `ctx.homes` in any Windows spelling (case-insensitive,
 /// `\` or `/`, optional `\\?\`, `\??\` or `\\?\UNC\` prefix) becomes `~` and the rest of that path is
-/// written with `/`; `X:\Users\<name>` or `X:/Users/<name>` (any drive and case; the name runs to the
-/// next separator, quote or line end, so spaces are inside it) becomes `~`, except the system folders
-/// Public, Default, Default User and All Users (written `C:/Users/Public/...`); `S-1-5-21-<n>-<n>-<n>[-<n>]`
-/// becomes `<sid>`. Never touches a word that is not inside a path.
+/// written with `/`; `X:\Users\<name>` or `X:/Users/<name>` (any drive and case) becomes `~`, except
+/// the system folders Public, Default, Default User and All Users (written `C:/Users/Public/...`);
+/// a SID (`S-1-5-21-...` or Entra's `S-1-12-1-...`, see [`mask_sids`]) becomes `<sid>`; and each
+/// `ctx.host_names` entry of 3+ characters, as a whole word in any case, becomes `<host>` (Plan 3
+/// ruling, 2026-12-26: the computer name is hidden in every string). Never touches another word
+/// that is not inside a path.
 ///
-/// A Unix home (`/...` with no `\`) is matched exactly as before, and a
-/// `/Users/`, `/users/` or `/home/` path with no drive keeps today's rule
-/// (the name ends at a separator, a space or a quote), so Unix output is
-/// unchanged.
+/// Windows rules: a drive is one ASCII letter, `:` and a separator, with no
+/// ASCII letter, digit, `.`, `_` or `-` right before the letter. A run of separators
+/// (`\\`, `//`, `\/`) is one separator. A Users name runs to a separator, a
+/// quote or a line end, or stops just before whitespace that is followed by
+/// another path (`X:\`, `X:/`, `\\`), so `C:\Users\Alice Smith\x` keeps its
+/// space. After every match the rest of the string is scanned again by
+/// every rule; the rest of a masked path is written with `/` up to
+/// whitespace, a quote, `;`, `|`, `<` or `>`.
+///
+/// Unix rules are today's, byte for byte: a Unix home (`/...` with no `\`)
+/// is matched exactly, and `/Users/`, `/users/` or `/home/` with no drive
+/// and no `\` keeps its old rule (the name ends at a separator, whitespace
+/// or a quote; a letter and `:` right before it are dropped).
 pub fn mask_paths_with(text: &str, ctx: &MaskContext) -> String {
     let mut out = text.to_string();
     for home in ctx.homes.iter().filter(|h| !is_windows_path(h)) {
         out = replace_home(&out, home);
     }
-    let mut win_homes: Vec<String> = ctx
-        .homes
+    let homes = windows_home_spellings(ctx);
+    out = scan_paths(&out, &homes);
+    out = mask_sids(&out);
+    let hosts: Vec<(&str, &str)> = ctx
+        .host_names
         .iter()
-        .filter(|h| is_windows_path(h))
-        .map(|h| strip_verbatim(h).trim_end_matches(is_sep).to_string())
-        // A bare drive (`C:`) would mask every path on it.
-        .filter(|h| h.chars().count() > 2)
+        .map(|n| (n.as_str(), "<host>"))
         .collect();
-    win_homes.sort_by_key(|h| std::cmp::Reverse(h.len()));
-    if !win_homes.is_empty() {
-        out = replace_windows_homes(&out, &win_homes);
-    }
-    out = collapse_paths(&out);
-    mask_sids(&out)
+    replace_names(&out, hosts)
 }
 
-/// mask_paths_with, then (Windows) each ctx.user_names entry of 3+ characters as a whole word,
-/// case-insensitive, becomes `~`, and each ctx.host_names entry becomes `<host>`.
+/// mask_paths_with (computer names included), then (Windows) each ctx.user_names entry of 3+
+/// characters as a whole word, case-insensitive, becomes `~`.
 ///
 /// "Windows" is [`MaskContext::uses_windows_rules`]: a Unix context never
-/// masks its user name as a word (Unix output stays as it was). Host names
-/// are masked the same way (whole word, 3+ characters, any case); a Unix
-/// context has none. Longer names go first, so `Alice Smith` is masked
-/// before `alice`.
+/// masks its user name as a word (Unix output stays as it was). Longer
+/// names go first, so `Alice Smith` is masked before `alice`.
 pub fn mask_free_text_with(text: &str, ctx: &MaskContext) -> String {
     let out = mask_paths_with(text, ctx);
-    let mut names: Vec<(&str, &str)> = Vec::new();
-    if ctx.uses_windows_rules() {
-        names.extend(ctx.user_names.iter().map(|n| (n.as_str(), "~")));
-    }
-    names.extend(ctx.host_names.iter().map(|n| (n.as_str(), "<host>")));
-    names.retain(|(n, _)| n.chars().count() >= 3);
-    if names.is_empty() {
+    if !ctx.uses_windows_rules() {
         return out;
     }
+    let users: Vec<(&str, &str)> = ctx.user_names.iter().map(|n| (n.as_str(), "~")).collect();
+    replace_names(&out, users)
+}
+
+/// Each name of 3+ characters as a whole word, any case, longest first.
+fn replace_names(text: &str, mut names: Vec<(&str, &str)>) -> String {
+    names.retain(|(n, _)| n.chars().count() >= 3);
+    if names.is_empty() {
+        return text.to_string();
+    }
     names.sort_by_key(|(n, _)| std::cmp::Reverse(n.chars().count()));
-    replace_words(&out, &names)
+    replace_words(text, &names)
 }
 
 /// mask_paths_with on every string; mask_free_text_with on strings under upload_guard::FREE_TEXT_KEYS.
@@ -153,30 +161,51 @@ fn is_sep(c: char) -> bool {
     c == '\\' || c == '/'
 }
 
-/// The end of a path's rest: whitespace or a quote.
+/// Bytes of the run of separators at the start of `s` (0 when none).
+fn sep_run(s: &str) -> usize {
+    s.bytes().take_while(|b| *b == b'\\' || *b == b'/').count()
+}
+
+/// Where the rest of a masked Windows path ends.
 fn ends_path(c: char) -> bool {
-    c.is_whitespace() || c == '"' || c == '\''
+    c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '|' | '<' | '>')
 }
 
 /// One character of a name, compared the way the masking compares names:
-/// `\` equals `/`, and letters compare by their Unicode lowercase mapping
-/// (per character, no normalisation).
+/// by the Unicode lowercase mapping, per character, no normalisation.
 fn same_char(a: char, b: char) -> bool {
-    a == b || (is_sep(a) && is_sep(b)) || a.to_lowercase().eq(b.to_lowercase())
+    a == b || a.to_lowercase().eq(b.to_lowercase())
 }
 
-/// Byte length of `pattern` at the start of `text`, compared with
-/// [`same_char`], or None.
+/// Byte length of `pattern` at the start of `text`, or None. Letters
+/// compare with [`same_char`]; a run of separators (`\` or `/`, any
+/// number) on either side is one separator.
 fn match_prefix(text: &str, pattern: &str) -> Option<usize> {
-    let mut t = text.char_indices();
-    for p in pattern.chars() {
-        let (_, c) = t.next()?;
-        if !same_char(c, p) {
-            return None;
+    let mut ti = 0;
+    let mut pat = pattern.chars().peekable();
+    while let Some(p) = pat.next() {
+        if is_sep(p) {
+            while pat.peek().is_some_and(|c| is_sep(*c)) {
+                pat.next();
+            }
+            let n = sep_run(&text[ti..]);
+            if n == 0 {
+                return None;
+            }
+            ti += n;
+        } else {
+            let c = text[ti..].chars().next()?;
+            if !same_char(c, p) {
+                return None;
+            }
+            ti += c.len_utf8();
         }
     }
-    Some(t.next().map(|(i, _)| i).unwrap_or(text.len()))
+    Some(ti)
 }
+
+/// Prefixes that may stand before a drive path.
+const DRIVE_PREFIXES: &[&str] = &[r"\\?\", r"\??\"];
 
 /// A home given in a verbatim form, written plainly (`\\?\UNC\s\x` is
 /// `\\s\x`, `\\?\C:\x` and `\??\C:\x` are `C:\x`).
@@ -192,199 +221,240 @@ fn strip_verbatim(home: &str) -> String {
     home.to_string()
 }
 
-/// Prefixes that may stand before a drive path, and before a UNC path in
-/// place of its leading `\\`.
-const DRIVE_PREFIXES: &[&str] = &[r"\\?\", r"\??\"];
-const UNC_PREFIX: &str = r"\\?\UNC";
-
-/// Copy the rest of a path after a masked prefix, `\` written as `/`, up to
-/// whitespace or a quote. Returns the byte index where it stopped.
-fn push_rest(out: &mut String, text: &str, mut i: usize) -> usize {
-    for c in text[i..].chars() {
-        if ends_path(c) {
-            break;
+/// Every spelling of every Windows home, longest home first: a UNC home
+/// `\\s\x` also as `\\?\UNC\s\x`, a drive home also after `\\?\` or `\??\`.
+fn windows_home_spellings(ctx: &MaskContext) -> Vec<String> {
+    let mut homes: Vec<String> = ctx
+        .homes
+        .iter()
+        .filter(|h| is_windows_path(h))
+        .map(|h| strip_verbatim(h).trim_end_matches(is_sep).to_string())
+        // A bare drive (`C:`) would mask every path on it.
+        .filter(|h| h.chars().count() > 2)
+        .collect();
+    homes.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    let mut out = Vec::new();
+    for home in homes {
+        if home.starts_with(r"\\") || home.starts_with("//") {
+            let body = home.trim_start_matches(is_sep);
+            out.push(format!(r"\\?\UNC\{body}"));
+            out.push(home);
+        } else {
+            for p in DRIVE_PREFIXES {
+                out.push(format!("{p}{home}"));
+            }
+            out.push(home);
         }
-        out.push(if c == '\\' { '/' } else { c });
-        i += c.len_utf8();
     }
-    i
+    out
 }
 
-/// Each Windows home, in any spelling, becomes `~` and the rest of its path
-/// is written with `/`.
-fn replace_windows_homes(text: &str, homes: &[String]) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    'scan: while i < text.len() {
-        let rest = &text[i..];
-        for home in homes {
-            // A UNC home `\\s\x` also matches as `\\?\UNC\s\x`; a drive
-            // home also after `\\?\` or `\??\`.
-            let home = home.as_str();
-            let unc_body = home.strip_prefix(r"\\").or_else(|| home.strip_prefix("//"));
-            let mut spellings: Vec<(Option<&str>, &str)> = Vec::new();
-            match unc_body {
-                Some(body) => {
-                    spellings.push((Some(UNC_PREFIX), body));
-                    spellings.push((Some(r"\\"), body));
-                }
-                None => {
-                    for p in DRIVE_PREFIXES {
-                        spellings.push((Some(p), home));
-                    }
-                    spellings.push((None, home));
-                }
-            }
-            for (prefix, body) in spellings {
-                let start = match prefix {
-                    Some(p) => match match_prefix(rest, p) {
-                        Some(n) => n,
-                        None => continue,
-                    },
-                    None => 0,
-                };
-                // `\\?\UNC` is followed by its own separator before the body.
-                let start = if prefix == Some(UNC_PREFIX) {
-                    match rest[start..].chars().next() {
-                        Some(c) if is_sep(c) => start + 1,
-                        _ => continue,
-                    }
-                } else {
-                    start
-                };
-                let Some(n) = match_prefix(&rest[start..], body) else {
-                    continue;
-                };
-                let end = i + start + n;
-                if !ends_component(text[end..].chars().next()) {
-                    continue;
-                }
-                out.push('~');
-                i = push_rest(&mut out, text, end);
-                continue 'scan;
+/// A Windows home may be followed by the end, a separator, or a character
+/// that cannot be part of its last name (`.` ends it too, so
+/// `alice.old` next to home `alice` is masked as `~.old`).
+fn ends_windows_home(next: Option<char>) -> bool {
+    !next.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '$' | '~'))
+}
+
+/// The end of the home spelling that starts at `text[i..]`, if any.
+fn home_at(text: &str, i: usize, spellings: &[String]) -> Option<usize> {
+    let rest = &text[i..];
+    let first = rest.chars().next()?;
+    for s in spellings {
+        let p = s.chars().next()?;
+        if !(same_char(first, p) || (is_sep(first) && is_sep(p))) {
+            continue;
+        }
+        if let Some(n) = match_prefix(rest, s) {
+            if ends_windows_home(rest[n..].chars().next()) {
+                return Some(i + n);
             }
         }
-        let c = rest.chars().next().unwrap_or_default();
+    }
+    None
+}
+
+/// A drive at `text[i..]`: one ASCII letter, `:` and a separator, with no
+/// ASCII letter or digit right before the letter. Nor a `.`, `_` or `-`:
+/// a one-letter name such as `~/.x:/Users/...` in a Unix list is not a
+/// drive.
+fn drive_at(text: &str, i: usize) -> bool {
+    let b = text.as_bytes();
+    b.len() > i + 2
+        && b[i].is_ascii_alphabetic()
+        && b[i + 1] == b':'
+        && (b[i + 2] == b'\\' || b[i + 2] == b'/')
+        && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'.' | b'_' | b'-')))
+}
+
+/// True when `s` starts with another path: `X:\`, `X:/` or `\\`.
+fn starts_path(s: &str) -> bool {
+    drive_at(s, 0) || s.starts_with(r"\\")
+}
+
+/// The Users folders Windows itself keeps; they name no person.
+const SYSTEM_USERS: &[&str] = &["public", "default", "default user", "all users"];
+
+/// A Users name starting at `text[i..]`: its end.
+fn users_name_end(text: &str, i: usize) -> usize {
+    for (k, c) in text[i..].char_indices() {
+        if is_sep(c) || matches!(c, '"' | '\'' | '\n' | '\r') {
+            return i + k;
+        }
+        if c.is_whitespace() {
+            let after = text[i + k..].trim_start_matches(|w: char| w.is_whitespace() && w != '\n');
+            if starts_path(after) {
+                return i + k;
+            }
+        }
+    }
+    text.len()
+}
+
+/// `X:\Users\<name>` (Windows rule) starting at `text[i..]`: what replaces
+/// it and where it ends.
+fn users_at(text: &str, i: usize) -> Option<(String, usize)> {
+    let mut j = i;
+    for p in DRIVE_PREFIXES {
+        if let Some(n) = match_prefix(&text[j..], p) {
+            if drive_at(text, j + n) {
+                j += n;
+                break;
+            }
+        }
+    }
+    let drive = drive_at(text, j).then(|| &text[j..j + 2]);
+    if drive.is_some() {
+        j += 2;
+    }
+    let r1 = sep_run(&text[j..]);
+    if r1 == 0 {
+        return None;
+    }
+    let users = text.get(j + r1..j + r1 + 5)?;
+    if !users.eq_ignore_ascii_case("users") {
+        return None;
+    }
+    let r2 = sep_run(&text[j + r1 + 5..]);
+    if r2 == 0 {
+        return None;
+    }
+    let windows = drive.is_some()
+        || text[j..j + r1].contains('\\')
+        || text[j + r1 + 5..j + r1 + 5 + r2].contains('\\');
+    if !windows {
+        return None;
+    }
+    let mut start = j + r1 + 5 + r2;
+    let mut end = users_name_end(text, start);
+    if start == end {
+        return None;
+    }
+    let mut system = SYSTEM_USERS.contains(&text[start..end].to_ascii_lowercase().as_str());
+    // `Public\..\alice` steps out of the system folder into a person's.
+    while system {
+        let n = sep_run(&text[end..]);
+        if n == 0 || !text[end + n..].starts_with("..") {
+            break;
+        }
+        let k = end + n + 2;
+        let m = sep_run(&text[k..]);
+        if m == 0 && k < text.len() {
+            break;
+        }
+        system = false;
+        start = k + m;
+        end = users_name_end(text, start);
+        if start < end {
+            system = SYSTEM_USERS.contains(&text[start..end].to_ascii_lowercase().as_str());
+        }
+    }
+    let with = if system {
+        format!("{}/{}/{}", drive.unwrap_or(""), users, &text[start..end])
+    } else {
+        "~".to_string()
+    };
+    Some((with, end))
+}
+
+/// One pass over `text`, trying every rule at every position: the Windows
+/// Users rule, the Windows homes, then today's Unix rule. After a Windows
+/// match the rest of that path is written with `/` (a separator run as
+/// one) while every rule keeps being tried.
+fn scan_paths(text: &str, homes: &[String]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    // Where the text copied since the last Unix-rule match began (the old
+    // rule drops a letter and `:` right before its match).
+    let mut seg_start = 0;
+    let mut rest_of_path = false;
+    while i < text.len() {
+        if let Some((with, end)) = users_at(text, i) {
+            out.push_str(&with);
+            i = end;
+            seg_start = i;
+            rest_of_path = true;
+            continue;
+        }
+        if let Some(end) = home_at(text, i, homes) {
+            out.push('~');
+            i = end;
+            seg_start = i;
+            rest_of_path = true;
+            continue;
+        }
+        let at = &text[i..];
+        if at.starts_with('/') {
+            if let Some(m) = ["/Users/", "/home/", "/users/"]
+                .iter()
+                .find(|m| at.starts_with(**m))
+            {
+                if let [.., d, b':'] = &text.as_bytes()[seg_start..i] {
+                    if d.is_ascii_alphabetic() {
+                        out.truncate(out.len() - 2);
+                    }
+                }
+                out.push('~');
+                let tail = &at[m.len()..];
+                let end = tail
+                    .find(|c: char| {
+                        matches!(c, '/' | '\\') || c.is_whitespace() || c == '"' || c == '\''
+                    })
+                    .unwrap_or(tail.len());
+                i += m.len() + end;
+                seg_start = i;
+                rest_of_path = false;
+                continue;
+            }
+        }
+        let c = at.chars().next().unwrap_or_default();
+        if rest_of_path && ends_path(c) {
+            rest_of_path = false;
+        }
+        if rest_of_path && is_sep(c) {
+            out.push('/');
+            i += sep_run(at);
+            continue;
+        }
         out.push(c);
         i += c.len_utf8().max(1);
     }
     out
 }
 
-/// The Users folders Windows itself keeps; they name no person.
-const SYSTEM_USERS: &[&str] = &["public", "default", "default user", "all users"];
-
-/// True when `text[..idx]` ends with a drive (`X:`), and its start.
-fn drive_before(text: &str, idx: usize) -> Option<usize> {
-    match text.as_bytes()[..idx] {
-        [.., d, b':'] if d.is_ascii_alphabetic() => Some(idx - 2),
-        _ => None,
-    }
-}
-
-/// `/Users/<x>`, `/users/<x>`, `/home/<x>` (today's rule, byte for byte)
-/// and, written the Windows way (after a drive or with a `\`), any-case
-/// `\Users\<name>` with the name running to a separator, a quote or the
-/// end of the line.
-fn collapse_paths(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < text.len() {
-        let Some(off) = text[i..].find(['/', '\\']) else {
-            out.push_str(&text[i..]);
-            break;
-        };
-        let idx = i + off;
-        let at = &text[idx..];
-        let b = at.as_bytes();
-        let users = b.len() >= 7
-            && is_sep(b[0] as char)
-            && b[1..6].eq_ignore_ascii_case(b"users")
-            && is_sep(b[6] as char);
-        let windows =
-            users && (b[0] == b'\\' || b[6] == b'\\' || drive_before(text, idx).is_some());
-        if windows {
-            // Windows rule.
-            let mut start = drive_before(text, idx).unwrap_or(idx);
-            if start < idx {
-                for p in DRIVE_PREFIXES {
-                    if start >= p.len()
-                        && text.is_char_boundary(start - p.len())
-                        && match_prefix(&text[start - p.len()..start], p) == Some(p.len())
-                    {
-                        start -= p.len();
-                        break;
-                    }
-                }
-            }
-            let tail = &at[7..];
-            let name_len = tail
-                .find(|c: char| is_sep(c) || c == '"' || c == '\'' || c == '\n' || c == '\r')
-                .unwrap_or(tail.len());
-            let name = &tail[..name_len];
-            if name.is_empty() {
-                out.push_str(&text[i..idx + 7]);
-                i = idx + 7;
-                continue;
-            }
-            if start < i {
-                // The drive or its prefix was already copied through as
-                // plain text; take it back out.
-                if out.ends_with(&text[start..i]) {
-                    out.truncate(out.len() - (i - start));
-                } else {
-                    start = i;
-                }
-            }
-            out.push_str(&text[i.min(start)..start]);
-            let after = idx + 7 + name_len;
-            if SYSTEM_USERS.contains(&name.to_ascii_lowercase().as_str()) {
-                let drive = drive_before(text, idx).map(|d| &text[d..idx]).unwrap_or("");
-                out.push_str(drive);
-                out.push('/');
-                out.push_str(&at[1..6]);
-                out.push('/');
-                out.push_str(name);
-            } else {
-                out.push('~');
-            }
-            i = push_rest(&mut out, text, after);
-            continue;
-        }
-        let unix = ["/Users/", "/home/", "/users/"]
-            .iter()
-            .find(|m| at.starts_with(**m))
-            .map(|m| m.len());
-        let Some(mlen) = unix else {
-            out.push_str(&text[i..=idx]);
-            i = idx + 1;
-            continue;
-        };
-        // Today's rule: drop a drive before the match, then `~` and the
-        // name up to a separator, whitespace or a quote.
-        let before = &text[i..idx];
-        let before = match before.as_bytes() {
-            [.., d, b':'] if d.is_ascii_alphabetic() => &before[..before.len() - 2],
-            _ => before,
-        };
-        out.push_str(before);
-        out.push('~');
-        let tail = &at[mlen..];
-        let end = tail
-            .find(|c: char| matches!(c, '/' | '\\') || c.is_whitespace() || c == '"' || c == '\'')
-            .unwrap_or(tail.len());
-        i = idx + mlen + end;
-    }
-    out
-}
-
-/// `S-1-5-21-<n>-<n>-<n>[-<n>]` becomes `<sid>`, in paths and text.
-fn mask_sids(text: &str) -> String {
-    if !text.contains("-1-5-21-") {
+/// A SID becomes `<sid>`, in paths and text: `S-1-5-21-<n>-<n>-<n>[-<n>]`
+/// (a local or domain account) and `S-1-12-1-<n>-<n>-<n>-<n>` (an Entra
+/// ID account, which encodes the person's directory object id), the `S`
+/// in either case, also inside the pipe name
+/// `\\.\pipe\scenery-agent-<SID>`.
+pub fn mask_sids(text: &str) -> String {
+    if !text.contains("-1-5-21-") && !text.contains("-1-12-1-") {
         return text.to_string();
     }
     static SID: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
-    let re = SID.get_or_init(|| regex::Regex::new(r"[Ss]-1-5-21-\d+-\d+-\d+(?:-\d+)?").ok());
+    let re = SID.get_or_init(|| {
+        regex::Regex::new(r"[Ss]-1-(?:5-21-\d+-\d+-\d+(?:-\d+)?|12-1-\d+-\d+-\d+-\d+)").ok()
+    });
     match re {
         Some(re) => re.replace_all(text, "<sid>").into_owned(),
         // The pattern is a constant; failing to build it would be a bug.

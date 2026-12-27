@@ -78,6 +78,16 @@
       "home": "/Users/alice",
       "out": "~/x",
       "text": "/Users/alice.backup/x"
+    },
+    {
+      "home": null,
+      "out": "PATH=/usr/bi~/bi~/bin",
+      "text": "PATH=/usr/bin:/Users/Shared/bin:/Users/bob/bin"
+    },
+    {
+      "home": null,
+      "out": "fil~ x and ~/y",
+      "text": "file:/Users/bob x and /Users/carol/y"
     }
   ]
 }
