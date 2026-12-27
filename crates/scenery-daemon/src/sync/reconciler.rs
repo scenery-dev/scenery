@@ -4376,14 +4376,7 @@ fn skill_install_root(state: &AppState, skill_id: &str) -> Result<camino::Utf8Pa
 /// and the deactivation goes on. What keeps a deactivated skill from running
 /// is its `installed_skills` row, not the absence of `active`.
 fn clear_active_for_deactivate(active: &std::path::Path, skill_id: &str) {
-    use scenery_core::links;
-    let cleared = match scenery_core::reparse::classify(active) {
-        Ok(scenery_core::reparse::Entry::Missing) => Ok(()),
-        Ok(scenery_core::reparse::Entry::Link(_)) => links::remove_link(active),
-        Ok(_) => links::move_aside(active).map(|_| ()),
-        Err(e) => Err(e),
-    };
-    if let Err(e) = cleared {
+    if let Err(e) = scenery_core::installer::clear_active_entry(active) {
         warn!(
             skill_id,
             path = %active.display(),

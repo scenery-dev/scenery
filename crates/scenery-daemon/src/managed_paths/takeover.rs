@@ -53,7 +53,6 @@
 //! pusher — set, this becomes a no-op.
 
 use anyhow::{Context, Result};
-use scenery_core::fs_retry;
 use scenery_core::{
     restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal},
     state::AppState,
@@ -279,18 +278,15 @@ fn remove_source_path(state: &AppState, slug: &str, path: &Path) -> Result<()> {
 /// must have written the backup and its journal entry first; nothing is
 /// backed up here. An already absent path is not an error.
 pub fn remove_backed_up_copy(path: &Path) -> Result<()> {
-    let link_meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e).context("failed to stat the copy"),
-    };
-    if scenery_core::links::is_link(path) {
-        scenery_core::links::remove_link(path).context("failed to remove symlink")?;
-    } else if link_meta.is_dir() {
-        fs_retry::remove_dir_all(path).context("failed to remove directory")?;
-    } else {
-        fs::remove_file(path).context("failed to remove file")?;
     }
+    // Classified, never followed: a link as a link, a folder through
+    // `fs_retry::remove_dir_all`, and a special entry (an online-only file)
+    // is never removed.
+    super::reparse_hold::remove_entry(path).context("failed to remove the copy")?;
     Ok(())
 }
 

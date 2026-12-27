@@ -392,7 +392,7 @@ impl DriftScanner {
                                 (moved_action(mode), true)
                             }
                             Err(e) => {
-                                warn!(slug = %outcome.slug, error = %e, "drift: move aside failed; downgrading to reported");
+                                warn_move_aside_failed(&outcome.slug, &e);
                                 ("reported", false)
                             }
                         }
@@ -462,11 +462,7 @@ impl DriftScanner {
                                 moved_action(mode)
                             }
                             Err(e) => {
-                                warn!(
-                                    slug = %outcome.slug,
-                                    error = %e,
-                                    "drift: move aside failed; downgrading to reported"
-                                );
+                                warn_move_aside_failed(&outcome.slug, &e);
                                 "reported"
                             }
                         }
@@ -1415,7 +1411,45 @@ pub fn check_link_integrity(slug: &str, expected_hash: &str) -> Result<bool> {
 
 // ── Quarantine ────────────────────────────────────────────────────────────────
 
+#[cfg(test)]
 fn quarantine_item(outcome: &DriftOutcome) -> Result<PathBuf> {
+    quarantine_item_in(outcome, None)
+}
+
+/// A move aside that left the folder where it is because it holds a special
+/// entry (an online-only file and the like) that cannot be moved whole, or
+/// because one copy of it was already made and it could not be removed:
+/// nothing was copied or deleted this time. `newly` says whether this is a
+/// change of state, so the caller reports it once.
+#[derive(Debug)]
+pub(crate) struct HeldInPlace {
+    pub why: String,
+    pub newly: bool,
+}
+
+impl std::fmt::Display for HeldInPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for HeldInPlace {}
+
+/// The move aside, its failures logged once per change of state: a hold
+/// already reported is a debug line.
+fn warn_move_aside_failed(slug: &str, e: &anyhow::Error) {
+    match e.downcast_ref::<HeldInPlace>() {
+        Some(h) if !h.newly => {
+            debug!(slug, why = %h.why, "drift: the held item is still where it was");
+        }
+        _ => warn!(slug, error = %e, "drift: move aside failed; downgrading to reported"),
+    }
+}
+
+/// [`quarantine_item`]; with `db`, a folder that cannot be moved whole is
+/// recorded ([`super::reparse_hold`]) so a later pass neither copies it again
+/// nor reports it again.
+fn quarantine_item_in(outcome: &DriftOutcome, db: Option<&Path>) -> Result<PathBuf> {
     let home = scenery_core::home::home_dir()
         .ok_or_else(|| anyhow::anyhow!("drift: HOME not resolvable"))?;
     let mut ts = scenery_core::timefmt::stamp_compact(scenery_core::timefmt::now());
@@ -1442,10 +1476,68 @@ fn quarantine_item(outcome: &DriftOutcome) -> Result<PathBuf> {
                 return Ok(dest_root);
             }
             let dest = dest_root.join(&outcome.slug);
-            // Try rename first; fall back to copy+delete on cross-FS.
-            if fs_retry::rename(&src, &dest).is_err() {
-                copy_dir_recursive(&src, &dest)?;
-                fs_retry::remove_dir_all(&src).ok();
+            let drop_root = || {
+                let _ = fs_retry::remove_dir(&dest_root);
+                if let Some(ts) = dest_root.parent() {
+                    let _ = fs_retry::remove_dir(ts);
+                }
+            };
+            // Try rename first (the folder moves whole, links inside as
+            // links); fall back to copy+delete on cross-FS.
+            let renamed = super::reparse_hold::rename(&src, &dest);
+            if renamed.is_ok() {
+                if let Some(db) = db {
+                    super::reparse_hold::clear(db, &src);
+                }
+                return Ok(dest);
+            }
+            let rename_err = renamed.err().map(|e| e.to_string()).unwrap_or_default();
+            // A special entry inside (an online-only file): never copied
+            // (that would open it), never deleted.
+            if let Some(why) = super::reparse_hold::held_reason(&src) {
+                drop_root();
+                let why = format!("{why}; it could not be moved whole ({rename_err})");
+                let newly = db.map_or(true, |db| {
+                    super::reparse_hold::note(db, &src, &super::reparse_hold::Hold::held(&why))
+                });
+                return Err(anyhow::Error::new(HeldInPlace { why, newly }));
+            }
+            // One copy already made of this folder while it stays: not another.
+            if let Some(prior) = db.and_then(|db| super::reparse_hold::recorded(db, &src)) {
+                if prior
+                    .backup
+                    .as_deref()
+                    .is_some_and(|b| fs::symlink_metadata(b).is_ok())
+                {
+                    drop_root();
+                    return Err(anyhow::Error::new(HeldInPlace {
+                        why: prior.why,
+                        newly: false,
+                    }));
+                }
+            }
+            if let Err(e) = copy_dir_recursive(&src, &dest) {
+                drop_root();
+                return Err(e);
+            }
+            if let Err(e) = super::reparse_hold::remove_entry(&src) {
+                // The copy is whole; the source stays. Recorded, so the next
+                // pass makes no second copy.
+                let why = format!(
+                    "drift: moved a copy aside but could not remove {}: {e}",
+                    src.display()
+                );
+                let newly = db.map_or(true, |db| {
+                    super::reparse_hold::note(
+                        db,
+                        &src,
+                        &super::reparse_hold::Hold::copied(&why, &dest),
+                    )
+                });
+                return Err(anyhow::Error::new(HeldInPlace { why, newly }));
+            }
+            if let Some(db) = db {
+                super::reparse_hold::clear(db, &src);
             }
             Ok(dest)
         }
@@ -1481,7 +1573,7 @@ fn quarantine_item(outcome: &DriftOutcome) -> Result<PathBuf> {
 
 /// [`quarantine_item`] plus the record `put_back` needs to find the copy again.
 fn quarantine_and_record(state: &AppState, outcome: &DriftOutcome) -> Result<PathBuf> {
-    let dest = quarantine_item(outcome)?;
+    let dest = quarantine_item_in(outcome, Some(state.db_path.as_std_path()))?;
     super::put_back::record_origin(
         state,
         &outcome.kind,
@@ -1496,6 +1588,10 @@ fn quarantine_and_record(state: &AppState, outcome: &DriftOutcome) -> Result<Pat
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     scenery_core::safe_copy::copy_tree(src, dst).map(|_| ())
 }
+
+#[cfg(test)]
+#[path = "drift_held_tests.rs"]
+mod held_tests;
 
 #[cfg(all(test, unix))]
 pub(super) fn quarantine_and_record_for_tests(

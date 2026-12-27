@@ -2320,12 +2320,13 @@ async fn cmd_skill_info(id: &str) -> Result<()> {
         current_status: String,
         installed_at: String,
         channel: Option<String>,
+        deactivated: bool,
     }
 
     let row: Option<InstallRow> = conn
         .query_row(
-            "SELECT active_version, install_root, current_status, installed_at, channel \
-             FROM installed_skills WHERE skill_id = ?1",
+            "SELECT active_version, install_root, current_status, installed_at, channel, \
+             COALESCE(deactivated, 0) FROM installed_skills WHERE skill_id = ?1",
             [id],
             |row| {
                 Ok(InstallRow {
@@ -2334,6 +2335,7 @@ async fn cmd_skill_info(id: &str) -> Result<()> {
                     current_status: row.get(2)?,
                     installed_at: row.get(3)?,
                     channel: row.get(4)?,
+                    deactivated: row.get::<_, i64>(5)? != 0,
                 })
             },
         )
@@ -2352,10 +2354,19 @@ async fn cmd_skill_info(id: &str) -> Result<()> {
     println!("Install root:   {}", install.install_root);
     println!("Installed at:   {}", install.installed_at);
 
-    // Load manifest for additional details.
+    // Load manifest for additional details. A deactivated skill's `active`
+    // may still hold whatever its deactivation could not clear (the row
+    // decides, never what sits there), so it is not read.
     let active_path = camino::Utf8PathBuf::from(&install.install_root).join("active");
-    match SkillPackage::load_from_dir(&active_path) {
-        Ok(pkg) => {
+    let manifest = if install.deactivated || install.current_status == "deactivated" {
+        println!("Manifest:       not read (the skill is deactivated on this device)");
+        None
+    } else {
+        Some(SkillPackage::load_from_dir(&active_path))
+    };
+    match manifest {
+        None => {}
+        Some(Ok(pkg)) => {
             println!(
                 "Description:    {}",
                 pkg.manifest.description.as_deref().unwrap_or("(none)")
@@ -2363,7 +2374,7 @@ async fn cmd_skill_info(id: &str) -> Result<()> {
             println!("Publisher:      {}", pkg.manifest.publisher);
             println!("Workflow steps: {}", pkg.workflow.steps.len());
         }
-        Err(e) => {
+        Some(Err(e)) => {
             eprintln!("warning: could not load skill manifest: {e:#}");
         }
     }

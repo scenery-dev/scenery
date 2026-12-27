@@ -13,7 +13,12 @@
 //!    (`adopted` / `file_delete`, `detail.reason = "revoked_skill_reappeared"`)
 //!    written before the move, so `scenery uninstall` puts it back. A move or
 //!    copy that fails takes the journal entry back and changes nothing; the
-//!    next pass retries.
+//!    next pass retries. A folder holding an online-only file (Windows; see
+//!    [`super::super::reparse_hold`]) is only ever renamed, never copied:
+//!    when the rename fails it stays exactly as it is, and the hold is
+//!    recorded so later passes make no backup and report it only once. At
+//!    most one copy of an entry is made while it stays (a copy whose source
+//!    could not be removed is recorded too).
 //! 2. **Out of every client folder.** Every client root is covered (the same
 //!    list as [`super::client_roots`]).
 //! 3. **Reported.** An `auto_manage_attempts` row (status `revoked`, reason
@@ -63,14 +68,14 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
-use scenery_core::fs_retry;
 use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal};
 use scenery_core::state::AppState;
 use std::fs;
 use std::path::{Path, PathBuf};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::managed_paths::foreign::fold_slug;
+use crate::managed_paths::reparse_hold;
 
 /// The audit event, attempt reason and journal reason for a revoked skill
 /// that came back.
@@ -359,7 +364,7 @@ fn sweep_inner(state: &AppState, only: Option<&str>) -> ReappearReport {
     };
     let journal = RestoreJournal::for_state(state);
     for (target, entry) in found {
-        match move_out(&journal, &target, &entry) {
+        match move_out(state, &journal, &target, &entry) {
             Ok(backup) => {
                 warn!(
                     slug = %target.slug,
@@ -371,7 +376,21 @@ fn sweep_inner(state: &AppState, only: Option<&str>) -> ReappearReport {
                 record(state, &target, &entry, &backup);
                 report.moved.push(entry);
             }
-            Err(e) => {
+            Err(Stay::Held { why, newly }) => {
+                if newly {
+                    warn!(
+                        slug = %target.slug,
+                        path = %entry.display(),
+                        error = %why,
+                        "revoked skill reappeared, but its folder cannot be moved out; it is left exactly as it is (nothing copied or deleted)"
+                    );
+                    record_held(state, &target, &entry);
+                } else {
+                    debug!(slug = %target.slug, path = %entry.display(), "revoked skill: the held folder is still where it was");
+                }
+                report.failed.push((entry, why));
+            }
+            Err(Stay::Failed(e)) => {
                 warn!(
                     slug = %target.slug,
                     path = %entry.display(),
@@ -385,16 +404,43 @@ fn sweep_inner(state: &AppState, only: Option<&str>) -> ReappearReport {
     report
 }
 
+/// Why [`move_out`] left an entry where it is.
+enum Stay {
+    /// It holds a special entry (an online-only file and the like) and could
+    /// not be renamed, or one backup of it was already made and it could not
+    /// be removed: nothing was copied or deleted this time. `newly` says
+    /// whether this is a change of state (reported) or not (quiet).
+    Held { why: String, newly: bool },
+    /// The backup or the move failed; the next pass retries.
+    Failed(anyhow::Error),
+}
+
 /// Journal, then move `entry` into a fresh backup folder. Returns the backup.
 /// On any failure the journal entry is taken back and `entry` is where it was.
-fn move_out(journal: &RestoreJournal, target: &Target, entry: &Path) -> Result<PathBuf> {
+///
+/// The move is one rename of the entry (a folder moves whole, links inside
+/// as links). When the rename fails (another drive, a folder in use) a tree
+/// that holds a special entry is never copied (the copy would open an
+/// online-only file) and at most one backup is ever made of an entry while
+/// it stays: the state is recorded in `sync_state` ([`reparse_hold`]), so the
+/// next pass neither copies it again nor reports it again.
+fn move_out(
+    state: &AppState,
+    journal: &RestoreJournal,
+    target: &Target,
+    entry: &Path,
+) -> std::result::Result<PathBuf, Stay> {
+    let db = state.db_path.as_std_path();
     let dest = journal.new_backup_dest(BACKUP_KIND, &target.slug);
     let dest_std = dest.as_std_path().to_path_buf();
     let parent = dest_std
         .parent()
-        .context("revoked skills: backup path has no parent")?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("revoked skills: creating {}", parent.display()))?;
+        .context("revoked skills: backup path has no parent")
+        .map_err(Stay::Failed)?
+        .to_path_buf();
+    fs::create_dir_all(&parent)
+        .with_context(|| format!("revoked skills: creating {}", parent.display()))
+        .map_err(Stay::Failed)?;
     journal
         .append(
             JournalEntry::new(
@@ -409,40 +455,86 @@ fn move_out(journal: &RestoreJournal, target: &Target, entry: &Path) -> Result<P
                 "skill_id": target.skill_id,
             })),
         )
-        .context("revoked skills: journaling the backup")?;
+        .context("revoked skills: journaling the backup")
+        .map_err(Stay::Failed)?;
     let undo_journal = || {
         let d = dest.to_string();
         let _ = journal.remove_where(|e| e.backup_path.as_deref() == Some(d.as_str()));
-        let _ = fs::remove_dir(parent);
+        let _ = fs::remove_dir(&parent);
+        if let Some(ts) = parent.parent() {
+            let _ = fs::remove_dir(ts);
+        }
     };
-    if fs_retry::rename(entry, &dest_std).is_ok() {
+    let renamed = reparse_hold::rename(entry, &dest_std);
+    if renamed.is_ok() {
+        reparse_hold::clear(db, entry);
         return Ok(dest_std);
+    }
+    let rename_err = renamed.err().map(|e| e.to_string()).unwrap_or_default();
+    // A special entry inside: never copied, never deleted.
+    if let Some(why) = reparse_hold::held_reason(entry) {
+        undo_journal();
+        let why = format!("{why}; it could not be moved whole ({rename_err})");
+        let newly = reparse_hold::note(db, entry, &reparse_hold::Hold::held(&why));
+        return Err(Stay::Held { why, newly });
+    }
+    // One backup already made of this entry while it stays: not another.
+    if let Some(prior) = reparse_hold::recorded(db, entry) {
+        if prior
+            .backup
+            .as_deref()
+            .is_some_and(|b| fs::symlink_metadata(b).is_ok())
+        {
+            undo_journal();
+            return Err(Stay::Held {
+                why: prior.why,
+                newly: false,
+            });
+        }
     }
     // Another file system (or a rename refused): copy, then delete.
     let src = match camino::Utf8Path::from_path(entry) {
         Some(p) => p,
         None => {
             undo_journal();
-            anyhow::bail!(
+            return Err(Stay::Failed(anyhow::anyhow!(
                 "revoked skills: path is not valid UTF-8: {}",
                 entry.display()
-            );
+            )));
         }
     };
     if let Err(e) = journal.backup_tree_to(src, &dest) {
         undo_journal();
-        return Err(e);
+        return Err(Stay::Failed(e));
     }
-    let is_dir = fs::symlink_metadata(entry).is_ok_and(|m| m.is_dir());
-    let removed = if is_dir {
-        fs_retry::remove_dir_all(entry)
-    } else {
-        fs::remove_file(entry)
-    };
     // The backup is complete and journaled: a delete that fails part-way
-    // loses nothing, and the next pass takes what is left (with a new backup).
-    removed.with_context(|| format!("revoked skills: removing {}", entry.display()))?;
+    // loses nothing. It is recorded, so the next pass makes no second backup.
+    if let Err(e) = reparse_hold::remove_entry(entry) {
+        let why = format!("revoked skills: removing {}: {e}", entry.display());
+        let newly = reparse_hold::note(db, entry, &reparse_hold::Hold::copied(&why, &dest_std));
+        return Err(Stay::Held { why, newly });
+    }
+    reparse_hold::clear(db, entry);
     Ok(dest_std)
+}
+
+/// Report an entry held in place once (see [`move_out`]): an audit event of
+/// the hold, with the path masked.
+fn record_held(state: &AppState, target: &Target, entry: &Path) {
+    let path = entry.to_string_lossy().to_string();
+    scenery_core::audit::write_audit_event_direct(
+        &state.db_path,
+        &scenery_core::audit::AuditEvent {
+            event_type: REASON_REAPPEARED.into(),
+            payload: serde_json::json!({
+                "slug": target.slug,
+                "skill_id": target.skill_id,
+                "path": scenery_core::path_mask::mask_user_paths(&path),
+                "reason": "skill_revoked",
+                "action": reparse_hold::REASON_HELD,
+            }),
+        },
+    );
 }
 
 fn record(state: &AppState, target: &Target, entry: &Path, backup: &Path) {
@@ -475,3 +567,7 @@ fn record(state: &AppState, target: &Target, entry: &Path, backup: &Path) {
 #[cfg(all(test, unix))]
 #[path = "revoked_reappear_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "revoked_reappear_held_tests.rs"]
+mod held_tests;

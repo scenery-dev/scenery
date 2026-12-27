@@ -287,7 +287,7 @@ pub fn neutralize(state: &AppState, row: &TrackedRow, reason: &str) -> Result<Ne
                 let target = fs::read_link(&entry)
                     .map(|t| t.to_string_lossy().to_string())
                     .unwrap_or_default();
-                fs::remove_file(&entry)
+                scenery_core::links::remove_link(&entry)
                     .with_context(|| format!("tracked: removing link {}", entry.display()))?;
                 record(
                     &conn,

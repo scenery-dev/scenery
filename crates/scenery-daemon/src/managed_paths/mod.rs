@@ -58,6 +58,7 @@ pub mod plugin_marketplace;
 pub mod projection_outcome;
 pub mod pusher;
 pub mod put_back;
+pub mod reparse_hold;
 pub mod rollback;
 pub mod scan_collect;
 pub mod scanner;

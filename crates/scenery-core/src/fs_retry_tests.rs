@@ -240,6 +240,8 @@ fn a_non_link_reparse_point_stops_the_removal_before_any_delete() {
     .unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::Other);
     assert!(err.to_string().contains("cloud.txt"), "{err}");
+    assert!(is_reparse_refusal(&err), "the refusal is recognisable");
+    assert!(!is_reparse_refusal(&std::io::Error::other("x")));
     assert!(dir.join("a.txt").exists());
     assert!(cloud.exists());
 }

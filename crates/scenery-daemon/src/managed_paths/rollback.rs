@@ -504,21 +504,14 @@ fn restore_item(
             )
         })?;
     } else if original_path.exists() {
-        if original_path.is_dir() {
-            fs_retry::remove_dir_all(original_path).with_context(|| {
-                format!(
-                    "restore_item: failed to remove F2-managed dir: {}",
-                    original_path.display()
-                )
-            })?;
-        } else {
-            fs::remove_file(original_path).with_context(|| {
-                format!(
-                    "restore_item: failed to remove F2-managed file: {}",
-                    original_path.display()
-                )
-            })?;
-        }
+        // Classified, never followed; a special entry (an online-only file)
+        // is never removed, so the restore stops with nothing deleted.
+        super::reparse_hold::remove_entry(original_path).with_context(|| {
+            format!(
+                "restore_item: failed to remove F2-managed entry: {}",
+                original_path.display()
+            )
+        })?;
     }
 
     // Ensure parent exists.

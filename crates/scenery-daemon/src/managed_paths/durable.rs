@@ -6,8 +6,21 @@
 //! plain `sync_all` when the volume does not support it (network and some
 //! external volumes answer `ENOTSUP`/`EINVAL`). Elsewhere `sync_all` is the
 //! full flush.
+//!
+//! Windows: each entry is classified first ([`scenery_core::reparse::classify`],
+//! never followed). A plain file is flushed (`FlushFileBuffers`, through
+//! `sync_all`) on a handle opened for write without truncating, sharing read,
+//! write and delete, with `FILE_FLAG_OPEN_REPARSE_POINT` so the open never
+//! goes through a reparse point. A link, an online-only file or any other
+//! reparse point is skipped (opening it could follow the link or download
+//! the file), and so is a read-only file: it cannot be opened for write, and
+//! its content was not just written by Scenery, so a debug line names it and
+//! its attribute is never changed. Folders are not flushed: NTFS journals
+//! folder changes itself, and a folder handle would need backup semantics.
 
-use anyhow::{Context, Result};
+#[cfg(not(windows))]
+use anyhow::Context;
+use anyhow::Result;
 use std::fs;
 use std::path::Path;
 
@@ -28,39 +41,57 @@ fn full_sync(f: &fs::File) -> std::io::Result<()> {
 
 /// Flush one path (file or directory) without following a link.
 pub fn sync_path(p: &Path) -> Result<()> {
-    let f = fs::File::open(p).with_context(|| format!("could not open {}", p.display()))?;
-    full_sync(&f).with_context(|| format!("could not flush {}", p.display()))
+    #[cfg(windows)]
+    {
+        win::sync_entry(p)
+    }
+    #[cfg(not(windows))]
+    {
+        let f = fs::File::open(p).with_context(|| format!("could not open {}", p.display()))?;
+        full_sync(&f).with_context(|| format!("could not flush {}", p.display()))
+    }
 }
 
 /// Flush every regular file and directory under `root` (links are not
 /// followed: their entry is flushed with the directory that holds it), then
-/// `root` itself and the directory that holds it.
+/// `root` itself and the directory that holds it. Windows: every plain file
+/// under `root` (see the module doc).
 pub fn sync_tree(root: &Path) -> Result<()> {
-    let meta =
-        fs::symlink_metadata(root).with_context(|| format!("could not read {}", root.display()))?;
-    if meta.is_dir() {
-        for e in fs::read_dir(root).with_context(|| format!("could not read {}", root.display()))? {
-            let p = e
-                .with_context(|| format!("could not read {}", root.display()))?
-                .path();
-            let m = fs::symlink_metadata(&p)
-                .with_context(|| format!("could not read {}", p.display()))?;
-            if m.is_dir() {
-                sync_dir_contents(&p)?;
-            } else if m.is_file() {
-                sync_path(&p)?;
+    #[cfg(windows)]
+    {
+        win::sync_tree(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let meta = fs::symlink_metadata(root)
+            .with_context(|| format!("could not read {}", root.display()))?;
+        if meta.is_dir() {
+            for e in
+                fs::read_dir(root).with_context(|| format!("could not read {}", root.display()))?
+            {
+                let p = e
+                    .with_context(|| format!("could not read {}", root.display()))?
+                    .path();
+                let m = fs::symlink_metadata(&p)
+                    .with_context(|| format!("could not read {}", p.display()))?;
+                if m.is_dir() {
+                    sync_dir_contents(&p)?;
+                } else if m.is_file() {
+                    sync_path(&p)?;
+                }
             }
+            sync_path(root)?;
+        } else if meta.is_file() {
+            sync_path(root)?;
         }
-        sync_path(root)?;
-    } else if meta.is_file() {
-        sync_path(root)?;
+        if let Some(parent) = root.parent() {
+            sync_path(parent)?;
+        }
+        Ok(())
     }
-    if let Some(parent) = root.parent() {
-        sync_path(parent)?;
-    }
-    Ok(())
 }
 
+#[cfg(not(windows))]
 fn sync_dir_contents(dir: &Path) -> Result<()> {
     for e in fs::read_dir(dir).with_context(|| format!("could not read {}", dir.display()))? {
         let p = e
@@ -76,3 +107,70 @@ fn sync_dir_contents(dir: &Path) -> Result<()> {
     }
     sync_path(dir)
 }
+
+#[cfg(windows)]
+mod win {
+    use super::full_sync;
+    use anyhow::{Context, Result};
+    use scenery_core::reparse::{classify, Entry};
+    use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    /// One entry: a plain file is flushed, anything else is left alone.
+    pub(super) fn sync_entry(p: &Path) -> Result<()> {
+        match classify(p).with_context(|| format!("could not read {}", p.display()))? {
+            Entry::File => flush_file(p),
+            Entry::Dir => Ok(()),
+            other => {
+                tracing::debug!(path = %p.display(), entry = ?other, "durable: not flushed (a link or special entry)");
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn sync_tree(root: &Path) -> Result<()> {
+        let mut dirs =
+            match classify(root).with_context(|| format!("could not read {}", root.display()))? {
+                Entry::Dir => vec![root.to_path_buf()],
+                _ => return sync_entry(root),
+            };
+        while let Some(d) = dirs.pop() {
+            for e in fs::read_dir(&d).with_context(|| format!("could not read {}", d.display()))? {
+                let p = e
+                    .with_context(|| format!("could not read {}", d.display()))?
+                    .path();
+                match classify(&p).with_context(|| format!("could not read {}", p.display()))? {
+                    Entry::Dir => dirs.push(p),
+                    _ => sync_entry(&p)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `FlushFileBuffers` needs a handle with write access; a read-only file
+    /// cannot be opened so and is skipped (see the module doc).
+    fn flush_file(p: &Path) -> Result<()> {
+        let meta =
+            fs::symlink_metadata(p).with_context(|| format!("could not read {}", p.display()))?;
+        if meta.permissions().readonly() {
+            tracing::debug!(path = %p.display(), "durable: a read-only file is not flushed");
+            return Ok(());
+        }
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(p)
+            .with_context(|| format!("could not open {}", p.display()))?;
+        full_sync(&f).with_context(|| format!("could not flush {}", p.display()))
+    }
+}
+
+#[cfg(test)]
+#[path = "durable_tests.rs"]
+mod tests;

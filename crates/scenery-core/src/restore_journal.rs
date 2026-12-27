@@ -252,8 +252,11 @@ impl RestoreJournal {
         }
 
         // Symlink-safe: a link is backed up as a link, never followed.
-        crate::safe_copy::copy_tree(source.as_std_path(), dest.as_std_path())
-            .with_context(|| format!("restore_journal: failed to back up {source} -> {dest}"))?;
+        if let Err(e) = complete_copy(source, &dest) {
+            discard_partial(&dest);
+            return Err(e)
+                .with_context(|| format!("restore_journal: failed to back up {source} -> {dest}"));
+        }
 
         Ok(dest)
     }
@@ -289,14 +292,19 @@ impl RestoreJournal {
     /// symlink-safe and size-capped (see [`crate::safe_copy`]); on any error
     /// the partial copy is removed and `Err` returned, so the caller must not
     /// delete `source`.
+    ///
+    /// Windows: a link inside (a junction, a folder or file symlink) is kept
+    /// as a link, never followed. An online-only file or any other reparse
+    /// point that is not a link is never opened, so it cannot be in a copy:
+    /// such a tree is not backed up (`Err`, nothing kept), because a backup
+    /// missing the user's file must never be taken for a whole one.
     pub fn backup_tree_to(&self, source: &Utf8Path, dest: &Utf8Path) -> Result<()> {
         anyhow::ensure!(
             fs::symlink_metadata(dest.as_std_path()).is_err(),
             "restore_journal: backup destination already exists: {dest}"
         );
-        if let Err(e) = crate::safe_copy::copy_tree(source.as_std_path(), dest.as_std_path()) {
-            let _ = crate::fs_retry::remove_dir_all(dest.as_std_path());
-            let _ = fs::remove_file(dest.as_std_path());
+        if let Err(e) = complete_copy(source, dest) {
+            discard_partial(dest);
             return Err(e)
                 .with_context(|| format!("restore_journal: failed to back up {source} -> {dest}"));
         }
@@ -331,9 +339,12 @@ impl RestoreJournal {
         if dest.exists() {
             dest = unique_sibling(&dest);
         }
-        crate::safe_copy::copy_tree(source.as_std_path(), dest.as_std_path()).with_context(
-            || format!("restore_journal: failed to back up file {source} -> {dest}"),
-        )?;
+        if let Err(e) = complete_copy(source, &dest) {
+            discard_partial(&dest);
+            return Err(e).with_context(|| {
+                format!("restore_journal: failed to back up file {source} -> {dest}")
+            });
+        }
         Ok(dest)
     }
 
@@ -544,6 +555,37 @@ impl RestoreJournal {
 }
 
 /// Lowercase alphanumeric/dash form of a client name, safe as a directory name.
+/// [`crate::safe_copy::copy_tree`], failing when the copy left out a
+/// reparse point that is not a link (Windows: an online-only file and the
+/// like), so a backup is either whole or not made. A link the copy could not
+/// make is a link, not data, and does not fail it.
+fn complete_copy(source: &Utf8Path, dest: &Utf8Path) -> Result<()> {
+    let stats = crate::safe_copy::copy_tree(source.as_std_path(), dest.as_std_path())?;
+    let held = format!("({})", crate::safe_copy::SKIP_NOT_A_LINK_REPARSE_POINT);
+    if let Some(entry) = stats.skipped.iter().find(|s| s.ends_with(&held)) {
+        anyhow::bail!(
+            "{source} holds {entry}, a special file (such as an online-only file) that cannot be copied without opening it"
+        );
+    }
+    Ok(())
+}
+
+/// Removes a partial backup at `dest` (links inside as links).
+fn discard_partial(dest: &Utf8Path) {
+    match crate::reparse::classify(dest.as_std_path()) {
+        Ok(crate::reparse::Entry::Dir) => {
+            let _ = crate::fs_retry::remove_dir_all(dest.as_std_path());
+        }
+        Ok(crate::reparse::Entry::File) => {
+            let _ = crate::fs_retry::remove_file(dest.as_std_path());
+        }
+        Ok(crate::reparse::Entry::Link(_)) => {
+            let _ = crate::links::remove_link(dest.as_std_path());
+        }
+        _ => {}
+    }
+}
+
 fn client_slug(client: &str) -> String {
     let slug: String = client
         .chars()
@@ -695,6 +737,32 @@ mod tests {
 
     fn cleanup(path: &Utf8Path) {
         let _ = crate::fs_retry::remove_dir_all(path.as_std_path());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn journal_backup_of_a_tree_with_a_junction_keeps_the_junction() {
+        let root = temp_root("junction");
+        let src = root.join("src");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(src.as_std_path()).unwrap();
+        std::fs::create_dir_all(outside.as_std_path()).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        std::fs::write(src.join("SKILL.md"), b"s").unwrap();
+        crate::links::create_dir_link(outside.as_std_path(), src.join("docs").as_std_path())
+            .unwrap();
+        let journal = RestoreJournal::new(root.join("data"));
+        let dest = root.join("dest");
+        journal.backup_tree_to(&src, &dest).unwrap();
+        assert_eq!(
+            crate::reparse::classify(dest.join("docs").as_std_path()).unwrap(),
+            crate::reparse::Entry::Link(crate::reparse::LinkKind::Junction)
+        );
+        assert_eq!(std::fs::read(dest.join("SKILL.md")).unwrap(), b"s");
+        // Removing the backup removes the junction, never what it points at.
+        crate::fs_retry::remove_dir_all(dest.as_std_path()).unwrap();
+        assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+        cleanup(&root);
     }
 
     #[cfg(windows)]

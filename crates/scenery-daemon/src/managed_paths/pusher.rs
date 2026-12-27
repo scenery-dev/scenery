@@ -691,7 +691,7 @@ impl ManagedPathsPusher {
                     slug: slug.to_string(),
                 }));
             }
-            fs::remove_file(&skill_dir).with_context(|| {
+            scenery_core::links::remove_link(&skill_dir).with_context(|| {
                 format!(
                     "pusher: failed to remove managed symlink at {}",
                     skill_dir.display()
@@ -1198,7 +1198,25 @@ impl ManagedPathsPusher {
                 );
             }
             let mut set_aside = false;
-            if !tree_dir.is_symlink() {
+            // A tree that holds an online-only file (or another reparse point
+            // that is not a link) is never copied or deleted: it is moved
+            // whole into the backups, and that move is its backup.
+            let held = if tree_dir.is_symlink() {
+                None
+            } else {
+                super::reparse_hold::held_reason(&tree_dir)
+            };
+            if let Some(why) = held {
+                match self.move_held_tree(slug, &tree_dir, &why) {
+                    Ok(()) => set_aside = true,
+                    Err(e) if revoke && own_off.is_none() => {
+                        return self
+                            .held_left_in_place(slug, &skill_dir, &path_key, removed, unread, e);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if !set_aside && !tree_dir.is_symlink() {
                 // A whole-tree backup of a handed-over skill must succeed
                 // (the tree stays otherwise, even for a revoke); a failed
                 // edit backup of an auto-managed own skill does not stop a
@@ -1269,9 +1287,26 @@ impl ManagedPathsPusher {
             }
             crash_point(slug, "after_backup")?;
             if !set_aside {
-                remove_dir_sidecar_last(&tree_dir).with_context(|| {
+                let gone = remove_dir_sidecar_last(&tree_dir).with_context(|| {
                     format!("pusher: failed to remove skill dir: {}", tree_dir.display())
-                })?;
+                });
+                match gone {
+                    Ok(()) => {}
+                    // A special entry that appeared after the check: what is
+                    // left is moved whole, never deleted.
+                    Err(e) if super::reparse_hold::is_refusal(&e) => {
+                        let why = format!("{e:#}");
+                        if let Err(e) = self.move_held_tree(slug, &tree_dir, &why) {
+                            if revoke && own_off.is_none() {
+                                return self.held_left_in_place(
+                                    slug, &skill_dir, &path_key, removed, unread, e,
+                                );
+                            }
+                            return Err(e);
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             removed = true;
             crash_point(slug, "after_delete")?;
@@ -1316,6 +1351,72 @@ impl ManagedPathsPusher {
         })
     }
 
+    /// Move a tree that holds a special entry whole into
+    /// `restore-backups/<ts>/reparse-held/<slug>` (see
+    /// [`super::reparse_hold`]); nothing is copied or deleted. `Err` when the
+    /// rename cannot be made (another drive, a file in use), the tree as it
+    /// was.
+    fn move_held_tree(&self, slug: &str, tree_dir: &Path, why: &str) -> Result<()> {
+        let dest = super::reparse_hold::move_whole_into_backups(
+            &self.journal(),
+            slug,
+            tree_dir,
+            JournalSource::Adopted,
+            serde_json::json!({}),
+        )?;
+        super::reparse_hold::clear(self.db_path.as_std_path(), tree_dir);
+        warn!(
+            slug,
+            path = %tree_dir.display(),
+            backup = %dest.display(),
+            why,
+            "pusher: the skill folder holds a special file (such as an online-only file); it was moved whole into Scenery's backups, nothing was deleted"
+        );
+        Ok(())
+    }
+
+    /// An IT removal (revoke, purge, deactivate) of a skill whose folder holds
+    /// a special entry and cannot be moved whole: the kill switch still takes
+    /// effect (Claude Code's link is already gone, the marker row goes, so
+    /// nothing of Scenery's serves or projects it again; the install row and
+    /// the revocation keep it from running through Scenery, and
+    /// `tracked::reappear` keeps trying to move a revoked one out). The folder
+    /// stays exactly as it is and is reported once per change of state.
+    fn held_left_in_place(
+        &self,
+        slug: &str,
+        skill_dir: &Path,
+        path_key: &str,
+        mut removed: bool,
+        unread: Option<anyhow::Error>,
+        e: anyhow::Error,
+    ) -> Result<RemoveOutcome> {
+        let why = format!("{e:#}");
+        let db = self.db_path.as_std_path();
+        if super::reparse_hold::note(db, skill_dir, &super::reparse_hold::Hold::held(&why)) {
+            warn!(
+                slug,
+                path = %skill_dir.display(),
+                error = %why,
+                "pusher: the skill folder holds a special file and could not be moved; it is left as it is (nothing deleted) and the skill is removed from Scenery anyway"
+            );
+        } else {
+            debug!(slug, path = %skill_dir.display(), "pusher: the held skill folder is still left as it is");
+        }
+        removed |= self
+            .delete_db_marker(path_key)
+            .context("pusher: failed to delete managed_path_markers for a held skill")?;
+        if let Some(e) = unread {
+            return Err(unread_after_teardown(slug, e));
+        }
+        Ok(RemoveOutcome {
+            removed,
+            backup_failure: None,
+            own: None,
+            left_in_place: Some(skill_dir.to_path_buf()),
+        })
+    }
+
     /// The folder (or link) at a skill's path is not provably Scenery's: the
     /// user's content is not something a teardown removes, so this is not a
     /// failure. It stays as it is and the stale marker row goes, so nothing
@@ -1324,11 +1425,16 @@ impl ManagedPathsPusher {
     /// by (legacy, or none) is not this function's to drop. Returns whether a
     /// row was removed.
     fn leave_in_place(&self, slug: &str, skill_dir: &Path, path_key: &str) -> Result<bool> {
-        warn!(
-            slug,
-            path = %skill_dir.display(),
-            "pusher: refusing to remove the directory — not Scenery-managed; left in place"
-        );
+        if super::reparse_hold::recorded(self.db_path.as_std_path(), skill_dir).is_some() {
+            // Already reported once, when it could not be moved.
+            debug!(slug, path = %skill_dir.display(), "pusher: the held skill folder is left as it is");
+        } else {
+            warn!(
+                slug,
+                path = %skill_dir.display(),
+                "pusher: refusing to remove the directory — not Scenery-managed; left in place"
+            );
+        }
         if !self.owns_path(skill_dir) {
             return Ok(false);
         }
@@ -2265,6 +2371,10 @@ pub fn left_in_place_note(slug: &str) -> Option<String> {
 /// Delete the tree at `dir`, its `.scenery-managed.json` last: a delete cut
 /// short leaves the proof that the rest is Scenery's, so the retry finishes it.
 /// Links inside are unlinked, never followed.
+/// Each entry is classified first and removed without following it
+/// ([`super::reparse_hold::remove_entry`]): a link as a link, and on Windows a
+/// special entry (an online-only file) is never removed (the error is
+/// [`super::reparse_hold::is_refusal`]).
 fn remove_dir_sidecar_last(dir: &Path) -> std::io::Result<()> {
     let sidecar = dir.join(ownership::MANAGED_MARKER_FILENAME);
     for entry in fs::read_dir(dir)? {
@@ -2272,13 +2382,7 @@ fn remove_dir_sidecar_last(dir: &Path) -> std::io::Result<()> {
         if entry.path() == sidecar {
             continue;
         }
-        if entry.file_type()?.is_dir() {
-            fs_retry::remove_dir_all(&entry.path())?;
-        } else {
-            // Windows removes a link to a folder only with `remove_dir`.
-            fs::remove_file(entry.path())
-                .or_else(|e| fs::remove_dir(entry.path()).map_err(|_| e))?;
-        }
+        super::reparse_hold::remove_entry(&entry.path())?;
     }
     fs_retry::remove_dir_all(dir)
 }
@@ -2296,8 +2400,7 @@ fn keep_unbacked_edits(data_root: &Path, slug: &str, tree: &Path) -> Result<std:
     Ok(dest)
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "pusher_revoke_tests.rs"]
 mod revoke_tests;
 

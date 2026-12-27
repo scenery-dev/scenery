@@ -92,7 +92,8 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Never follows a link at `p` or inside it (a link is removed as a link). Windows: read-only
 /// entries are deleted as they are (no attribute is cleared); a non-link reparse point anywhere in the
-/// tree fails the call with ErrorKind::Other naming that entry, before anything is deleted.
+/// tree fails the call with ErrorKind::Other naming that entry, before anything is deleted
+/// ([`is_reparse_refusal`] recognises that error).
 ///
 /// Unix: exactly `std::fs::remove_dir_all` (which removes a link at `p`
 /// itself and never follows one inside).
@@ -304,10 +305,33 @@ fn check_tree(root: &Path, classify: &dyn Fn(&Path) -> io::Result<Entry>) -> io:
 
 #[cfg(any(windows, test))]
 fn refused(p: &Path) -> io::Error {
-    io::Error::other(format!(
+    io::Error::other(ReparseRefusal(format!(
         "{} is a special file (such as a cloud placeholder or a mounted drive) that Scenery does not remove; nothing was deleted",
         p.display()
-    ))
+    )))
+}
+
+/// The error [`remove_dir_all`] carries when it refuses a tree because of a
+/// reparse point other than a link (see [`is_reparse_refusal`]).
+#[derive(Debug)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+struct ReparseRefusal(String);
+
+impl std::fmt::Display for ReparseRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ReparseRefusal {}
+
+/// Whether `e` is [`remove_dir_all`]'s refusal of a tree that holds a reparse
+/// point other than a link (an online-only file, a mounted drive and so on),
+/// with nothing deleted. Never true on macOS and Linux, where the call does
+/// not refuse.
+pub fn is_reparse_refusal(e: &io::Error) -> bool {
+    e.get_ref()
+        .is_some_and(|inner| inner.is::<ReparseRefusal>())
 }
 
 /// Whether the link at `p` is a folder link (a junction, or a symlink

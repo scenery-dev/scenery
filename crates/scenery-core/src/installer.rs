@@ -202,10 +202,13 @@ fn uninstall_skill_inner(
     };
 
     let active_path = std::path::Path::new(&install_root).join("active");
-    if active_path.exists() || active_path.is_symlink() {
-        fs::remove_file(&active_path)
-            .or_else(|_| crate::fs_retry::remove_dir_all(&active_path))
-            .ok();
+    if let Err(e) = clear_active_entry(&active_path) {
+        tracing::warn!(
+            skill_id,
+            path = %active_path.display(),
+            error = %e,
+            "installer: could not clear the active entry; it is left as it is and the skill is deactivated anyway"
+        );
     }
 
     let skill_dir = std::path::Path::new(&install_root);
@@ -294,6 +297,22 @@ pub fn register_skill_projection_remover(remover: SkillProjectionRemover) {
 ///
 /// Returns `true` if the skill was active and has been deactivated,
 /// `false` if the skill was not found or was already deactivated.
+/// Clears a deactivated skill's `active` entry without ever deleting what a
+/// link points at or anything the user put there: nothing there is fine, a
+/// link is removed as a link, a real folder or file is moved aside beside it
+/// ([`crate::links::move_aside`]), and anything else (an online-only file, a
+/// mounted volume) is an error with nothing touched. The caller goes on with
+/// the deactivation either way: what keeps a deactivated skill from running
+/// is its `installed_skills` row, not the absence of `active`.
+pub fn clear_active_entry(active: &std::path::Path) -> std::io::Result<()> {
+    use crate::reparse::Entry;
+    match crate::reparse::classify(active)? {
+        Entry::Missing => Ok(()),
+        Entry::Link(_) => crate::links::remove_link(active),
+        _ => crate::links::move_aside(active).map(|_| ()),
+    }
+}
+
 pub fn deactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
     let conn = Connection::open(&state.db_path)?;
 
@@ -315,10 +334,13 @@ pub fn deactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
     }
 
     let active_path = std::path::Path::new(&install_root).join("active");
-    if active_path.exists() || active_path.is_symlink() {
-        fs::remove_file(&active_path)
-            .or_else(|_| crate::fs_retry::remove_dir_all(&active_path))
-            .ok();
+    if let Err(e) = clear_active_entry(&active_path) {
+        tracing::warn!(
+            skill_id,
+            path = %active_path.display(),
+            error = %e,
+            "installer: could not clear the active entry; it is left as it is and the skill is deactivated anyway"
+        );
     }
 
     conn.execute(

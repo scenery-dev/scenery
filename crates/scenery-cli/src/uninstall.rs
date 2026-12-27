@@ -1012,11 +1012,17 @@ pub(crate) fn restore_from_journal_in(
         .cloned()
         .collect();
     let entries = entries.as_slice();
+    // Folders moved whole because they hold an online-only file go back by
+    // a rename first; they are never copied.
+    restore_held_folders(entries, report, originals_dir);
     let choice_slugs = choice_slugs(entries);
     let mut handled: HashSet<&str> = HashSet::new();
 
     for newest in entries.iter().rev() {
         if !newest.source.should_restore() || newest.op == JournalOp::ConfigEdit {
+            continue;
+        }
+        if is_held_entry(newest) {
             continue;
         }
         // Client-config edits are handled key by key in `strip_client_configs`:
@@ -1124,6 +1130,80 @@ pub(crate) fn restore_from_journal_in(
         });
     }
     keep_content_replaced_by_use(entries, originals_dir, report);
+}
+
+/// A folder Scenery moved whole into its backups because it holds an
+/// online-only file or another special entry (`detail.reason =
+/// "held_reparse_point"`).
+fn is_held_entry(e: &JournalEntry) -> bool {
+    e.op == JournalOp::FileDelete
+        && e.backup_path.is_some()
+        && e.detail.get("reason").and_then(|v| v.as_str())
+            == Some(scenery_daemon::managed_paths::reparse_hold::REASON_HELD)
+}
+
+/// Put each held folder back with one rename (a copy would open the
+/// online-only file): at its own path when nothing is there, else into
+/// `originals_dir` beside the report. A rename that fails (another drive)
+/// is a failure with the backup kept, so a second run can finish it.
+fn restore_held_folders(
+    entries: &[JournalEntry],
+    report: &mut RestoreReport,
+    originals_dir: &Path,
+) {
+    for e in entries.iter().filter(|e| is_held_entry(e)) {
+        let Some(bp) = e.backup_path.as_deref() else {
+            continue;
+        };
+        let backup = Path::new(bp);
+        if !matches!(
+            scenery_core::reparse::classify(backup),
+            Ok(scenery_core::reparse::Entry::Dir)
+        ) {
+            // Already put back by an earlier run, or gone.
+            continue;
+        }
+        let target = Path::new(&e.target_path);
+        let name = e.slug.clone().unwrap_or_else(|| e.target_path.clone());
+        let free = matches!(
+            scenery_core::reparse::classify(target),
+            Ok(scenery_core::reparse::Entry::Missing)
+        );
+        let dest = if free {
+            target.to_path_buf()
+        } else {
+            originals_dir.join("reparse-held").join(format!(
+                "{name}-{}",
+                scenery_core::safe_copy::unique_token()
+            ))
+        };
+        let placed = dest
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| fs_retry::rename(backup, &dest));
+        match placed {
+            Ok(()) if free => report.restored.push(RestoredItem {
+                client: e.client.clone().unwrap_or_else(|| "Scenery".into()),
+                name,
+                restored_to: e.target_path.clone(),
+                from_backup: bp.to_string(),
+            }),
+            Ok(()) => report.preserved.push(PreservedItem {
+                name,
+                restored_original_at: e.target_path.clone(),
+                current_copy_at: dest.display().to_string(),
+                reason: "something else is at that path now, so the folder Scenery moved aside (it holds an online-only file) was put here".into(),
+            }),
+            Err(err) => {
+                let msg = format!(
+                    "could not put back '{}' from {bp}: {err} (the folder holds an online-only file and is only ever moved, never copied; it stays in Scenery's backups)",
+                    e.target_path
+                );
+                report.warnings.push(msg.clone());
+                report.failed.push(msg);
+            }
+        }
+    }
 }
 
 /// Pick the journal entry to replay for `newest`'s path (see
@@ -4039,3 +4119,62 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "uninstall_clients_tests.rs"]
 mod clients_tests;
+
+#[cfg(test)]
+mod held_restore_tests {
+    use super::*;
+    use scenery_core::restore_journal::JournalSource;
+
+    fn held_entry(target: &Path, backup: &Path) -> JournalEntry {
+        JournalEntry::new(
+            JournalOp::FileDelete,
+            JournalSource::Adopted,
+            target.to_string_lossy().to_string(),
+        )
+        .with_slug("x")
+        .with_backup_path(backup.to_string_lossy().to_string())
+        .with_detail(serde_json::json!({"reason": "held_reparse_point"}))
+    }
+
+    #[test]
+    fn a_held_folder_goes_back_whole_by_a_rename() {
+        let t = tempfile::tempdir().unwrap();
+        let backup = t.path().join("data/restore-backups/ts/reparse-held/x");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("cloud.txt"), b"c").unwrap();
+        let target = t.path().join("home/.agents/skills/x");
+        let mut report = RestoreReport::default();
+        restore_held_folders(
+            &[held_entry(&target, &backup)],
+            &mut report,
+            &t.path().join("report"),
+        );
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.restored.len(), 1);
+        assert_eq!(std::fs::read(target.join("cloud.txt")).unwrap(), b"c");
+        assert!(
+            std::fs::symlink_metadata(&backup).is_err(),
+            "moved, not copied"
+        );
+    }
+
+    #[test]
+    fn a_held_folder_whose_path_is_taken_goes_beside_the_report() {
+        let t = tempfile::tempdir().unwrap();
+        let backup = t.path().join("data/restore-backups/ts/reparse-held/x");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("cloud.txt"), b"c").unwrap();
+        let target = t.path().join("home/.agents/skills/x");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("SKILL.md"), b"new").unwrap();
+        let mut report = RestoreReport::default();
+        let originals = t.path().join("report");
+        restore_held_folders(&[held_entry(&target, &backup)], &mut report, &originals);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.preserved.len(), 1);
+        assert_eq!(std::fs::read(target.join("SKILL.md")).unwrap(), b"new");
+        let kept = PathBuf::from(&report.preserved[0].current_copy_at);
+        assert!(kept.starts_with(originals.join("reparse-held")));
+        assert_eq!(std::fs::read(kept.join("cloud.txt")).unwrap(), b"c");
+    }
+}

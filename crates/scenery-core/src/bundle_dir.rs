@@ -204,54 +204,232 @@ mod unix {
 #[cfg(not(unix))]
 mod fallback {
     use super::*;
+    use crate::reparse::{classify, Entry};
     use anyhow::Context;
     use camino::Utf8PathBuf;
     use std::fs;
+    use std::io::Write;
 
-    /// Path-based fallback: checks, then writes (no handle to hold).
+    /// Path-based fallback (Windows): no directory handle to hold, so before
+    /// every create each component from the bundle root down is classified
+    /// without following it, and a link (a junction or symlink) or any other
+    /// reparse point among them refuses the write. Files are created new
+    /// (`create_new`) with `FILE_FLAG_OPEN_REPARSE_POINT`, so the create
+    /// never goes through a reparse point put there after the check.
     pub struct BundleDir {
-        path: Utf8PathBuf,
+        /// The bundle root, as given to [`BundleDir::open_or_create`].
+        root: Utf8PathBuf,
+        /// The components from the root down to this folder.
+        rel: Vec<String>,
+    }
+
+    fn refuse_entry(path: &Utf8Path, entry: Entry) -> Result<()> {
+        match entry {
+            Entry::Dir => Ok(()),
+            Entry::Link(_) => anyhow::bail!("refusing to write through link {path}"),
+            Entry::OtherReparse { .. } => anyhow::bail!(
+                "refusing to write through {path} (a special entry such as an online-only file or a mounted drive)"
+            ),
+            Entry::File => anyhow::bail!("{path} exists and is not a directory"),
+            Entry::Missing => anyhow::bail!("{path} is gone"),
+        }
+    }
+
+    /// `name` is one plain component that Windows keeps as written.
+    fn check_name(name: &str) -> Result<()> {
+        super::check_component(name)?;
+        crate::win_names::check_component(name)
+            .map_err(|why| anyhow::anyhow!("invalid path component {name:?}: {why}"))
     }
 
     impl BundleDir {
         pub fn open_or_create(path: &Utf8Path) -> Result<Self> {
-            match fs::symlink_metadata(path) {
-                Ok(m) if m.file_type().is_symlink() => {
-                    anyhow::bail!("refusing to write through symlink {path}")
-                }
-                Ok(m) if m.is_dir() => {}
-                Ok(_) => anyhow::bail!("{path} exists and is not a directory"),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::create_dir(path)
+            match classify(path.as_std_path())
+                .with_context(|| format!("failed to inspect {path}"))?
+            {
+                Entry::Missing => fs::create_dir(path)
                     .with_context(|| format!("failed to create directory {path}"))?,
-                Err(e) => return Err(e).with_context(|| format!("failed to inspect {path}")),
+                other => refuse_entry(path, other)?,
             }
-            Ok(Self {
-                path: path.to_path_buf(),
-            })
+            let dir = Self {
+                root: path.to_path_buf(),
+                rel: Vec::new(),
+            };
+            dir.check_chain()?;
+            Ok(dir)
+        }
+
+        fn path(&self) -> Utf8PathBuf {
+            let mut p = self.root.clone();
+            for c in &self.rel {
+                p.push(c);
+            }
+            p
+        }
+
+        /// Every component from the bundle root down to this folder is a
+        /// plain folder, read without following anything.
+        fn check_chain(&self) -> Result<()> {
+            let mut p = self.root.clone();
+            let entry =
+                classify(p.as_std_path()).with_context(|| format!("failed to inspect {p}"))?;
+            refuse_entry(&p, entry)?;
+            for c in &self.rel {
+                p.push(c);
+                let entry =
+                    classify(p.as_std_path()).with_context(|| format!("failed to inspect {p}"))?;
+                refuse_entry(&p, entry)?;
+            }
+            Ok(())
         }
 
         pub fn subdir(&self, name: &str) -> Result<Self> {
-            super::check_component(name)?;
-            Self::open_or_create(&self.path.join(name))
+            check_name(name)?;
+            self.check_chain()?;
+            let path = self.path().join(name);
+            match classify(path.as_std_path())
+                .with_context(|| format!("failed to inspect {path}"))?
+            {
+                Entry::Missing => match fs::create_dir(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => {
+                        return Err(e).with_context(|| format!("failed to create directory {path}"))
+                    }
+                },
+                other => refuse_entry(&path, other)?,
+            }
+            let mut rel = self.rel.clone();
+            rel.push(name.to_string());
+            let dir = Self {
+                root: self.root.clone(),
+                rel,
+            };
+            dir.check_chain()?;
+            Ok(dir)
         }
 
         pub fn write_file(&self, name: &str, content: &[u8]) -> Result<()> {
-            super::check_component(name)?;
-            let path = self.path.join(name);
-            match fs::symlink_metadata(&path) {
-                Ok(m) if m.file_type().is_symlink() => {
-                    anyhow::bail!("refusing to write through symlink {path}")
-                }
-                Ok(m) if m.is_dir() => anyhow::bail!("{path} exists and is a directory"),
-                _ => {}
+            check_name(name)?;
+            self.check_chain()?;
+            let path = self.path().join(name);
+            match classify(path.as_std_path())
+                .with_context(|| format!("failed to inspect {path}"))?
+            {
+                Entry::Missing | Entry::File => {}
+                Entry::Dir => anyhow::bail!("{path} exists and is a directory"),
+                Entry::Link(_) => anyhow::bail!("refusing to write through link {path}"),
+                Entry::OtherReparse { .. } => anyhow::bail!(
+                    "refusing to write over {path} (a special entry such as an online-only file)"
+                ),
             }
-            let tmp = self
-                .path
-                .join(format!(".{name}.scn-import-{}.tmp", std::process::id()));
-            fs::write(&tmp, content).with_context(|| format!("failed to write {tmp}"))?;
-            crate::fs_retry::rename(tmp.as_std_path(), path.as_std_path())
-                .with_context(|| format!("failed to write {path}"))
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp = self.path().join(format!(
+                ".{name}.scn-import-{}-{nanos}.tmp",
+                std::process::id()
+            ));
+            let result = (|| -> Result<()> {
+                let mut opts = fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    opts.custom_flags(
+                        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+                    );
+                }
+                let mut f = opts
+                    .open(tmp.as_std_path())
+                    .with_context(|| format!("failed to create {tmp}"))?;
+                f.write_all(content)
+                    .with_context(|| format!("failed to write {tmp}"))?;
+                drop(f);
+                // The folder chain is checked again right before the rename.
+                self.check_chain()?;
+                crate::fs_retry::rename(tmp.as_std_path(), path.as_std_path())
+                    .with_context(|| format!("failed to write {path}"))
+            })();
+            if result.is_err() {
+                let _ = crate::fs_retry::remove_file(tmp.as_std_path());
+            }
+            result
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::fs;
+
+    fn junction(target: &std::path::Path, link: &std::path::Path) {
+        crate::links::create_dir_link(target, link).unwrap();
+        assert!(crate::links::is_link(link));
+    }
+
+    #[test]
+    fn bundle_dir_refuses_a_junction_parent() {
+        let t = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(t.path().to_path_buf()).unwrap();
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let out = root.join("out");
+        fs::create_dir_all(&out).unwrap();
+        junction(outside.as_std_path(), out.join("sub").as_std_path());
+
+        let dir = BundleDir::open_or_create(&out).unwrap();
+        assert!(dir.subdir("sub").is_err());
+        assert!(dir.write_file("sub", b"x").is_err());
+        assert_eq!(
+            fs::read_dir(&outside).unwrap().count(),
+            0,
+            "nothing escaped"
+        );
+    }
+
+    #[test]
+    fn bundle_dir_refuses_a_junction_root_and_a_parent_swapped_later() {
+        let t = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(t.path().to_path_buf()).unwrap();
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let link = root.join("link");
+        junction(outside.as_std_path(), link.as_std_path());
+        assert!(BundleDir::open_or_create(&link).is_err());
+
+        let bundle = root.join("bundle");
+        let dir = BundleDir::open_or_create(&bundle).unwrap();
+        let sub = dir.subdir("prompts").unwrap();
+        sub.write_file("system.txt", b"y").unwrap();
+        assert_eq!(fs::read(bundle.join("prompts/system.txt")).unwrap(), b"y");
+        // The path is swapped for a junction after the folder was opened.
+        crate::fs_retry::rename(
+            bundle.join("prompts").as_std_path(),
+            root.join("moved").as_std_path(),
+        )
+        .unwrap();
+        junction(outside.as_std_path(), bundle.join("prompts").as_std_path());
+        assert!(sub.write_file("other.txt", b"z").is_err());
+        assert_eq!(
+            fs::read_dir(&outside).unwrap().count(),
+            0,
+            "nothing escaped"
+        );
+    }
+
+    #[test]
+    fn bundle_dir_refuses_names_windows_does_not_keep() {
+        let t = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(t.path().to_path_buf()).unwrap();
+        let dir = BundleDir::open_or_create(&root.join("d")).unwrap();
+        for bad in ["aux.md", "CON", "notes.", "a:b"] {
+            assert!(dir.write_file(bad, b"x").is_err(), "{bad}");
+            assert!(dir.subdir(bad).is_err(), "{bad}");
+        }
+        dir.write_file("ok.md", b"x").unwrap();
     }
 }
 
