@@ -8,6 +8,10 @@
 //! [`CUT_TEXT`]. The rest of the body is sent, and the device logs one warn
 //! line per cut naming the upload and the JSON pointer of the value, never
 //! the value (owner answer 8: nothing is held forever, so no queue grows).
+//! Object keys are guarded too: a key is path-masked, and a key that still
+//! leaks becomes [`CUT_KEY`], reported and logged by the pointer of the
+//! object that holds it (no pointer segment that leaks is ever logged). Two
+//! keys that mask to the same text are both kept, the later one numbered.
 //! On macOS and Linux the guard does nothing: those bodies are sent byte for
 //! byte as before.
 //!
@@ -31,6 +35,11 @@
 //!   they are.
 //! - Skill tarballs (multipart `file` parts): they are the user's files and
 //!   are not rewritten; their tar member names are relative paths.
+//! - URL paths and query strings: `server_status` sends the backend's
+//!   `device_id` (a UUID) as a query; `migrate rollback`
+//!   (`managed_paths::rollback`) puts a skill's local slug in a DELETE path,
+//!   and is refused on Windows. A slug keeps the account and computer names
+//!   (a name, not a path).
 
 use crate::mask_context::MaskContext;
 use crate::path_mask::{mask_free_text_with, mask_paths_with};
@@ -53,9 +62,14 @@ pub const FREE_TEXT_KEYS: &[&str] = &[
 /// Replaces a string that still leaks after masking.
 pub const CUT_TEXT: &str = "[removed by Scenery: it named this computer's user]";
 
+/// Replaces an object key that still leaks after masking (`[removed 2]`,
+/// ... when the object already has one).
+pub const CUT_KEY: &str = "[removed]";
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Guarded {
-    /// JSON pointers of the values replaced.
+    /// JSON pointers of the values replaced; for a replaced key, the pointer
+    /// of the object that holds it.
     pub cut: Vec<String>,
 }
 
@@ -155,8 +169,11 @@ pub fn guard_path_text(what: &'static str, text: &str, ctx: &MaskContext) -> Str
 /// a free-text string also leaks when it holds a ctx user or host name of 3+ characters as a whole word.
 ///
 /// As landed (Plan 3 rulings): Entra's `S-1-12-1-\d+-\d+-\d+-\d+` is a SID too; a computer name
-/// of 3+ characters as a whole word is a leak in ANY string (masking hides it in every string;
-/// only a [`Keep::Name`] keeps it); `X:` may also be an admin share (`\\pc\c$\Users\<name>`).
+/// of 3+ characters as a whole word is a leak in free text and in a path- or URL-shaped string
+/// (`path_mask::is_path_shaped`: it holds `/`, `\` or whitespace), never in a bare single-token
+/// value such as a slug, id or key, which is the rule masking follows (Plan 3 ruling, 2026-12-26;
+/// a [`Keep::Name`] keeps it even when path-shaped); `X:` may also be an admin share
+/// (`\\pc\c$\Users\<name>`).
 /// "Any spelling" is read after one pass of percent-decoding, any case, with every run of `\`
 /// and `/` read as one `/` (so `\\?\`, `\??\`, `file:///` and doubled separators all match).
 /// A home whose last folder has a space also leaks when cut at that space
@@ -241,23 +258,47 @@ impl Walk<'_> {
                 }
             }
             serde_json::Value::Object(map) => {
-                for (k, item) in map.iter_mut() {
-                    let len = pointer.len();
-                    pointer.push('/');
-                    for c in k.chars() {
-                        match c {
-                            '~' => pointer.push_str("~0"),
-                            '/' => pointer.push_str("~1"),
-                            c => pointer.push(c),
-                        }
+                let renamed: Vec<Option<String>> =
+                    map.keys().map(|k| self.key(k, pointer)).collect();
+                if renamed.iter().all(Option::is_none) {
+                    for (k, item) in map.iter_mut() {
+                        let len = push_segment(pointer, k);
+                        self.value(item, pointer, FREE_TEXT_KEYS.contains(&k.as_str()));
+                        pointer.truncate(len);
                     }
-                    self.value(item, pointer, FREE_TEXT_KEYS.contains(&k.as_str()));
-                    pointer.truncate(len);
+                } else {
+                    // Rebuilt in the same order; a key that masks to one
+                    // already there keeps its entry under a numbered name.
+                    let old = std::mem::take(map);
+                    for ((k, mut item), new) in old.into_iter().zip(renamed) {
+                        let name = unique_key(map, new.unwrap_or_else(|| k.clone()));
+                        let len = push_segment(pointer, &name);
+                        self.value(&mut item, pointer, FREE_TEXT_KEYS.contains(&k.as_str()));
+                        pointer.truncate(len);
+                        map.insert(name, item);
+                    }
                 }
             }
             serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
             }
         }
+    }
+
+    /// An object key as it is sent: path-masked, or [`CUT_KEY`] when it still
+    /// leaks (reported, and logged, by the pointer of the object holding
+    /// it, never by the key). None when it goes up unchanged.
+    fn key(&mut self, k: &str, parent: &str) -> Option<String> {
+        let masked = mask_paths_with(k, self.ctx);
+        if self.detector.leaks(&masked, false, true) {
+            tracing::warn!(
+                what = self.what,
+                pointer = parent,
+                "upload guard: a key still named this computer's user after masking; it was replaced"
+            );
+            self.cut.push(parent.to_string());
+            return Some(CUT_KEY.to_string());
+        }
+        (masked != k).then_some(masked)
     }
 
     fn string(&mut self, s: &mut String, pointer: &str, free: bool, keep: Option<&Keep>) {
@@ -310,6 +351,36 @@ impl Walk<'_> {
         let l = self.detector.leaks(&m, free, true);
         (m, l)
     }
+}
+
+/// Appends `/<key>` (JSON-pointer escaped) and returns the length before it.
+fn push_segment(pointer: &mut String, key: &str) -> usize {
+    let len = pointer.len();
+    pointer.push('/');
+    for c in key.chars() {
+        match c {
+            '~' => pointer.push_str("~0"),
+            '/' => pointer.push_str("~1"),
+            c => pointer.push(c),
+        }
+    }
+    len
+}
+
+/// `name`, or the first of `name 2`, `name 3`, ... (`[removed 2]`, ... for
+/// [`CUT_KEY`]) that `map` does not hold yet.
+fn unique_key(map: &serde_json::Map<String, serde_json::Value>, name: String) -> String {
+    if !map.contains_key(&name) {
+        return name;
+    }
+    let base = name.strip_suffix(']').filter(|_| name == CUT_KEY);
+    (2..)
+        .map(|n| match base {
+            Some(b) => format!("{b} {n}]"),
+            None => format!("{name} {n}"),
+        })
+        .find(|c| !map.contains_key(c))
+        .unwrap_or(name)
 }
 
 /// What a pattern of the detector stands for.
@@ -463,6 +534,9 @@ impl Detector {
         if self.failed {
             return true;
         }
+        // The computer name counts only in free text and in a path- or
+        // URL-shaped string, the rule masking follows.
+        let shaped = crate::path_mask::is_path_shaped(text);
         let n = normalize(text);
         if has_sid(&n) {
             return true;
@@ -487,7 +561,7 @@ impl Detector {
                     !longer && !next(e).is_some_and(is_word_char)
                 }
                 Pat::User => free && whole_word,
-                Pat::Host => hosts && whole_word,
+                Pat::Host => hosts && whole_word && (free || shaped),
                 Pat::Users => users_leak(&n, s, e),
             };
             if hit {

@@ -64,10 +64,12 @@ pub fn mask_json_in(value: &mut serde_json::Value, home: Option<&Path>) {
 /// `\` or `/`, optional `\\?\`, `\??\` or `\\?\UNC\` prefix) becomes `~` and the rest of that path is
 /// written with `/`; `X:\Users\<name>` or `X:/Users/<name>` (any drive and case) becomes `~`, except
 /// the system folders Public, Default, Default User and All Users (written `C:/Users/Public/...`);
-/// a SID (`S-1-5-21-...` or Entra's `S-1-12-1-...`, see [`mask_sids`]) becomes `<sid>`; and each
+/// a SID (`S-1-5-21-...` or Entra's `S-1-12-1-...`, see [`mask_sids`]) becomes `<sid>`; and, in a
+/// path- or URL-shaped string ([`is_path_shaped`]: it holds `/`, `\` or whitespace), each
 /// `ctx.host_names` entry of 3+ characters, as a whole word in any case, becomes `<host>` (Plan 3
-/// ruling, 2026-12-26: the computer name is hidden in every string). Never touches another word
-/// that is not inside a path.
+/// ruling, 2026-12-26: a bare single-token value, such as a slug, id, name, version or key, keeps
+/// the computer name; free text always has it masked, see [`mask_free_text_with`]). Never touches
+/// another word that is not inside a path.
 ///
 /// Windows rules: a drive is one ASCII letter, `:` and a separator, with no
 /// ASCII letter, digit, `.`, `_` or `-` right before the letter. A run of separators
@@ -83,29 +85,51 @@ pub fn mask_json_in(value: &mut serde_json::Value, home: Option<&Path>) {
 /// and no `\` keeps its old rule (the name ends at a separator, whitespace
 /// or a quote; a letter and `:` right before it are dropped).
 pub fn mask_paths_with(text: &str, ctx: &MaskContext) -> String {
+    let out = mask_paths_no_host(text, ctx);
+    if is_path_shaped(text) {
+        mask_hosts(&out, ctx)
+    } else {
+        out
+    }
+}
+
+/// True for a path- or URL-shaped string: it holds `/`, `\` or whitespace.
+/// Only there (and in free text) is the computer name masked: a bare
+/// single-token value is an identity the backend matches exactly (Plan 3
+/// ruling, 2026-12-26). `upload_guard::leaks` uses the same test.
+pub fn is_path_shaped(text: &str) -> bool {
+    text.contains(['/', '\\']) || text.chars().any(char::is_whitespace)
+}
+
+/// Each computer name of 3+ characters, as a whole word in any case, becomes `<host>`.
+fn mask_hosts(text: &str, ctx: &MaskContext) -> String {
+    let hosts: Vec<(&str, &str)> = ctx
+        .host_names
+        .iter()
+        .map(|n| (n.as_str(), "<host>"))
+        .collect();
+    replace_names(text, hosts)
+}
+
+/// [`mask_paths_with`] without the computer-name step.
+fn mask_paths_no_host(text: &str, ctx: &MaskContext) -> String {
     let mut out = text.to_string();
     for home in ctx.homes.iter().filter(|h| !is_windows_path(h)) {
         out = replace_home(&out, home);
     }
     let homes = windows_home_spellings(ctx);
     out = scan_paths(&out, &homes);
-    out = mask_sids(&out);
-    let hosts: Vec<(&str, &str)> = ctx
-        .host_names
-        .iter()
-        .map(|n| (n.as_str(), "<host>"))
-        .collect();
-    replace_names(&out, hosts)
+    mask_sids(&out)
 }
 
-/// mask_paths_with (computer names included), then (Windows) each ctx.user_names entry of 3+
-/// characters as a whole word, case-insensitive, becomes `~`.
+/// mask_paths_with, the computer names in any free text (path-shaped or not), then (Windows)
+/// each ctx.user_names entry of 3+ characters as a whole word, case-insensitive, becomes `~`.
 ///
 /// "Windows" is [`MaskContext::uses_windows_rules`]: a Unix context never
 /// masks its user name as a word (Unix output stays as it was). Longer
 /// names go first, so `Alice Smith` is masked before `alice`.
 pub fn mask_free_text_with(text: &str, ctx: &MaskContext) -> String {
-    let out = mask_paths_with(text, ctx);
+    let out = mask_hosts(&mask_paths_no_host(text, ctx), ctx);
     if !ctx.uses_windows_rules() {
         return out;
     }

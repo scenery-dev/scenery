@@ -636,6 +636,18 @@ pub struct AuditEventPayload {
     pub created_at: i64,
 }
 
+/// A multipart name field (a skill's slug or catalog name) as it is sent:
+/// [`form_text`], but a name the guard had to cut is refused rather than
+/// sent, so the backend never creates a skill named after the cut text. The
+/// upload stays held and is tried again later.
+fn form_name(what: &'static str, text: &str) -> Result<String> {
+    let sent = form_text(what, text);
+    if sent == crate::upload_guard::CUT_TEXT && text != crate::upload_guard::CUT_TEXT {
+        anyhow::bail!("{what}: the name still names this computer's user, so it was not sent");
+    }
+    Ok(sent)
+}
+
 /// One multipart text field as it is sent: on Windows masked and guarded
 /// (`upload_guard::guard_path_text`) as the last step; on macOS and Linux
 /// exactly `text`. The `file` part (the skill tarball) is the user's files
@@ -1343,7 +1355,7 @@ impl RegistryClient {
             .context("invalid MIME type for auto-manage upload")?;
         let mut form = reqwest::blocking::multipart::Form::new()
             .part("file", file_part)
-            .text("slug", form_text("auto-manage slug", req.slug))
+            .text("slug", form_name("auto-manage slug", req.slug)?)
             .text(
                 "tree_hash",
                 form_text("auto-manage tree_hash", req.tree_hash),
@@ -1404,7 +1416,7 @@ impl RegistryClient {
             .context("invalid MIME type for register upload")?;
         let form = reqwest::blocking::multipart::Form::new()
             .part("file", file_part)
-            .text("slug", form_text("skill register slug", req.slug))
+            .text("slug", form_name("skill register slug", req.slug)?)
             .text(
                 "tree_hash",
                 form_text("skill register tree_hash", req.tree_hash),
@@ -1667,11 +1679,11 @@ impl RegistryClient {
             .context("invalid MIME type for preview-scan upload")?;
         let mut form = reqwest::blocking::multipart::Form::new()
             .part("file", file_part)
-            .text("slug", form_text("skill preview-scan slug", slug));
+            .text("slug", form_name("skill preview-scan slug", slug)?);
         if let Some(n) = catalog_name {
             form = form.text(
                 "catalog_name",
-                form_text("skill preview-scan catalog_name", n),
+                form_name("skill preview-scan catalog_name", n)?,
             );
         }
         self.authoring_post("/runner/skills/preview-scan", form)

@@ -149,7 +149,7 @@ fn unix_text_fields_are_never_touched() {
     let leaky = r"C%3A%5CUsers%5Calice ALICE DESKTOP-7Q2";
     assert_eq!(guard_free_text("t", leaky, &ctx), leaky);
     assert_eq!(guard_path_text("t", leaky, &ctx), leaky);
-    let mut v = json!({"error": leaky, "slug": "DESKTOP-7Q2"});
+    let mut v = json!({"error": leaky, "slug": "DESKTOP-7Q2", "files": {leaky: 1}});
     let before = v.clone();
     let keeps = vec![Keep::Name("/slug".into())];
     assert_eq!(
@@ -288,7 +288,8 @@ fn computer_name_is_a_leak_in_any_string_and_account_name_only_in_free_text() {
         host_names: vec!["host".into()],
     };
     assert!(!leaks("<host> and <sid>", &odd, true));
-    assert!(leaks("host", &odd, false));
+    assert!(!leaks("host", &odd, false));
+    assert!(leaks("on host", &odd, false));
 }
 
 #[test]
@@ -333,9 +334,10 @@ fn an_mcp_servers_name_keeps_the_computer_name() {
     assert_eq!(item["slug"], "claude-code:fs@DESKTOP-7Q2");
     assert_eq!(item["detail"]["server_key"], "fs@DESKTOP-7Q2");
     assert_eq!(item["source_path"], "~/.claude.json#fs@DESKTOP-7Q2");
-    // Every other string still has it masked, a skill's slug included.
+    // Every path- or URL-shaped string still has it masked; a skill's
+    // slug (one token) keeps it.
     assert_eq!(item["detail"]["url"], "http://<host>/x");
-    assert_eq!(v["items"][0]["slug"], "<host>");
+    assert_eq!(v["items"][0]["slug"], "desktop-7q2");
 }
 
 #[test]
@@ -508,7 +510,8 @@ fn windows_request_bodies_are_guarded_with_the_current_context() {
         .unwrap();
     let sent: serde_json::Value =
         serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
-    assert_eq!(sent["items"][0]["slug"], "cc:<host>");
+    // A bare single-token slug keeps the computer name, kept or not.
+    assert_eq!(sent["items"][0]["slug"], "cc:DESKTOP-7Q2");
     let bytes = guard_json_bytes("t", serde_json::to_vec(&body).unwrap(), |_| Vec::new()).unwrap();
     let sent: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(sent["e"], CUT_TEXT);
@@ -521,4 +524,153 @@ fn windows_request_bodies_are_guarded_with_the_current_context() {
         CUT_TEXT
     );
     assert_eq!(guard_free_text("t", "ALICE failed", &win_ctx()), "~ failed");
+}
+
+// ── Fix round 1: the computer name only in paths and free text ──────────────
+
+#[test]
+fn a_bare_token_naming_the_computer_is_not_a_leak() {
+    let ctx = win_ctx();
+    assert!(!leaks("DESKTOP-7Q2", &ctx, false));
+    assert!(!leaks("acme~desktop-7q2", &ctx, false));
+    assert!(!leaks("desktop-7q2.local", &ctx, false));
+    assert!(leaks(r"\\DESKTOP-7Q2\c$\x", &ctx, false));
+    assert!(leaks("failed on DESKTOP-7Q2", &ctx, false));
+    assert!(leaks("http://desktop-7q2/x", &ctx, false));
+    // Free text always counts it, one token or not.
+    assert!(leaks("DESKTOP-7Q2", &ctx, true));
+    // Masking follows the same rule.
+    assert_eq!(mask_paths_with("DESKTOP-7Q2", &ctx), "DESKTOP-7Q2");
+    assert_eq!(mask_paths_with("on DESKTOP-7Q2", &ctx), "on <host>");
+    assert_eq!(mask_free_text_with("DESKTOP-7Q2", &ctx), "<host>");
+}
+
+#[test]
+fn a_skill_named_like_the_computer_goes_up_under_its_own_name() {
+    // PC DESKTOP-7Q2, skill folder desktop-7q2 (the review's example).
+    let ctx = win_ctx();
+    // register / auto-manage / preview-scan: the multipart slug.
+    assert_eq!(
+        gt("skill register slug", "desktop-7q2", &ctx, false),
+        "desktop-7q2"
+    );
+    assert_eq!(
+        gt(
+            "auto-manage source_path",
+            r"C:\Users\Alice Smith\.claude\skills\x",
+            &ctx,
+            false
+        ),
+        "~/.claude/skills/x"
+    );
+    // share: the catalog name and version; own-skill uninstall: the own id.
+    for body in [
+        json!({"catalog_name": "desktop-7q2", "version": "1.0.0", "group_ids": ["g"]}),
+        json!({"skill_id": "acme~desktop-7q2", "local_edits": false, "device_id": "d"}),
+        json!({"skill_ids": ["acme~desktop-7q2"]}),
+        json!([{"skill_id": "acme~desktop-7q2", "version": "1.0.0", "rating": 5}]),
+    ] {
+        let mut v = body.clone();
+        let g = gv("t", &mut v, &ctx, &[]);
+        assert!(g.cut.is_empty(), "{body}");
+        assert_eq!(v, body);
+    }
+    // discoveries: slug unchanged, while a path or an error naming the PC in
+    // the same body is still masked.
+    let mut v = json!({"device_id": "d", "items": [
+        {"kind": "skill", "slug": "desktop-7q2",
+         "source_path": r"\\DESKTOP-7Q2\share\skills\x",
+         "detail": {"error": "failed on DESKTOP-7Q2", "hold_reason": "unreadable"}},
+        {"kind": "plugin", "slug": "desktop-7q2@market", "source_path": "~/x", "detail": null},
+    ]});
+    let keeps = mcp_item_keeps(&v, "/items");
+    let g = gv("discoveries upload", &mut v, &ctx, &keeps);
+    assert!(g.cut.is_empty(), "{:?}", g.cut);
+    assert_eq!(v["items"][0]["slug"], "desktop-7q2");
+    assert_eq!(v["items"][1]["slug"], "desktop-7q2@market");
+    assert_eq!(v["items"][0]["source_path"], r"\\<host>\share\skills\x");
+    assert_eq!(v["items"][0]["detail"]["error"], "failed on <host>");
+}
+
+#[test]
+fn a_path_shaped_mcp_key_still_keeps_the_computer_name() {
+    // Why the MCP keeps stay: a key with a space is path-shaped, and the
+    // general rule would mask the computer name in it.
+    let key = "fs on DESKTOP-7Q2";
+    let mut v = json!({"items": [{"kind": "mcp", "slug": format!("cc:{key}"),
+        "source_path": format!("~/.claude.json#{key}"), "detail": {"server_key": key}}]});
+    let keeps = mcp_item_keeps(&v, "/items");
+    let g = gv("t", &mut v, &win_ctx(), &keeps);
+    assert!(g.cut.is_empty());
+    assert_eq!(v["items"][0]["slug"], format!("cc:{key}"));
+    assert_eq!(v["items"][0]["detail"]["server_key"], key);
+    assert_eq!(
+        v["items"][0]["source_path"],
+        format!("~/.claude.json#{key}")
+    );
+}
+
+// ── Fix round 1: object keys ────────────────────────────────────────────────
+
+#[test]
+fn object_keys_are_masked_cut_and_never_logged() {
+    let ctx = win_ctx();
+    let mut v = json!({"files": {
+        r"C:\Users\Alice Smith\x": 1,
+        "~/x": 2,
+        "C%3A%5CUsers%5Cbob": {"error": "C%3A%5CUsers%5Cbob"},
+        "C%3A%5CUsers%5Ccarol": 3,
+        "plain": 4,
+    }});
+    let mut g = Guarded::default();
+    let logs = capture_logs(|| g = gv("audit upload", &mut v, &ctx, &[]));
+    let files = v["files"].as_object().unwrap();
+    let mut keys: Vec<&str> = files.keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec!["[removed 2]", "[removed]", "plain", "~/x", "~/x 2"]
+    );
+    // No entry was dropped: both `~/x` values and both removed values are there.
+    let mut tilde = vec![files["~/x"].clone(), files["~/x 2"].clone()];
+    tilde.sort_by_key(|x| x.to_string());
+    assert_eq!(tilde, vec![json!(1), json!(2)]);
+    let removed: Vec<_> = [&files["[removed]"], &files["[removed 2]"]]
+        .into_iter()
+        .cloned()
+        .collect();
+    assert!(removed.contains(&json!(3)), "{removed:?}");
+    assert!(removed.contains(&json!({"error": CUT_TEXT})), "{removed:?}");
+    // Keys are reported by their parent; the value under a removed key by a
+    // pointer whose segment is the replacement.
+    let mut cut = g.cut.clone();
+    cut.sort();
+    assert_eq!(cut.iter().filter(|c| *c == "/files").count(), 2, "{cut:?}");
+    assert!(
+        cut.iter()
+            .any(|c| c.starts_with("/files/[removed") && c.ends_with("/error")),
+        "{cut:?}"
+    );
+    let lower = logs.to_lowercase();
+    for name in ["alice", "bob", "carol", "%5c"] {
+        assert!(!lower.contains(name), "{name} in {logs}");
+    }
+    assert_eq!(logs.lines().count(), 3, "{logs}");
+}
+
+#[test]
+fn a_key_naming_the_computer_follows_the_value_rule() {
+    let ctx = win_ctx();
+    let mut v = json!({"DESKTOP-7Q2": 1, r"\\DESKTOP-7Q2\share": 2});
+    let g = gv("t", &mut v, &ctx, &[]);
+    assert!(g.cut.is_empty());
+    assert_eq!(v, json!({"DESKTOP-7Q2": 1, r"\\<host>\share": 2}));
+}
+
+#[test]
+fn a_root_level_leaking_key_is_reported_by_the_root_pointer() {
+    let mut v = json!({"C%3A%5CUsers%5Cbob": 1});
+    let g = gv("t", &mut v, &MaskContext::default(), &[]);
+    assert_eq!(g.cut, vec![String::new()]);
+    assert_eq!(v, json!({"[removed]": 1}));
 }

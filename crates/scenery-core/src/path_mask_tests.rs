@@ -539,13 +539,22 @@ fn entra_and_lowercase_sids_are_masked() {
 }
 
 #[test]
-fn the_computer_name_is_masked_in_every_string() {
+fn the_computer_name_is_masked_in_paths_and_free_text() {
+    // Plan 3 ruling, 2026-12-26 (narrowed in Task 11 fix round 1): only in a
+    // path- or URL-shaped string or in free text; a bare token keeps it.
     let ctx = win_ctx();
     assert_eq!(
         mask_paths_with(r"\\DESKTOP-7Q2\c$\x", &ctx),
         r"\\<host>\c$\x"
     );
-    assert_eq!(mask_paths_with("desktop-7q2.local", &ctx), "<host>.local");
+    assert_eq!(
+        mask_paths_with("desktop-7q2.local", &ctx),
+        "desktop-7q2.local"
+    );
+    assert_eq!(
+        mask_free_text_with("desktop-7q2.local", &ctx),
+        "<host>.local"
+    );
     let mut v =
         json!({"path": r"\\desktop-7q2\share", "reason": "on DESKTOP-7Q2", "name": "alice-notes"});
     mask_json_with(&mut v, &ctx);
