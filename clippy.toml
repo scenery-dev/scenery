@@ -1,3 +1,5 @@
 disallowed-methods = [
   { path = "dirs::home_dir", reason = "use scenery_core::home::home_dir (test seam)" },
+  { path = "std::fs::rename", reason = "use scenery_core::fs_retry" },
+  { path = "std::fs::remove_dir_all", reason = "use scenery_core::fs_retry" },
 ]

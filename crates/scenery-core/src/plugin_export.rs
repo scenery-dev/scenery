@@ -345,8 +345,8 @@ mod tests {
             "SKILL.md should contain skill name in frontmatter"
         );
 
-        let _ = fs::remove_dir_all(&plugin_dir);
-        let _ = fs::remove_dir_all(&output_dir);
+        let _ = crate::fs_retry::remove_dir_all(plugin_dir.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(output_dir.as_std_path());
     }
 
     #[test]
@@ -390,8 +390,8 @@ mod tests {
             "error should mention exactly one MCP server, got: {msg}"
         );
 
-        let _ = fs::remove_dir_all(&plugin_dir);
-        let _ = fs::remove_dir_all(&output_dir);
+        let _ = crate::fs_retry::remove_dir_all(plugin_dir.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(output_dir.as_std_path());
     }
 
     #[test]
@@ -446,8 +446,8 @@ mod tests {
         assert_eq!(manifest["version"], "2.0.0");
         assert_eq!(manifest["server"]["name"], "my-server");
 
-        let _ = fs::remove_dir_all(&plugin_dir);
-        let _ = fs::remove_dir_all(&output_dir);
+        let _ = crate::fs_retry::remove_dir_all(plugin_dir.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(output_dir.as_std_path());
     }
 
     #[test]

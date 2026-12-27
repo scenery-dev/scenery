@@ -487,7 +487,7 @@ mod tests {
         let result = detect_plugin_format(&plugin_dir);
         assert_eq!(result, Some(ExternalPluginFormat::ClaudeCode));
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -511,7 +511,7 @@ mod tests {
         let result = detect_plugin_format(&mcpb_file);
         assert_eq!(result, Some(ExternalPluginFormat::Mcpb));
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -522,7 +522,7 @@ mod tests {
         let result = detect_plugin_format(&root);
         assert_eq!(result, None);
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     // ── import_claude_code_plugin ─────────────────────────────────────────────
@@ -613,8 +613,8 @@ mod tests {
             "command file should be copied"
         );
 
-        let _ = fs::remove_dir_all(&src);
-        let _ = fs::remove_dir_all(&out);
+        let _ = crate::fs_retry::remove_dir_all(src.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(out.as_std_path());
     }
 
     #[test]
@@ -647,8 +647,8 @@ mod tests {
         assert!(generated["mcp_servers"].as_array().unwrap().is_empty());
         assert!(generated["commands"].as_array().unwrap().is_empty());
 
-        let _ = fs::remove_dir_all(&src);
-        let _ = fs::remove_dir_all(&out);
+        let _ = crate::fs_retry::remove_dir_all(src.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(out.as_std_path());
     }
 
     // ── import_mcpb ───────────────────────────────────────────────────────────
@@ -707,7 +707,7 @@ mod tests {
         assert!(result.is_ok(), "import should succeed: {:?}", result.err());
         assert!(out.join("bomb").join("plugin.json").exists());
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -728,7 +728,7 @@ mod tests {
         assert!(err.to_string().contains("manifest.json"), "got: {err}");
         assert!(!out.join("bomb").exists());
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -751,7 +751,7 @@ mod tests {
         assert!(err.to_string().contains("entries"), "got: {err}");
         assert!(!out.join("bomb").exists());
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -786,6 +786,6 @@ mod tests {
             "absolute archive entry must not be written outside the extraction dir"
         );
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 }

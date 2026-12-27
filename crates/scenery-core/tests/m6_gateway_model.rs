@@ -76,7 +76,7 @@ fn gateway_successful_provider_response() {
     );
     assert_eq!(resp.source, ModelSource::Provider("anthropic".to_string()));
 
-    let _ = std::fs::remove_dir_all(&state_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
 }
 
 /// Test 2: no auth token in SQLite → error without making HTTP call.
@@ -101,7 +101,7 @@ fn gateway_no_token_returns_error_before_http_call() {
         "expected unauthenticated error, got: {err}"
     );
 
-    let _ = std::fs::remove_dir_all(&state_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
 }
 
 /// Test 3: gateway returns 401 → error message contains "auth token expired".
@@ -131,7 +131,7 @@ fn gateway_401_returns_expired_token_error() {
         "expected expired-token error, got: {err}"
     );
 
-    let _ = std::fs::remove_dir_all(&state_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
 }
 
 /// Test 4: gateway returns scenery_tier="internal" → ModelSource::Internal.
@@ -164,7 +164,7 @@ fn gateway_internal_tier_maps_to_internal_source() {
 
     assert_eq!(resp.source, ModelSource::Internal("phi-3".to_string()));
 
-    let _ = std::fs::remove_dir_all(&state_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
 }
 
 /// Test 5: gateway returns scenery_tier="local" → ModelSource::Local.
@@ -197,5 +197,5 @@ fn gateway_local_tier_maps_to_local_source() {
 
     assert_eq!(resp.source, ModelSource::Local("llama3".to_string()));
 
-    let _ = std::fs::remove_dir_all(&state_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
 }

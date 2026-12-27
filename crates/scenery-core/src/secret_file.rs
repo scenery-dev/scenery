@@ -99,7 +99,7 @@ mod tests {
         remove(&root, "k").unwrap();
         remove(&root, "k").unwrap();
         assert_eq!(read(&root, "k").unwrap(), None);
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(&root);
     }
 
     #[cfg(windows)]
@@ -112,7 +112,7 @@ mod tests {
         assert!(!readable_by_others(&secrets_dir(&root).join("k")).unwrap());
         let (protected, _) = crate::owner_only::read_dacl(&secrets_dir(&root)).unwrap();
         assert!(protected);
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -128,6 +128,6 @@ mod tests {
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&secrets_dir(&root)), 0o700);
         assert_eq!(mode(&secrets_dir(&root).join("k")), 0o600);
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(&root);
     }
 }

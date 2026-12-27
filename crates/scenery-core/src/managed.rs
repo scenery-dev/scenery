@@ -104,7 +104,7 @@ mod tests {
         assert!(config.governance_message_enabled);
         assert!(config.governance_message.is_none());
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -119,7 +119,7 @@ mod tests {
         .unwrap();
 
         assert!(load_managed_config(&state).is_none());
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -127,7 +127,7 @@ mod tests {
         let root = temp_root("missing");
         let state = AppState::bootstrap_in(root.clone()).unwrap();
         assert!(load_managed_config(&state).is_none());
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -137,7 +137,7 @@ mod tests {
 
         fs::write(state.root_dir.join("managed.json"), "not valid json {{{").unwrap();
         assert!(load_managed_config(&state).is_none());
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -161,7 +161,7 @@ mod tests {
         );
         assert!(config.governance_message_enabled);
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -178,6 +178,6 @@ mod tests {
         let config = load_managed_config(&state).unwrap();
         assert!(!config.governance_message_enabled);
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 }

@@ -419,7 +419,7 @@ It can span multiple lines.
         assert!(out.join("schemas/input.schema.json").exists());
         assert!(out.join("schemas/output.schema.json").exists());
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -432,7 +432,7 @@ It can span multiple lines.
         let body = fs::read_to_string(result.output_dir.join("prompts/system.txt")).expect("read");
         assert!(body.contains("This is the system prompt body."));
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -446,7 +446,7 @@ It can span multiple lines.
         assert!(skill_md_text.contains("name: my-skill"));
         assert!(skill_md_text.contains("description: Does something cool."));
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -463,7 +463,7 @@ It can span multiple lines.
         assert_eq!(pkg.manifest.id, "my-skill");
         assert_eq!(pkg.workflow.steps.len(), 1);
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -474,7 +474,7 @@ It can span multiple lines.
         let err = import_local_skill_md(&path).expect_err("missing frontmatter should fail");
         assert!(err.to_string().contains("frontmatter"), "got: {err}");
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     // ── import_local_skill_md_with_scan ───────────────────────────────────────
@@ -496,7 +496,7 @@ It can span multiple lines.
         // No scan verdict when no scanner provided.
         assert!(with_scan.scan_verdict.is_none());
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -514,7 +514,7 @@ It can span multiple lines.
         assert_eq!(verdict.findings.len(), 1);
         assert_eq!(verdict.findings[0].rule_id.as_deref(), Some("TEST001"));
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -539,7 +539,7 @@ It can span multiple lines.
         );
         assert_eq!(result.bundle.id, "my-skill");
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     // ── F3: id validation, symlink refusal, scan-before-write ─────────────────
@@ -561,7 +561,7 @@ It can span multiple lines.
             "nothing may be written outside"
         );
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -573,7 +573,7 @@ It can span multiple lines.
         import_local_skill_md(&path).expect_err("absolute id must be rejected");
         assert!(!target.exists(), "absolute id must not create {target}");
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -586,7 +586,7 @@ It can span multiple lines.
         assert!(!src.join("my-skill").exists(), "id must not be normalised");
         assert!(!src.join("My_Skill").exists());
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -601,7 +601,7 @@ It can span multiple lines.
             "must not scaffold into the parent"
         );
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[cfg(unix)]
@@ -621,7 +621,7 @@ It can span multiple lines.
             "outside dir untouched"
         );
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[cfg(unix)]
@@ -642,7 +642,7 @@ It can span multiple lines.
             "outside dir untouched"
         );
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[cfg(unix)]
@@ -660,7 +660,7 @@ It can span multiple lines.
         import_local_skill_md(&path).expect_err("symlinked target file must be refused");
         assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[cfg(unix)]
@@ -678,7 +678,7 @@ It can span multiple lines.
         import_local_skill_md(&path).expect("import should succeed");
         assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -694,6 +694,6 @@ It can span multiple lines.
             "no files may be written when the scan blocks the import"
         );
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 }

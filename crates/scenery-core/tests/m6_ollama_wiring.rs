@@ -111,8 +111,8 @@ fn ollama_wired_skill_run_records_model_source_and_cost() {
     // model_source / cost_usd assertions now live on the returned
     // RunResult above.
 
-    let _ = fs::remove_dir_all(&state_root);
-    let _ = fs::remove_dir_all(&skill_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+    let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
 }
 
 /// Test 2: Ollama returns 500 → run_skill returns Err (is_error path).
@@ -156,8 +156,8 @@ fn ollama_500_causes_skill_run_error() {
         "expected error mentioning HTTP 500 or LLM call failed, got: {err}"
     );
 
-    let _ = fs::remove_dir_all(&state_root);
-    let _ = fs::remove_dir_all(&skill_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+    let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
 }
 
 /// Test 3: model_source_str free function maps all variants correctly.
@@ -186,5 +186,5 @@ fn bootstrap_is_idempotent() {
     let state_root = temp_root("bootstrap-cols");
     AppState::bootstrap_in(state_root.clone()).expect("first bootstrap");
     AppState::bootstrap_in(state_root.clone()).expect("second bootstrap should not fail");
-    let _ = fs::remove_dir_all(&state_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
 }

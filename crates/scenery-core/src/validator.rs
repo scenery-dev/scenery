@@ -305,7 +305,7 @@ mod tests {
             "expected all checks to pass: {report:?}"
         );
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -326,7 +326,7 @@ mod tests {
         );
         assert!(!report.all_passed());
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -357,7 +357,7 @@ mod tests {
             "manifest check should pass"
         );
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -382,7 +382,7 @@ mod tests {
             "warning-only report should be considered passing"
         );
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -418,7 +418,7 @@ mod tests {
             "report with a failed check should not be considered passing"
         );
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -450,7 +450,7 @@ mod tests {
             Some(format!("\"{}…\"", "a".repeat(58)).as_str())
         );
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     // ── F21: reference-bearing / oversized schemas fail validation ──────────
@@ -491,7 +491,7 @@ mod tests {
         let (level, detail) = check_level(&report, "input schema");
         assert_eq!(level, CheckLevel::Fail, "{report:?}");
         assert!(detail.contains("$ref"), "{detail}");
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -507,7 +507,7 @@ mod tests {
             let (level, detail) = check_level(&report, "output schema");
             assert_eq!(level, CheckLevel::Fail, "{label}: {report:?}");
             assert!(detail.contains(expect), "{label}: {detail}");
-            let _ = fs::remove_dir_all(&dir);
+            let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
         }
     }
 
@@ -527,7 +527,7 @@ mod tests {
         let (level, detail) = check_level(&report, "workflow schemas");
         assert_eq!(level, CheckLevel::Fail, "{report:?}");
         assert!(detail.contains("$ref"), "{detail}");
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 
     #[test]
@@ -549,6 +549,6 @@ mod tests {
         .expect("write wf");
         let report = validate_bundle(&dir);
         assert!(report.all_passed(), "{report:?}");
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(dir.as_std_path());
     }
 }

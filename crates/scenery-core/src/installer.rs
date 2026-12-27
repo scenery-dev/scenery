@@ -60,7 +60,7 @@ pub fn install_unpacked_skill(
     // EEXIST on a re-install.
     if active_dir.exists() || active_dir.is_symlink() {
         fs::remove_file(&active_dir)
-            .or_else(|_| fs::remove_dir_all(&active_dir))
+            .or_else(|_| crate::fs_retry::remove_dir_all(active_dir.as_std_path()))
             .ok();
     }
     #[cfg(target_family = "unix")]
@@ -107,7 +107,7 @@ fn install_with_mode(
             // version exactly as it was.
             crate::name_collision::check_tree(source.as_std_path())?;
             if version_dir.exists() {
-                fs::remove_dir_all(version_dir)
+                crate::fs_retry::remove_dir_all(version_dir.as_std_path())
                     .with_context(|| format!("failed to remove existing {version_dir}"))?;
             }
             copy_dir_all(source, version_dir)
@@ -133,7 +133,7 @@ fn symlink_version_dir(source: &Utf8Path, version_dir: &Utf8Path) -> Result<()> 
 
         if version_dir.exists() || version_dir.is_symlink() {
             fs::remove_file(version_dir)
-                .or_else(|_| fs::remove_dir_all(version_dir))
+                .or_else(|_| crate::fs_retry::remove_dir_all(version_dir.as_std_path()))
                 .with_context(|| format!("failed to remove existing {version_dir}"))?;
         }
         std::os::unix::fs::symlink(&abs_source, version_dir).with_context(|| {
@@ -226,13 +226,13 @@ fn uninstall_skill_inner(
     let active_path = std::path::Path::new(&install_root).join("active");
     if active_path.exists() || active_path.is_symlink() {
         fs::remove_file(&active_path)
-            .or_else(|_| fs::remove_dir_all(&active_path))
+            .or_else(|_| crate::fs_retry::remove_dir_all(&active_path))
             .ok();
     }
 
     let skill_dir = std::path::Path::new(&install_root);
     if skill_dir.exists() {
-        fs::remove_dir_all(skill_dir)?;
+        crate::fs_retry::remove_dir_all(skill_dir)?;
     }
 
     conn.execute("DELETE FROM skill_versions WHERE skill_id = ?1", [skill_id])?;
@@ -339,7 +339,7 @@ pub fn deactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
     let active_path = std::path::Path::new(&install_root).join("active");
     if active_path.exists() || active_path.is_symlink() {
         fs::remove_file(&active_path)
-            .or_else(|_| fs::remove_dir_all(&active_path))
+            .or_else(|_| crate::fs_retry::remove_dir_all(&active_path))
             .ok();
     }
 
@@ -416,7 +416,7 @@ pub fn reactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
     let active_path = std::path::Path::new(&install_root).join("active");
     if active_path.exists() || active_path.is_symlink() {
         fs::remove_file(&active_path)
-            .or_else(|_| fs::remove_dir_all(&active_path))
+            .or_else(|_| crate::fs_retry::remove_dir_all(&active_path))
             .ok();
     }
     link_active(&version_dir, &active_path)?;
@@ -528,8 +528,8 @@ mod tests {
             "nothing may be written for a refused install"
         );
 
-        let _ = fs::remove_dir_all(&root);
-        let _ = fs::remove_dir_all(&src);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(src.as_std_path());
     }
 
     fn copy_dir_recursive(from: &Utf8Path, to: &Utf8Path) {
@@ -589,7 +589,7 @@ mod tests {
             )
         );
 
-        let _ = fs::remove_dir_all(&state.root_dir);
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
     /// A source tree with `Twin.md` and `twin.md` side by side. Only a
@@ -620,8 +620,8 @@ mod tests {
         if !add_case_twin(&src) {
             // a case-insensitive disk cannot hold the twin; name_collision's
             // own tests cover the rule
-            let _ = fs::remove_dir_all(&root);
-            let _ = fs::remove_dir_all(&src);
+            let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
+            let _ = crate::fs_retry::remove_dir_all(src.as_std_path());
             return;
         }
         fs::write(src.join("prompts-extra.md"), "changed").expect("write");
@@ -632,8 +632,8 @@ mod tests {
         assert_eq!(fs::read(version_dir.join("SKILL.md")).unwrap(), before);
         assert!(!version_dir.join("prompts-extra.md").exists());
 
-        let _ = fs::remove_dir_all(&root);
-        let _ = fs::remove_dir_all(&src);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(src.as_std_path());
     }
 
     fn install_example_skill(state: &AppState) -> String {
@@ -670,7 +670,7 @@ mod tests {
             .expect("should query");
         assert_eq!(count, 0, "installed_skills row should be deleted");
 
-        let _ = fs::remove_dir_all(&state.root_dir);
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
     #[test]
@@ -679,7 +679,7 @@ mod tests {
         let state = AppState::bootstrap_in(root.clone()).expect("state bootstrap should succeed");
         let result = uninstall_skill(&state, "ghost-skill").expect("uninstall should not error");
         assert_eq!(result, None, "should return None for uninstalled skill");
-        let _ = fs::remove_dir_all(&state.root_dir);
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
     #[test]
@@ -705,7 +705,7 @@ mod tests {
             .expect("should query");
         assert_eq!(status, "deactivated");
 
-        let _ = fs::remove_dir_all(&state.root_dir);
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
     // Windows: the versioned install layout's active link is not built yet (Files plan).
@@ -734,7 +734,7 @@ mod tests {
             .expect("should query");
         assert_eq!(status, "active");
 
-        let _ = fs::remove_dir_all(&state.root_dir);
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
     #[test]
@@ -746,7 +746,7 @@ mod tests {
         let changed = deactivate_skill(&state, "contract-compare")
             .expect("second deactivate should not error");
         assert!(!changed, "should return false when already deactivated");
-        let _ = fs::remove_dir_all(&state.root_dir);
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
     #[test]
@@ -755,7 +755,7 @@ mod tests {
         let state = AppState::bootstrap_in(root.clone()).expect("state bootstrap should succeed");
         let changed = reactivate_skill(&state, "ghost-skill").expect("reactivate should not error");
         assert!(!changed, "should return false for non-existent skill");
-        let _ = fs::remove_dir_all(&state.root_dir);
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
     // ── Bug #6 regression test ──────────────────────────────────────────────
@@ -816,7 +816,8 @@ mod tests {
 
         // Simulate "source edited": remove the source directory to make the
         // versions/{ver}/ → source chain dangle, then recreate it.
-        fs::remove_dir_all(&source_dir).expect("remove source to simulate edit");
+        crate::fs_retry::remove_dir_all(source_dir.as_std_path())
+            .expect("remove source to simulate edit");
 
         // The active/ symlink now points through versions/{ver}/ which points at
         // the gone source — it is dangling and `active_dir.exists()` returns false.
@@ -861,8 +862,8 @@ mod tests {
             "active dir should resolve after successful reinstall"
         );
 
-        let _ = fs::remove_dir_all(&state.root_dir);
-        let _ = fs::remove_dir_all(&source_dir);
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(source_dir.as_std_path());
     }
 
     // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
@@ -896,7 +897,7 @@ mod tests {
         );
 
         drop(home_override);
-        let _ = fs::remove_dir_all(&state.root_dir);
-        let _ = fs::remove_dir_all(fake_home.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(fake_home.as_std_path());
     }
 }

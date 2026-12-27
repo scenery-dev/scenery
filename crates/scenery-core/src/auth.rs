@@ -2483,7 +2483,7 @@ mod tests {
         assert_eq!(loaded.access_token, "acc");
         assert_eq!(loaded.refresh_token, "ref");
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -2528,7 +2528,7 @@ mod tests {
         state.clear_device_session().unwrap();
         assert_eq!(state.get_sync_state(ACCOUNT_IDENTITY_KEY).unwrap(), None);
         assert!(state.cached_auto_manage_policy().is_none());
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -2554,7 +2554,7 @@ mod tests {
                 .unwrap(),
             None
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// After a sign-in, the identity is fetched and cached; a failed fetch
@@ -2607,7 +2607,7 @@ mod tests {
         // A session replaced while the fetch ran is not cached.
         assert!(refresh_identity(&state, &url, "tok-new").is_err());
         assert_eq!(state.get_sync_state(ACCOUNT_IDENTITY_KEY).unwrap(), None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -2621,7 +2621,7 @@ mod tests {
         let loaded = load_tokens(&state, "http://localhost:8000").expect("load tokens");
         assert!(loaded.is_none(), "tokens should be cleared");
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     fn ended(state: &AppState) -> bool {
@@ -2668,7 +2668,7 @@ mod tests {
         assert_eq!(state.get_sync_state(SESSION_ENDED_KEY).unwrap(), None);
         assert!(!ended(&state));
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// A refresh token the server rejected twice in a row ends the session
@@ -2692,7 +2692,7 @@ mod tests {
         save_tokens(&state, url, "acc", "ref").unwrap();
         assert!(!ended(&state));
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     fn row(state: &AppState, url: &str) -> StoredTokens {
@@ -2748,7 +2748,7 @@ mod tests {
         assert_eq!(row(&state, url).refresh_failures, 1);
         assert!(!ended(&state));
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -2763,7 +2763,7 @@ mod tests {
         state.clear_device_revoked().unwrap();
         assert!(!device_revoked(&conn()).unwrap());
         assert!(!device_revoked(&Connection::open_in_memory().unwrap()).unwrap());
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// `refresh_session` (the MCP tools' refresh): offline keeps the
@@ -2825,7 +2825,7 @@ mod tests {
             Some(url.as_str())
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -2863,7 +2863,7 @@ mod tests {
         let all = load_all_tokens(&state).expect("load all");
         assert_eq!(all.len(), 2, "should return both token rows");
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     fn db_contains(state: &AppState, needle: &[u8]) -> bool {
@@ -2896,7 +2896,7 @@ mod tests {
         .expect("secrets file written");
         assert!(file.contains("FILE-ACC-91c2") && file.contains("FILE-REF-91c2"));
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// A state.db from an older build — tokens in the auth_tokens columns,
@@ -2949,7 +2949,7 @@ mod tests {
         assert_eq!(tokens.refresh_token, "NEWREF-5e8d");
         assert_eq!(state.local_mcp_key().unwrap(), "LOCALKEY-5e8d");
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -2969,7 +2969,7 @@ mod tests {
             None
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Backoff state (refresh_failures, next_refresh_attempt_at,
@@ -2994,7 +2994,7 @@ mod tests {
         assert_eq!(loaded.next_refresh_attempt_at, None);
         assert_eq!(loaded.last_refresh_status.as_deref(), Some("ok"));
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -3147,7 +3147,7 @@ mod tests {
         assert_eq!(kc.reads(), 2);
 
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// The token loader records the sign-in outcome the daemon later hands to
@@ -3178,7 +3178,7 @@ mod tests {
         assert_eq!(outcome(), None);
 
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Signing in over a stale unreadable item deletes it first, so the new
@@ -3200,7 +3200,7 @@ mod tests {
         assert!(!keychain_access_refused(&state, url));
 
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Clearing tokens deletes the item even though it cannot be read.
@@ -3218,7 +3218,7 @@ mod tests {
         assert!(!kc.has_item());
         assert!(!keychain_access_refused(&state, url));
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// The doctor probe tells a locked keychain from a refused item and from
@@ -3244,7 +3244,7 @@ mod tests {
         write_file(&state, url, &blob_json("file", Some(1)));
         assert_eq!(probe_keychain_access(dir, url), KeychainAccess::Readable);
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     fn secrets_file_exists(state: &AppState, url: &str) -> bool {
@@ -3292,7 +3292,7 @@ mod tests {
             assert!(has_row(&state, url));
         }
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Revocation always completes: with the keychain locked, or with an
@@ -3320,7 +3320,7 @@ mod tests {
             assert!(kc.has_item(), "{label}: the item stayed, harmlessly");
             assert!(load_tokens_strict(&state, &url).unwrap().is_none());
             set_test_keychain(&url, None);
-            let _ = std::fs::remove_dir_all(&root);
+            let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
         }
     }
 
@@ -3345,7 +3345,7 @@ mod tests {
 
         assert_eq!(t.access_token, "file-acc");
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// A locked keychain is temporary: nothing is remembered, every load
@@ -3376,7 +3376,7 @@ mod tests {
             "acc"
         );
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     fn plant_legacy_tokens(state: &AppState, url: &str) {
@@ -3409,7 +3409,7 @@ mod tests {
         );
         assert!(!db_contains(&state, b"77a1"));
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// If the stale item can't be replaced either, the legacy columns stay
@@ -3437,7 +3437,7 @@ mod tests {
             "LEGACYACC-77a1"
         );
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// `me()` maps a 403 user_revoked to the typed error, and
@@ -3469,7 +3469,7 @@ mod tests {
         );
         assert!(load_tokens(&state, &url).unwrap().is_none());
         assert!(state.get_sync_state(USER_REVOKED_KEY).unwrap().is_some());
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     fn blob_json(access: &str, saved_at: Option<u64>) -> String {
@@ -3561,7 +3561,7 @@ mod tests {
         let state = state_with_row(&root, url);
         // A file where the secrets folder should be: the file write fails.
         let secrets = secret_file::secrets_dir(root.as_std_path());
-        let _ = std::fs::remove_dir_all(&secrets);
+        let _ = crate::fs_retry::remove_dir_all(&secrets);
         std::fs::write(&secrets, b"not a folder").unwrap();
 
         assert!(save_tokens(&state, url, "big", "big-ref").is_err());
@@ -3582,7 +3582,7 @@ mod tests {
             "big"
         );
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Moving a newer, too-large file copy into the keychain changes
@@ -3604,7 +3604,7 @@ mod tests {
         assert_eq!(kc.deletes(), 0);
         assert!(secrets_file_exists(&state, url));
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Sign-out when the keychain delete cannot be verified: on Windows the
@@ -3627,7 +3627,7 @@ mod tests {
             "Windows clears the file copy even so"
         );
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// On Windows a Credential Manager failure fails the save; nothing goes
@@ -3652,7 +3652,7 @@ mod tests {
         assert!(!secrets_file_exists(&state, url), "no file fallback");
         assert_eq!(kc.deletes(), 0);
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Fix 3: a newer file beats an older keychain item, and the keychain is
@@ -3675,7 +3675,7 @@ mod tests {
             "file removed once verified"
         );
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Fix 3: a newer keychain item beats a stale file (one an older build
@@ -3694,7 +3694,7 @@ mod tests {
         assert_eq!(t.access_token, "kc-new");
         assert!(!secrets_file_exists(&state, url));
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Fix 4b: without the `auth_tokens` row nothing loads, whatever the
@@ -3710,7 +3710,7 @@ mod tests {
         assert!(load_tokens_strict(&state, url).unwrap().is_none());
         assert!(load_tokens(&state, url).unwrap().is_none());
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Fix 4c: a keychain delete that did not work is an error and nothing
@@ -3748,7 +3748,7 @@ mod tests {
         assert!(kc.has_item());
         assert!(load_tokens_strict(&state, url).unwrap().is_none());
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Fix 5: a locked keychain fails the save at once; the saved sign-in is
@@ -3769,7 +3769,7 @@ mod tests {
         assert_eq!(kc.deletes(), 0);
         assert!(kc.item().unwrap().contains("kept"));
         set_test_keychain(url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Fix 6: failing to ask for the keychain status counts as locked.
@@ -3812,7 +3812,7 @@ mod tests {
             }
             assert!(db_contains(&state, b"77a1"), "legacy columns stay");
             set_test_keychain(&url, None);
-            let _ = std::fs::remove_dir_all(&root);
+            let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
         }
     }
 }

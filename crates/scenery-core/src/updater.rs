@@ -682,8 +682,8 @@ mod tests {
             "should not update when no minimum_allowed_version"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -710,8 +710,8 @@ mod tests {
             "should not update when installed version meets minimum"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -730,7 +730,7 @@ mod tests {
         let updated = auto_update_if_needed(&state, &registry, "ghost-skill", &policy).unwrap();
         assert!(!updated, "should not update when skill is not installed");
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     /// Pin a test trust root + org for `origin` and return a signed
@@ -853,8 +853,8 @@ mod tests {
 
         meta_mock.assert();
         dl_mock.assert();
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     // ── check_skill_updates tests ─────────────────────────────────────────────
@@ -932,8 +932,8 @@ mod tests {
         meta_mock.assert();
         dl_mock.assert();
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     // Windows: the versioned install layout's active link is not built yet (Files plan).
@@ -970,8 +970,8 @@ mod tests {
 
         detail_mock.assert();
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     // ── lifecycle sync tests ──────────────────────────────────────────────────
@@ -1030,8 +1030,8 @@ mod tests {
         assert!(install_root.join("versions/0.1.0/SKILL.md").exists());
 
         status_mock.assert();
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -1092,8 +1092,8 @@ mod tests {
         assert_eq!(version_count, 0, "skill_versions rows should be deleted");
 
         status_mock.assert();
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     // Windows: the versioned install layout's active link is not built yet (Files plan).
@@ -1179,8 +1179,8 @@ mod tests {
 
         status_mock.assert();
         detail_mock.assert();
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     // Windows: the versioned install layout's active link is not built yet (Files plan).
@@ -1218,7 +1218,7 @@ mod tests {
         // alongside `current_status = 'deactivated'` in one write.
         let active_path = state.root_dir.join("skills/test-skill/active");
         fs::remove_file(&active_path)
-            .or_else(|_| fs::remove_dir_all(&active_path))
+            .or_else(|_| crate::fs_retry::remove_dir_all(active_path.as_std_path()))
             .unwrap();
         let conn = rusqlite::Connection::open(&state.db_path).unwrap();
         conn.execute(
@@ -1271,8 +1271,8 @@ mod tests {
         );
 
         status_mock.assert();
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -1293,7 +1293,7 @@ mod tests {
             "error should mention revocation: {err}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -1318,7 +1318,7 @@ mod tests {
             "version 2.0.0 was never revoked, so this must fail for a different reason"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     // ── publish pack safety (shared with the daemon via `crate::pack`) ────────

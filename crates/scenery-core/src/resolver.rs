@@ -169,7 +169,7 @@ mod tests {
                 scope: InstallScope::User,
             }
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -186,7 +186,7 @@ mod tests {
                 skill_id: "no-such-skill".to_string(),
             }
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -218,7 +218,7 @@ mod tests {
                 reason: "Revoked by publisher.".to_string(),
             }
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -257,7 +257,7 @@ mod tests {
             }
             other => panic!("expected Blocked, got {other:?}"),
         }
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -291,6 +291,6 @@ mod tests {
                 scope: InstallScope::User,
             }
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 }

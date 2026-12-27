@@ -249,7 +249,8 @@ mod fallback {
                 .path
                 .join(format!(".{name}.scn-import-{}.tmp", std::process::id()));
             fs::write(&tmp, content).with_context(|| format!("failed to write {tmp}"))?;
-            fs::rename(&tmp, &path).with_context(|| format!("failed to write {path}"))
+            crate::fs_retry::rename(tmp.as_std_path(), path.as_std_path())
+                .with_context(|| format!("failed to write {path}"))
         }
     }
 }
@@ -275,7 +276,7 @@ mod tests {
         let dir = BundleDir::open_or_create(&bundle).unwrap();
         // The race: after the directory was verified, the path is swapped for
         // a symlink to somewhere else.
-        fs::rename(&bundle, root.join("moved")).unwrap();
+        crate::fs_retry::rename(bundle.as_std_path(), root.join("moved").as_std_path()).unwrap();
         std::os::unix::fs::symlink(&outside, &bundle).unwrap();
 
         dir.write_file("workflow.yaml", b"x").unwrap();

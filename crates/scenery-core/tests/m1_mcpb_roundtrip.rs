@@ -108,9 +108,9 @@ fn mcpb_export_then_import_preserves_server_config() {
         "package_source should reference the package, got: {source}"
     );
 
-    let _ = fs::remove_dir_all(&plugin_dir);
-    let _ = fs::remove_dir_all(&export_dir);
-    let _ = fs::remove_dir_all(&import_dir);
+    let _ = scenery_core::fs_retry::remove_dir_all(plugin_dir.as_std_path());
+    let _ = scenery_core::fs_retry::remove_dir_all(export_dir.as_std_path());
+    let _ = scenery_core::fs_retry::remove_dir_all(import_dir.as_std_path());
 }
 
 #[test]
@@ -130,5 +130,5 @@ fn detect_format_recognizes_mcpb_extension() {
         Some(plugin_import::ExternalPluginFormat::Mcpb)
     );
 
-    let _ = fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }

@@ -346,7 +346,7 @@ mod tests {
         let buf = NoOpAuditBuffer;
         let flushed = buf.flush(&state).unwrap();
         assert_eq!(flushed, 0);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     // ── SqliteAuditBuffer ─────────────────────────────────────────────────────
@@ -373,7 +373,7 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1, "event should be in audit_events table");
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// On Windows a flush is held before any request: it fails as a hold,
@@ -410,7 +410,7 @@ mod tests {
         );
         assert_eq!(count(), 3, "held rows stay queued");
         mock.assert();
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     // Windows: path-carrying uploads are held until masking lands (Files plan).
@@ -457,7 +457,7 @@ mod tests {
         );
 
         mock.assert();
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -482,7 +482,7 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1, "row should remain for retry after flush failure");
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Regression guard for the swallowed-error-context bug: the daemon's
@@ -530,7 +530,7 @@ mod tests {
         );
 
         mock.assert();
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -548,7 +548,7 @@ mod tests {
         let flushed = buf.flush(&state).unwrap();
         assert_eq!(flushed, 0);
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     // Windows: path-carrying uploads are held until masking lands (Files plan).
@@ -585,6 +585,6 @@ mod tests {
         assert_eq!(flushed, 3, "events from previous run should be uploaded");
 
         mock.assert();
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 }

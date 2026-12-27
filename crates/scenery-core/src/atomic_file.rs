@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub fn write_atomic(path: &Path, contents: &[u8], new_file_mode: Option<u32>) -> io::Result<()> {
     let tmp = temp_path_for(path);
     let result = write_new(&tmp, contents, mode_for(path, new_file_mode)?)
-        .and_then(|()| fs::rename(&tmp, path));
+        .and_then(|()| crate::fs_retry::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -161,7 +161,7 @@ mod tests {
         write_atomic(&path, b"second, longer", None).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"second, longer");
         assert_eq!(entries(&dir), vec!["claude.json".to_string()]);
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(&dir);
     }
 
     #[test]
@@ -172,7 +172,7 @@ mod tests {
         assert!(write_atomic(&path, b"new", Some(0o600)).is_err());
         assert!(path.is_dir());
         assert_eq!(entries(&dir), vec!["claude.json".to_string()]);
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]
@@ -199,7 +199,7 @@ mod tests {
         assert!(!crate::owner_only::read_dacl(&wide).unwrap().0);
         write_atomic(&wide, b"w2", Some(0o600)).unwrap();
         assert!(!crate::owner_only::read_dacl(&wide).unwrap().0);
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(&dir);
     }
 
     /// Nobody can open the temp file while it is held, so nobody can hold a
@@ -226,7 +226,7 @@ mod tests {
         // Making it owner-only still works while it is held.
         crate::owner_only::restrict(&tmp, crate::owner_only::Protect::File).unwrap();
         drop(file);
-        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::fs_retry::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -246,7 +246,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
             write_atomic(&path, b"new", None).unwrap();
             assert_eq!(mode(&path), 0o600);
-            let _ = fs::remove_dir_all(&dir);
+            let _ = crate::fs_retry::remove_dir_all(&dir);
         }
 
         #[test]
@@ -257,7 +257,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
             write_atomic(&path, b"new", Some(0o600)).unwrap();
             assert_eq!(mode(&path), 0o664);
-            let _ = fs::remove_dir_all(&dir);
+            let _ = crate::fs_retry::remove_dir_all(&dir);
         }
 
         #[test]
@@ -266,7 +266,7 @@ mod tests {
             let path = dir.join("claude.json");
             write_atomic(&path, b"{}", Some(0o600)).unwrap();
             assert_eq!(mode(&path), 0o600);
-            let _ = fs::remove_dir_all(&dir);
+            let _ = crate::fs_retry::remove_dir_all(&dir);
         }
 
         #[test]
@@ -279,7 +279,7 @@ mod tests {
             write_atomic(&link, b"new", Some(0o600)).unwrap();
             assert!(!fs::symlink_metadata(&link).unwrap().is_symlink());
             assert_eq!(fs::read(&real).unwrap(), b"real");
-            let _ = fs::remove_dir_all(&dir);
+            let _ = crate::fs_retry::remove_dir_all(&dir);
         }
     }
 }

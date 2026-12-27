@@ -264,7 +264,7 @@ mod tests {
     }
 
     fn cleanup(state: &AppState) {
-        let _ = std::fs::remove_dir_all(&state.root_dir);
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 
     #[test]

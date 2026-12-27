@@ -617,8 +617,8 @@ mod tests {
         assert_eq!(result.steps[0].id, "run");
         assert_eq!(result.steps[0].step_type, "llm");
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -632,7 +632,7 @@ mod tests {
 
         assert!(err.to_string().contains("not installed"), "got: {err}");
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     // ── Bug #9 regression test ──────────────────────────────────────────────
@@ -690,7 +690,7 @@ mod tests {
             "should not use the generic 'not installed' message for a corrupt install; got: {msg}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     // Windows: the versioned install layout's active link is not built yet (Files plan).
@@ -720,8 +720,8 @@ mod tests {
 
         assert!(err.to_string().contains("validation"), "got: {err}");
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     // Windows: the versioned install layout's active link is not built yet (Files plan).
@@ -759,8 +759,8 @@ mod tests {
         assert_eq!(result.total_prompt_tokens, 20);
         assert_eq!(result.total_completion_tokens, 15);
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     // ── Prompt file confinement ─────────────────────────────────────────────
@@ -830,7 +830,7 @@ mod tests {
             vec!["Do the thing.".to_string(); 3]
         );
 
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -871,8 +871,8 @@ mod tests {
         }
         assert!(client.system_prompts.lock().expect("lock").is_empty());
 
-        let _ = fs::remove_dir_all(&skill_root);
-        let _ = fs::remove_dir_all(&outside);
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(outside.as_std_path());
     }
 
     #[test]
@@ -896,8 +896,8 @@ mod tests {
             );
         }
 
-        let _ = fs::remove_dir_all(&skill_root);
-        let _ = fs::remove_dir_all(&outside);
+        let _ = crate::fs_retry::remove_dir_all(skill_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(outside.as_std_path());
     }
 
     // ── F21: crafted schemas must be refused, never crash or hang the daemon ─
@@ -929,8 +929,8 @@ mod tests {
         )
         .expect_err("crafted inputs schema must be refused");
         assert!(format!("{err:#}").contains(expect), "got: {err:#}");
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&project);
+        let _ = crate::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(project.as_std_path());
     }
 
     #[test]
@@ -1005,7 +1005,7 @@ mod tests {
             let err = validate_output(&root, "schemas/out.json", &serde_json::json!({}))
                 .expect_err("crafted output schema must be refused");
             assert!(format!("{err:#}").contains("$ref"), "{label}: {err:#}");
-            let _ = fs::remove_dir_all(&root);
+            let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
         }
     }
 
@@ -1021,6 +1021,6 @@ mod tests {
         validate_output(&root, "schemas/out.json", &serde_json::json!({"a": 1})).expect("valid");
         validate_output(&root, "schemas/out.json", &serde_json::json!({}))
             .expect_err("missing field must fail");
-        let _ = fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 }

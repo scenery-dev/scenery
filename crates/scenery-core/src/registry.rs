@@ -2405,7 +2405,7 @@ fn write_policy_cache(path: &camino::Utf8Path, file: &PolicyCacheFile) -> Result
     let body = serde_json::to_string(file).context("failed to serialize policy cache")?;
     std::fs::write(&tmp, body)
         .with_context(|| format!("failed to write policy cache tmp file: {tmp}"))?;
-    std::fs::rename(&tmp, path)
+    crate::fs_retry::rename(tmp.as_std_path(), path.as_std_path())
         .with_context(|| format!("failed to rename policy cache into place: {path}"))?;
     Ok(())
 }
@@ -2959,7 +2959,7 @@ mod tests {
             .fetch_skill_detail("my-skill")
             .unwrap();
         authed.assert();
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Same call, logged out — must keep working with no auth_token set.
@@ -3209,7 +3209,7 @@ mod tests {
         );
 
         mock.assert();
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Seed the JSON policy cache directly for tests that exercise the
@@ -3255,7 +3255,7 @@ mod tests {
             "should use cached policy when registry unreachable"
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -3276,7 +3276,7 @@ mod tests {
             "should fail when cache is older than 7-day grace window"
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     // ── compile_and_publish: discovery_id form field ───────────────────────────

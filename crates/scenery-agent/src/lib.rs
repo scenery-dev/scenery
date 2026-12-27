@@ -6,6 +6,9 @@
 //! platform code, so it builds and is tested everywhere. The Windows shell
 //! that draws it ([`win`], Windows only) is the `scenery-agent.exe` binary.
 
+// fs_retry sweep: Task 15 of the Windows files plan removes this.
+#![allow(clippy::disallowed_methods)]
+
 mod child;
 pub mod controller;
 pub mod copy;

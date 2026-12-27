@@ -295,7 +295,7 @@ impl RestoreJournal {
             "restore_journal: backup destination already exists: {dest}"
         );
         if let Err(e) = crate::safe_copy::copy_tree(source.as_std_path(), dest.as_std_path()) {
-            let _ = fs::remove_dir_all(dest.as_std_path());
+            let _ = crate::fs_retry::remove_dir_all(dest.as_std_path());
             let _ = fs::remove_file(dest.as_std_path());
             return Err(e)
                 .with_context(|| format!("restore_journal: failed to back up {source} -> {dest}"));
@@ -531,14 +531,13 @@ impl RestoreJournal {
         crate::owner_only::restrict(tmp_path.as_std_path(), crate::owner_only::Protect::File)
             .with_context(|| format!("restore_journal: failed to restrict {tmp_path}"))?;
 
-        fs::rename(tmp_path.as_std_path(), self.journal_path().as_std_path()).with_context(
-            || {
+        crate::fs_retry::rename(tmp_path.as_std_path(), self.journal_path().as_std_path())
+            .with_context(|| {
                 format!(
                     "restore_journal: failed to rename tmp journal into place: {}",
                     self.journal_path()
                 )
-            },
-        )?;
+            })?;
 
         Ok(())
     }
@@ -695,7 +694,7 @@ mod tests {
     }
 
     fn cleanup(path: &Utf8Path) {
-        let _ = fs::remove_dir_all(path.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(path.as_std_path());
     }
 
     #[cfg(windows)]
@@ -1079,7 +1078,7 @@ mod tests {
         assert!(c1.components().any(|c| c.as_str() == "cursor"), "{c1}");
         assert!(c2.components().any(|c| c.as_str() == "vs-code"), "{c2}");
         assert_eq!(fs::read_to_string(c2.as_std_path()).expect("read"), "BBB");
-        let _ = fs::remove_dir_all(root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -1096,7 +1095,7 @@ mod tests {
         assert_eq!(journal.read_all().expect("read").len(), 1);
         journal.clear().expect("clear");
         assert!(journal.read_all().expect("read").is_empty());
-        let _ = fs::remove_dir_all(root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     // ── unique, symlink-safe backups ──────────────────────────────────────────
@@ -1132,7 +1131,7 @@ mod tests {
             fs::read_to_string(second.join("SKILL.md").as_std_path()).unwrap(),
             "half-written"
         );
-        let _ = fs::remove_dir_all(root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[cfg(unix)]
@@ -1165,7 +1164,7 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
-        let _ = fs::remove_dir_all(root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     #[test]
@@ -1182,6 +1181,6 @@ mod tests {
         // And an existing destination is refused rather than merged into.
         fs::create_dir_all(dest.as_std_path()).unwrap();
         assert!(journal.backup_tree_to(&root, &dest).is_err());
-        let _ = fs::remove_dir_all(root.as_std_path());
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 }

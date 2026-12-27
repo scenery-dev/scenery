@@ -1841,7 +1841,7 @@ mod tests {
     }
 
     fn cleanup(path: &Utf8Path) {
-        let _ = fs::remove_dir_all(path);
+        let _ = crate::fs_retry::remove_dir_all(path.as_std_path());
     }
 
     /// A `managed_path_markers`-shaped table with `rows` inserted in order.
