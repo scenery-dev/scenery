@@ -662,22 +662,47 @@ impl ManagedPathsPusher {
         }
     }
 
-    /// [`HeldFolderAtPath`] when a hold is recorded for `skill_dir` and the
-    /// folder still holds a special entry. A recorded hold whose folder no
-    /// longer holds one is forgotten (no report: the install supersedes the
-    /// removal) and the push goes on.
+    /// [`HeldFolderAtPath`] when an IT removal's hold is recorded for
+    /// `skill_dir` and the folder still holds a special entry
+    /// (`reparse_hold::held_at`). Nothing is dropped here: a hold ends only
+    /// when the folder is moved or gone, or when a push has replaced it
+    /// ([`Self::push_skill_inner`] then calls
+    /// `reparse_hold::install_succeeded`).
     fn refuse_held_folder(&self, skill_dir: &Path) -> Result<()> {
-        let db = self.db_path.as_std_path();
-        if super::reparse_hold::recorded(db, skill_dir).is_none() {
-            return Ok(());
-        }
-        if super::reparse_hold::held_at(db, skill_dir) {
+        if super::reparse_hold::held_at(self.db_path.as_std_path(), skill_dir) {
             return Err(anyhow::Error::new(HeldFolderAtPath {
                 path: skill_dir.to_path_buf(),
             }));
         }
-        super::reparse_hold::forget(db, skill_dir);
         Ok(())
+    }
+
+    /// A push that wrote the skill: a hold on its folder (a removal the
+    /// write replaced) is over, with the completion report when IT was
+    /// told, and an install waiting on it is done.
+    fn push_skill_inner(
+        &self,
+        slug: &str,
+        installation_id: Option<&str>,
+        skill_md_bytes: &[u8],
+        referenced_files: &[(&str, &[u8], bool)],
+        adopt_in_place: bool,
+        put_back: bool,
+    ) -> Result<PushOutcome> {
+        let out = self.push_skill_write(
+            slug,
+            installation_id,
+            skill_md_bytes,
+            referenced_files,
+            adopt_in_place,
+            put_back,
+        )?;
+        if !reconciler_disabled() {
+            if let Ok(dir) = resolve_skills_dir() {
+                super::reparse_hold::install_succeeded(self.db_path.as_std_path(), &dir.join(slug));
+            }
+        }
+        Ok(out)
     }
 
     fn forget_link_copy(&self, link: &Path) {
@@ -686,7 +711,7 @@ impl ManagedPathsPusher {
         }
     }
 
-    fn push_skill_inner(
+    fn push_skill_write(
         &self,
         slug: &str,
         installation_id: Option<&str>,
@@ -1462,7 +1487,9 @@ impl ManagedPathsPusher {
         let hold = super::reparse_hold::Hold::held(why)
             .at(skill_dir, slug)
             .with_marker(path_key);
-        super::reparse_hold::note(db, skill_dir, &hold);
+        // The removal cancels any install that waited on this folder, in the
+        // same transaction as the hold.
+        super::reparse_hold::note_removal(db, skill_dir, &hold);
         if newly {
             warn!(
                 slug,

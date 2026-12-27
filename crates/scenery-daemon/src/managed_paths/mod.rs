@@ -393,6 +393,7 @@ pub fn register_core_hooks() {
     // is an IT-driven removal, so the kill switch wins over a failed edit
     // backup, and IT is told.
     scenery_core::installer::register_skill_projection_remover(|state, slug| {
+        reparse_hold::cancel_waits_for(state.db_path.as_std_path(), slug);
         let out = ManagedPathsPusher::new(state).remove_skill_for_revoke(slug)?;
         crate::sync::reconciler::report_revoke_outcome(state, slug, &out);
         Ok(())

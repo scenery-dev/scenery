@@ -386,84 +386,317 @@ fn an_active_tool_s_held_folder_is_never_moved_by_revisit_all() {
     assert!(reparse_hold::recorded(db, &f.dir).is_some());
 }
 
-#[test]
-fn a_reinstate_while_held_is_refused_and_installs_once_the_hold_clears() {
+const NO_REGISTRY: &str = "http://127.0.0.1:9";
+
+/// IT installs `x` again while its old folder is held: the real install
+/// handler refuses it (nothing is fetched: the gate comes first) and records
+/// the waiting install. Returns the installation id.
+async fn refused_reinstall(f: &Fixture) -> Uuid {
+    let state = Arc::new(AppState::bootstrap_in(f.state.root_dir.clone()).unwrap());
+    let stats = Arc::new(Mutex::new(ReconcilerStats::default()));
+    let pusher = ManagedPathsPusher::new(&state);
+    let id = Uuid::new_v4();
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    let changed = handle_install(
+        id,
+        "x",
+        "1.0.0",
+        None,
+        &state,
+        NO_REGISTRY,
+        &stats,
+        Some(&pusher),
+    )
+    .await;
+    assert!(!changed);
+    assert_eq!(stats.lock().unwrap().errors, 1, "a failed install");
+    id
+}
+
+/// The removal left `x` held (IT was told).
+fn held_after(f: &Fixture, removal: impl FnOnce(&AppState)) {
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    removal(&f.state);
+    assert_eq!(incomplete_reports(&f.state).len(), 1);
+}
+
+fn purge(state: &AppState) {
+    purge_skill_blocking(state, "x").unwrap();
+}
+
+fn deactivate(state: &AppState) {
+    deactivate_skill_blocking(state, "x").unwrap();
+    teardown_after_deactivate(state, &ManagedPathsPusher::new(state), "x", false).unwrap();
+}
+
+fn revoke(state: &AppState) {
+    scenery_core::revocation::upsert_revocation(state, "skill", "x", None).unwrap();
+    revoke_skill_locally(state, "x", None).unwrap();
+}
+
+/// After a removal command while an install waits: the folder clears, the
+/// removal finishes (moved whole, one completion), nothing is installed.
+fn assert_removal_finishes_and_nothing_installs(f: &Fixture) {
+    let db = f.state.db_path.as_std_path();
+    let journal = scenery_core::restore_journal::RestoreJournal::for_state(&f.state);
+    assert!(
+        reparse_hold::waits(db).is_empty(),
+        "the removal cancelled the wait"
+    );
+    // The file is available offline now (no stand-in).
+    reparse_hold::revisit_all(db, &journal);
+    assert!(std::fs::symlink_metadata(&f.dir).is_err(), "moved whole");
+    assert_eq!(completed_reports(&f.state), 1);
+    assert!(
+        build_derived_events_blocking(vec![], &f.state).is_empty(),
+        "nothing installed"
+    );
+    reparse_hold::revisit_all(db, &journal);
+    assert_eq!(completed_reports(&f.state), 1, "once");
+    assert!(reparse_hold::recorded(db, &f.dir).is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_revoke_while_an_install_waits_finishes_the_removal_and_installs_nothing() {
+    let f = fixture();
+    held_after(&f, purge);
+    refused_reinstall(&f).await;
+    assert_eq!(reparse_hold::waits(f.state.db_path.as_std_path()).len(), 1);
+    {
+        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+        revoke(&f.state);
+    }
+    assert_removal_finishes_and_nothing_installs(&f);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_deactivate_while_an_install_waits_finishes_the_removal_and_installs_nothing() {
+    let f = fixture();
+    held_after(&f, deactivate);
+    refused_reinstall(&f).await;
+    assert_eq!(reparse_hold::waits(f.state.db_path.as_std_path()).len(), 1);
+    {
+        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+        deactivate(&f.state);
+    }
+    assert_removal_finishes_and_nothing_installs(&f);
+}
+
+/// Kill switch: a purged tool is never installed by an install that waited.
+#[tokio::test(flavor = "current_thread")]
+async fn a_purge_while_an_install_waits_never_installs_the_tool() {
+    let f = fixture();
+    held_after(&f, purge);
+    refused_reinstall(&f).await;
+    {
+        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+        purge(&f.state);
+    }
+    assert_removal_finishes_and_nothing_installs(&f);
+    assert_eq!(
+        count(
+            &f.state,
+            "SELECT COUNT(*) FROM installed_skills WHERE skill_id = 'x'"
+        ),
+        0
+    );
+}
+
+/// The wait itself is checked against what IT wants now: a snapshot naming
+/// the installation deactivated, or a revocation, drops it before it runs.
+#[tokio::test(flavor = "current_thread")]
+async fn a_waiting_install_no_longer_wanted_is_dropped_before_it_runs() {
     let f = fixture();
     let db = f.state.db_path.as_std_path();
+    held_after(&f, purge);
+    let id = refused_reinstall(&f).await;
+    reparse_hold::revisit_all(
+        db,
+        &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
+    );
+    assert!(std::fs::symlink_metadata(&f.dir).is_err());
+    let deactivated = InstallationRecord {
+        installation_id: id,
+        skill_id: "x".into(),
+        version: "1.0.0".into(),
+        state: "deactivated".into(),
+        ..serde_json::from_value(serde_json::json!({
+            "installation_id": id, "skill_id": "x", "version": "1.0.0", "state": "deactivated"
+        }))
+        .unwrap()
+    };
+    let events = build_derived_events_blocking(vec![deactivated], &f.state);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SyncEvent::Install { .. })),
+        "{events:?}"
+    );
+    assert!(reparse_hold::waits(db).is_empty(), "dropped");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_reinstall_waits_for_the_removal_to_finish_then_installs() {
+    let f = fixture();
+    let db = f.state.db_path.as_std_path();
+    held_after(&f, purge);
+    let id = refused_reinstall(&f).await;
+    assert_eq!(
+        std::fs::read(f.dir.join("SKILL.md")).unwrap(),
+        b"original",
+        "nothing written into the held folder"
+    );
+    assert_eq!(
+        std::fs::read(f.dir.join("cloud.txt")).unwrap(),
+        b"in the cloud"
+    );
+    assert_eq!(
+        count(
+            &f.state,
+            "SELECT COUNT(*) FROM managed_path_markers WHERE slug = 'x'"
+        ),
+        1,
+        "the marker row is intact"
+    );
+    let h = reparse_hold::recorded(db, &f.dir).unwrap();
+    assert!(h.marker.is_some() && h.it_told, "the hold is intact: {h:?}");
+    let waits = reparse_hold::waits(db);
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].1.slug, "x", "the folder's name");
+    assert_eq!(waits[0].1.installation_id, id.to_string());
+    // Still held: nothing is derived.
     {
         let _seam = seam::set(seam::cloud_txt_is_online_only, true);
-        purge_skill_blocking(&f.state, "x").unwrap();
-    }
-    reinstate_row(&f.state);
-    let pusher = ManagedPathsPusher::new(&f.state);
-    let id = Uuid::new_v4();
-    {
-        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
-        let err = pusher
-            .push_skill_files("x", Some("inst-x"), b"new version", &[], false)
-            .unwrap_err();
-        assert!(
-            err.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>()
-                .is_some(),
-            "its own outcome: {err:#}"
-        );
-        assert!(err
-            .downcast_ref::<crate::managed_paths::pusher::DirtyLocalEdit>()
-            .is_none());
-        assert_eq!(
-            std::fs::read(f.dir.join("SKILL.md")).unwrap(),
-            b"original",
-            "nothing written into the held folder"
-        );
-        assert_eq!(
-            std::fs::read(f.dir.join("cloud.txt")).unwrap(),
-            b"in the cloud"
-        );
-        assert_eq!(
-            count(
-                &f.state,
-                "SELECT COUNT(*) FROM managed_path_markers WHERE slug = 'x'"
-            ),
-            1,
-            "the marker row is intact"
-        );
-        // What the install handler records for the refusal.
-        reparse_hold::wait_install(
+        reparse_hold::revisit_all(
             db,
-            &f.dir,
-            "x",
-            "an install waits",
-            reparse_hold::WaitingInstall {
-                installation_id: id.to_string(),
-                skill_id: "x".into(),
-                version: "1.0.0".into(),
-            },
+            &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
         );
-        let h = reparse_hold::recorded(db, &f.dir).unwrap();
-        assert!(h.marker.is_some() && h.it_told, "the hold is intact: {h:?}");
-        // Still held: the retry costs one classify pass and derives nothing.
-        assert!(build_derived_events_blocking(vec![], &f.state).is_empty());
         assert!(build_derived_events_blocking(vec![], &f.state).is_empty());
     }
-    // The file is available offline now: the next sync installs it again.
+    // Available offline: the removal finishes first (moved whole, one
+    // completion), then the install runs on the next sync.
+    reparse_hold::revisit_all(
+        db,
+        &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
+    );
+    assert!(std::fs::symlink_metadata(&f.dir).is_err());
+    assert_eq!(completed_reports(&f.state), 1);
     let events = build_derived_events_blocking(vec![], &f.state);
     assert!(
         matches!(events.as_slice(), [SyncEvent::Install { installation_id, skill_id, .. }]
             if *installation_id == id && skill_id == "x"),
         "{events:?}"
     );
-    assert!(reparse_hold::recorded(db, &f.dir).is_none());
-    assert!(
-        build_derived_events_blocking(vec![], &f.state).is_empty(),
-        "once"
-    );
-    pusher
+    // The wait stays until the install has run its course.
+    assert_eq!(reparse_hold::waits(db).len(), 1);
+    ManagedPathsPusher::new(&f.state)
         .push_skill_files("x", Some("inst-x"), b"new version", &[], false)
         .unwrap();
     assert_eq!(
         std::fs::read(f.dir.join("SKILL.md")).unwrap(),
         b"new version"
     );
+    assert!(reparse_hold::waits(db).is_empty(), "the install ended it");
+    assert_eq!(completed_reports(&f.state), 1);
+}
+
+/// A retried install that fails keeps its wait and is derived again on the
+/// next sync (the download fails here: no registry).
+#[tokio::test(flavor = "current_thread")]
+async fn a_retried_install_that_fails_keeps_its_wait_for_the_next_sync() {
+    let f = fixture();
+    let db = f.state.db_path.as_std_path();
+    held_after(&f, purge);
+    let id = refused_reinstall(&f).await;
+    reparse_hold::revisit_all(
+        db,
+        &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
+    );
+    assert_eq!(build_derived_events_blocking(vec![], &f.state).len(), 1);
+    let state = Arc::new(AppState::bootstrap_in(f.state.root_dir.clone()).unwrap());
+    let pusher = ManagedPathsPusher::new(&state);
+    assert!(
+        do_install(id, "x", "1.0.0", None, &state, NO_REGISTRY, Some(&pusher))
+            .await
+            .is_err()
+    );
+    assert!(reparse_hold::is_waiting(db, &id.to_string()), "kept");
+    assert_eq!(
+        build_derived_events_blocking(vec![], &f.state).len(),
+        1,
+        "retried on the next sync"
+    );
+}
+
+/// A retried install that returned without installing (skipped: the copy
+/// here has edits not uploaded yet) ends its wait and reports that reason,
+/// not the held-folder sentence. One that installed ends it quietly.
+#[test]
+fn a_retried_install_that_was_skipped_reports_its_own_reason() {
+    let f = fixture();
+    let db = f.state.db_path.as_std_path();
+    let w = |id: Uuid| reparse_hold::WaitingInstall {
+        installation_id: id.to_string(),
+        skill_id: "x".into(),
+        version: "2.0.0".into(),
+        slug: "x".into(),
+    };
+    let skipped = Uuid::new_v4();
+    reparse_hold::wait_install(db, &f.dir, &w(skipped));
+    assert_eq!(
+        end_waiting_install(&f.state, skipped, "x", "2.0.0"),
+        Some(WAITING_INSTALL_SKIPPED_TEXT)
+    );
+    assert_ne!(WAITING_INSTALL_SKIPPED_TEXT, HELD_FOLDER_INSTALL_ERROR_TEXT);
+    assert!(reparse_hold::waits(db).is_empty());
+    let installed = Uuid::new_v4();
+    reparse_hold::wait_install(db, &f.dir, &w(installed));
+    rusqlite::Connection::open(&f.state.db_path)
+        .unwrap()
+        .execute(
+            "UPDATE installed_skills SET active_version = '2.0.0' WHERE skill_id = 'x'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(end_waiting_install(&f.state, installed, "x", "2.0.0"), None);
+    assert!(reparse_hold::waits(db).is_empty());
+    // No wait: nothing to report.
+    assert_eq!(end_waiting_install(&f.state, installed, "x", "2.0.0"), None);
+}
+
+/// A reinstall that writes over the old folder (no longer held, not moved
+/// yet) completes the removal: exactly one `skill_removal_completed`.
+#[test]
+fn a_reinstall_over_a_told_hold_reports_its_completion_once() {
+    let f = fixture();
+    let db = f.state.db_path.as_std_path();
+    held_after(&f, purge);
+    ManagedPathsPusher::new(&f.state)
+        .push_skill_files("x", Some("inst-x"), b"new version", &[], false)
+        .unwrap();
+    assert_eq!(completed_reports(&f.state), 1);
+    assert!(reparse_hold::recorded(db, &f.dir).is_none());
+    reparse_hold::revisit_all(
+        db,
+        &scenery_core::restore_journal::RestoreJournal::for_state(&f.state),
+    );
+    assert_eq!(completed_reports(&f.state), 1);
+    assert_eq!(
+        std::fs::read(f.dir.join("SKILL.md")).unwrap(),
+        b"new version"
+    );
+}
+
+/// A hold drift recorded (an edit, not a removal) does not answer an install
+/// with the removal's words: it is not a removal hold.
+#[test]
+fn a_drift_hold_is_not_a_removal_hold() {
+    let f = fixture();
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    drift_pass(&f);
+    let db = f.state.db_path.as_std_path();
+    assert!(reparse_hold::recorded(db, &f.dir).is_some());
+    assert!(!reparse_hold::held_at(db, &f.dir));
 }
 
 #[test]

@@ -323,3 +323,69 @@ fn a_copied_folder_changed_since_is_handled_as_usual() {
         "nothing removed"
     );
 }
+
+#[test]
+fn a_cut_short_move_whose_journal_keeps_failing_stays_held_until_it_is_written() {
+    let f = pass_fixture();
+    let journal = RestoreJournal::for_state(&f.state);
+    {
+        let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+        assert!(matches!(f.tick().0, Pass::Stays { .. }));
+    }
+    let dest = PathBuf::from(f.record().unwrap().moving_to.unwrap());
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    std::fs::rename(&f.src, &dest).unwrap();
+    seam::fail_journal(2);
+    for _ in 0..2 {
+        let (p, warned) = f.tick();
+        assert!(matches!(p, Pass::Stays { newly: false, .. }), "{p:?}");
+        assert!(warned.is_empty());
+        assert_eq!(
+            f.record().unwrap().moving_to.as_deref(),
+            Some(dest.to_string_lossy().as_ref()),
+            "the hold keeps its destination"
+        );
+        assert!(journal.read_all().unwrap_or_default().is_empty());
+        assert!(
+            dest.join("cloud.txt").exists(),
+            "the folder stays in the backups"
+        );
+    }
+    let (p, _) = f.tick();
+    assert!(matches!(p, Pass::Moved(ref d) if *d == dest), "{p:?}");
+    assert_eq!(journal.read_all().unwrap().len(), 1, "written once");
+    assert!(f.record().is_none());
+    let (p, _) = f.tick();
+    assert!(matches!(p, Pass::Gone), "{p:?}");
+    assert_eq!(journal.read_all().unwrap().len(), 1);
+}
+
+#[test]
+fn a_copied_folder_edited_without_changing_size_or_mtime_is_never_deleted() {
+    let f = pass_fixture();
+    std::fs::remove_file(f.src.join("cloud.txt")).unwrap();
+    let db = f.state.db_path.as_std_path();
+    let backup = f.src.parent().unwrap().join("elsewhere");
+    std::fs::create_dir_all(&backup).unwrap();
+    std::fs::write(backup.join("SKILL.md"), b"s").unwrap();
+    let file = f.src.join("SKILL.md");
+    let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    note(
+        db,
+        &f.src,
+        &Hold::copied("could not remove", &backup, &f.src).at(&f.src, "x"),
+    );
+    // Same size, mtime put back (`touch -r`): only the change stamp moves.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&file, b"t").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), mtime);
+    let (p, _) = f.tick();
+    assert!(matches!(p, Pass::Normal), "{p:?}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"t", "the edit is kept");
+}

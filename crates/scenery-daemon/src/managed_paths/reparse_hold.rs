@@ -100,6 +100,25 @@ pub(crate) mod seam {
         })
     }
 
+    thread_local! {
+        static FAIL_JOURNAL: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The next `n` journal writes of a whole move fail.
+    pub(crate) fn fail_journal(n: usize) {
+        FAIL_JOURNAL.with(|c| c.set(n));
+    }
+
+    pub(super) fn journal_fails() -> bool {
+        FAIL_JOURNAL.with(|c| {
+            let n = c.get();
+            if n > 0 {
+                c.set(n - 1);
+            }
+            n > 0
+        })
+    }
+
     pub(super) fn rename_fails() -> bool {
         RENAMES.with(|c| c.set(c.get() + 1));
         FAIL_RENAME.with(|c| c.get())
@@ -343,6 +362,10 @@ fn journal_move(
     {
         return Ok(());
     }
+    #[cfg(test)]
+    if seam::journal_fails() {
+        anyhow::bail!("journal write failed (test)");
+    }
     let mut detail = serde_json::json!({ "reason": REASON_HELD, "moved_whole": true });
     if let (Some(dm), serde_json::Value::Object(more)) = (detail.as_object_mut(), extra) {
         dm.extend(more);
@@ -359,12 +382,22 @@ fn journal_move(
     )
 }
 
-/// An install that waits for a held folder at its path to clear.
+/// An install refused because a removal's held folder was at its path
+/// (`pusher::HeldFolderAtPath`). Kept under its own key
+/// (`reparse_wait:<path>`), apart from the hold, so nothing that records or
+/// clears a hold carries it along: a later IT removal of the tool cancels it
+/// ([`note_removal`], [`cancel_waits_for`]), a successful install of the path
+/// ends it ([`install_succeeded`]), and the reconciler ends it once the retry
+/// has run its course ([`end_wait`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WaitingInstall {
     pub installation_id: String,
+    /// The id the install event named (the local folder id).
     pub skill_id: String,
     pub version: String,
+    /// The folder's name under `~/.agents/skills`.
+    #[serde(default)]
+    pub slug: String,
 }
 
 /// A recorded hold: what was found, and the one backup already made of the
@@ -380,10 +413,10 @@ pub struct Hold {
     /// The one backup made of the folder while it stays, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
-    /// `copied`: a stat-level fingerprint (names, kinds, sizes, change
-    /// times; no file is opened) of the folder left in place, taken right
-    /// after its removal failed. The removal is retried only while the folder
-    /// still matches it (and so the backup holds everything in it).
+    /// `copied`: a stat-level fingerprint of the folder left in place, taken
+    /// right after its removal failed (see [`stat_print`]). The removal is
+    /// retried only while the folder still matches it (and so the backup
+    /// holds everything in it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
     /// The folder, as given (the key holds it only in its stored form).
@@ -409,9 +442,6 @@ pub struct Hold {
     /// Where the whole move goes, chosen once (see [`move_whole_into_backups`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving_to: Option<String>,
-    /// An install refused because this folder is held; retried once it clears.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting_install: Option<WaitingInstall>,
 }
 
 impl Hold {
@@ -427,7 +457,6 @@ impl Hold {
             skill_id: None,
             it_told: false,
             moving_to: None,
-            waiting_install: None,
         }
     }
 
@@ -456,11 +485,20 @@ impl Hold {
     }
 }
 
-/// A stat-level fingerprint of a folder: every entry's relative name, kind,
-/// size and modification time, sorted, hashed. Nothing is opened or read
-/// (a link is not followed, a special entry counts by its kind), so it is
-/// cheap enough for every pass. `None` for anything but a folder, or one
-/// that cannot be listed.
+/// A stat-level fingerprint of a folder: for every entry (so the number of
+/// entries counts too) its relative name, kind, size, modification time and
+/// change stamp (Unix: ctime and inode; Windows: ChangeTime and file id,
+/// read through a handle that opens no content and follows no reparse
+/// point), sorted, hashed. No file content is read, so it is cheap enough
+/// for every pass.
+///
+/// It is the only guard before a `copied` folder's retried removal, so it
+/// must catch an edit that keeps size and mtime (`touch -r`, `rsync -t`, an
+/// edit within the mtime granularity): the change stamp moves with every
+/// write or rename and no tool can set it back. Any doubt reads as changed,
+/// never as the same: an entry whose stamp cannot be read, a listing that
+/// fails (`None`, and `None` never equals a recorded print). The caller then
+/// takes its usual path (a new backup of what is there), never a delete.
 fn stat_print(p: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     if !matches!(scenery_core::reparse::classify(p), Ok(Entry::Dir)) {
@@ -486,11 +524,15 @@ fn stat_print(p: &Path) -> Option<String> {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
-            lines.push(format!("{kind}\t{}\t{mtime}\t{rel}", meta.len()));
+            let stamp = crate::sync::revoke_sweep::change_stamp(&c, &meta)?;
+            lines.push(format!("{kind}\t{}\t{mtime}\t{stamp}\t{rel}", meta.len()));
         }
     }
     lines.sort();
     let mut h = Sha256::new();
+    h.update(
+        crate::sync::revoke_sweep::change_stamp(p, &std::fs::symlink_metadata(p).ok()?)?.as_bytes(),
+    );
     for l in &lines {
         h.update(l.as_bytes());
         h.update(b"\n");
@@ -551,12 +593,42 @@ pub fn left_by_removal(conn: &Connection, path: &Path) -> bool {
 
 /// Record `hold` for `path`. What an earlier record knew and `hold` does
 /// not (the kept marker row, the skill id, whether IT was told, where a
-/// whole move goes, a waiting install) is kept. `true` when this is a change
-/// of state (nothing was recorded, or another state or backup was): the
-/// caller then writes its warning; otherwise it stays quiet. A write that
-/// fails also answers `true`, so a failure is never hidden.
+/// whole move goes) is kept. A waiting install is never part of a hold (it
+/// has its own key). `true` when this is a change of state (nothing was
+/// recorded, or another state or backup was): the caller then writes its
+/// warning; otherwise it stays quiet. A write that fails also answers
+/// `true`, so a failure is never hidden.
 pub fn note(db: &Path, path: &Path, hold: &Hold) -> bool {
-    let prior = recorded(db, path);
+    match open(db) {
+        Ok(c) => note_on(&c, path, hold),
+        Err(_) => true,
+    }
+}
+
+/// An IT removal left the folder at `path` in place: record `hold` and
+/// cancel any install waiting on that path, in ONE transaction (a removal
+/// always wins over an install made before it). `true` as for [`note`].
+pub fn note_removal(db: &Path, path: &Path, hold: &Hold) -> bool {
+    let Ok(mut conn) = open(db) else {
+        return true;
+    };
+    let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+        Ok(t) => t,
+        Err(_) => return true,
+    };
+    let changed = note_on(&tx, path, hold);
+    if tx
+        .execute("DELETE FROM sync_state WHERE key = ?1", [wait_key(path)])
+        .is_err()
+        || tx.commit().is_err()
+    {
+        return true;
+    }
+    changed
+}
+
+fn note_on(conn: &Connection, path: &Path, hold: &Hold) -> bool {
+    let prior = read(conn, path);
     let changed = prior
         .as_ref()
         .map_or(true, |p| p.state != hold.state || p.backup != hold.backup);
@@ -566,7 +638,6 @@ pub fn note(db: &Path, path: &Path, hold: &Hold) -> bool {
         merged.skill_id = merged.skill_id.or_else(|| p.skill_id.clone());
         merged.it_told |= p.it_told;
         merged.moving_to = merged.moving_to.or_else(|| p.moving_to.clone());
-        merged.waiting_install = merged.waiting_install.or_else(|| p.waiting_install.clone());
         merged.path = merged.path.or_else(|| p.path.clone());
         merged.slug = merged.slug.or_else(|| p.slug.clone());
         if !changed {
@@ -577,7 +648,7 @@ pub fn note(db: &Path, path: &Path, hold: &Hold) -> bool {
     if prior.as_ref() == Some(&merged) {
         return false;
     }
-    if write(db, path, &merged).is_err() {
+    if write_on(conn, path, &merged).is_err() {
         return true;
     }
     changed
@@ -609,26 +680,51 @@ pub fn tell_it(db: &Path, path: &Path, slug: &str, skill_id: &str) -> bool {
     let Ok(mut conn) = open(db) else {
         return false;
     };
-    let mut h = read(&conn, path).unwrap_or_else(|| Hold::held("left in place"));
-    if h.it_told {
-        return false;
-    }
-    h.path = h.path.or_else(|| Some(path.to_string_lossy().to_string()));
-    h.slug = h.slug.or_else(|| Some(slug.to_string()));
-    h.skill_id = Some(skill_id.to_string());
-    // Kept even when the report below fails, so a later pass can retry it.
-    let _ = write_on(&conn, path, &h);
-    h.it_told = true;
-    let done = conn
-        .transaction()
+    let immediate = rusqlite::TransactionBehavior::Immediate;
+    // 1. Name the skill on the hold (kept even when the report below fails,
+    //    so a later pass can retry it). Read inside the transaction: a hold
+    //    cleared meanwhile is never brought back.
+    let named = conn
+        .transaction_with_behavior(immediate)
         .map_err(anyhow::Error::from)
         .and_then(|tx| {
-            queue(&tx, &audit("skill_removal_incomplete", skill_id))?;
+            let Some(mut h) = read(&tx, path) else {
+                return Ok(false);
+            };
+            if h.it_told {
+                return Ok(false);
+            }
+            h.path = h.path.or_else(|| Some(path.to_string_lossy().to_string()));
+            h.slug = h.slug.or_else(|| Some(slug.to_string()));
+            h.skill_id = Some(skill_id.to_string());
             write_on(&tx, path, &h)?;
-            tx.commit().map_err(anyhow::Error::from)
+            tx.commit()?;
+            Ok(true)
+        });
+    if !matches!(named, Ok(true)) {
+        return false;
+    }
+    // 2. Queue the report and set the flag together. `it_told` is read again
+    //    under the write lock (BEGIN IMMEDIATE), so two callers never both
+    //    queue it.
+    let done = conn
+        .transaction_with_behavior(immediate)
+        .map_err(anyhow::Error::from)
+        .and_then(|tx| {
+            let Some(mut h) = read(&tx, path) else {
+                return Ok(false);
+            };
+            if h.it_told {
+                return Ok(false);
+            }
+            queue(&tx, &audit("skill_removal_incomplete", skill_id))?;
+            h.it_told = true;
+            write_on(&tx, path, &h)?;
+            tx.commit()?;
+            Ok(true)
         });
     match done {
-        Ok(()) => true,
+        Ok(told) => told,
         Err(e) => {
             warn!(skill_id, error = %e, "could not queue the report of an incomplete removal; retrying on the next pass");
             false
@@ -643,37 +739,36 @@ pub fn tell_it(db: &Path, path: &Path, slug: &str, skill_id: &str) -> bool {
 /// folders made for a move that never happened go too. `true` when a record
 /// was cleared.
 pub fn clear(db: &Path, path: &Path) -> bool {
-    drop_record(db, path, true)
+    drop_record(db, path)
 }
 
-/// Forget the hold of `path` with no report to IT: a new install of the
-/// tool supersedes the removal it was left over from (nothing was moved).
-pub fn forget(db: &Path, path: &Path) -> bool {
-    drop_record(db, path, false)
-}
-
-fn drop_record(db: &Path, path: &Path, report: bool) -> bool {
+fn drop_record(db: &Path, path: &Path) -> bool {
     let Ok(mut conn) = open(db) else {
         return false;
     };
-    let Some(h) = read(&conn, path) else {
-        return false;
-    };
     let done = conn
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(anyhow::Error::from)
         .and_then(|tx| {
-            if let (true, true, Some(id)) = (report, h.it_told, h.skill_id.as_deref()) {
+            let Some(h) = read(&tx, path) else {
+                return Ok(None);
+            };
+            if let (true, Some(id)) = (h.it_told, h.skill_id.as_deref()) {
                 queue(&tx, &audit("skill_removal_completed", id))?;
             }
             tx.execute("DELETE FROM sync_state WHERE key = ?1", [key(path)])
                 .context("reparse hold: clear")?;
-            tx.commit().map_err(anyhow::Error::from)
+            tx.commit()?;
+            Ok(Some(h))
         });
-    if let Err(e) = done {
-        warn!(path = %path.display(), error = %e, "could not finish the record of a held folder; retrying on the next pass");
-        return false;
-    }
+    let h = match done {
+        Ok(Some(h)) => h,
+        Ok(None) => return false,
+        Err(e) => {
+            warn!(path = %path.display(), error = %e, "could not finish the record of a held folder; retrying on the next pass");
+            return false;
+        }
+    };
     if let Some(d) = h.moving_to.as_deref().map(Path::new) {
         if std::fs::symlink_metadata(d).is_err() {
             if let Some(kind) = d.parent() {
@@ -687,49 +782,127 @@ fn drop_record(db: &Path, path: &Path, report: bool) -> bool {
     true
 }
 
-/// Whether `path` is a live hold: a hold is recorded for it and the folder
-/// is there and still holds a special entry (one classify pass, only when a
-/// hold is recorded).
+/// Whether `path` is a live REMOVAL hold: an IT removal left the folder
+/// there (the hold keeps its marker row), the folder is there and it still
+/// holds a special entry (one classify pass, only when such a hold is
+/// recorded). A hold drift recorded (no marker row) is not one: drift held
+/// the folder because it holds an edit, so an install meets the usual
+/// unuploaded-edit check instead (`DirtyLocalEdit` / the skipped install),
+/// never this removal's words.
 pub fn held_at(db: &Path, path: &Path) -> bool {
-    recorded(db, path).is_some()
+    recorded(db, path).is_some_and(|h| h.marker.is_some())
         && std::fs::symlink_metadata(path).is_ok()
         && held_reason(path).is_some()
 }
 
-/// Remember that an install of `w` was refused because the folder at `path`
-/// is held; [`waiting_installs`] hands it back once the hold clears.
-pub fn wait_install(db: &Path, path: &Path, slug: &str, why: &str, w: WaitingInstall) {
-    let mut h = Hold::held(why).at(path, slug);
-    h.waiting_install = Some(w);
-    note(db, path, &h);
+const WAIT_PREFIX: &str = "reparse_wait:";
+
+fn wait_key(path: &Path) -> String {
+    format!("{WAIT_PREFIX}{}", scenery_core::path_key::stored(path))
 }
 
-/// Installs refused because of a held folder, whose folder no longer holds
-/// a special entry (or is gone): their holds are dropped (gone: [`clear`],
-/// with the completion report; still there: [`forget`], the install
-/// supersedes the removal) and they are returned to be installed again. Still held: left, at the cost
-/// of one classify pass each. One query when nothing waits.
+/// Remember that the install `w` was refused because a removal's held
+/// folder is at `path` (it replaces any earlier wait on that path).
+pub fn wait_install(db: &Path, path: &Path, w: &WaitingInstall) {
+    let Ok(value) = serde_json::to_string(w) else {
+        return;
+    };
+    if let Ok(c) = open(db) {
+        let _ = c.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![wait_key(path), value],
+        );
+    }
+}
+
+/// Every waiting install, with the folder it waits on.
+pub fn waits(db: &Path) -> Vec<(PathBuf, WaitingInstall)> {
+    let Ok(c) = open(db) else {
+        return Vec::new();
+    };
+    let Ok(mut st) = c.prepare("SELECT value FROM sync_state WHERE key LIKE 'reparse_wait:%'")
+    else {
+        return Vec::new();
+    };
+    let rows: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .map(|it| it.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+    let Some(skills) = super::paths::agents_skills_dir() else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|v| serde_json::from_str::<WaitingInstall>(v).ok())
+        .filter(|w| !w.slug.is_empty())
+        .map(|w| (skills.join(&w.slug), w))
+        .collect()
+}
+
+/// Waiting installs that may run now: their folder is gone, or no hold is
+/// recorded for it any more (the removal it was left over from finished).
+/// Nothing is changed here: the caller checks the tool is still wanted
+/// first, and a wait ends only through [`end_wait`], [`install_succeeded`]
+/// or a removal. Cost: one query, plus a record read per wait.
 pub fn waiting_installs(db: &Path) -> Vec<WaitingInstall> {
-    let mut out = Vec::new();
-    for (_, hold) in list(db) {
-        let (Some(w), Some(path)) = (hold.waiting_install.clone(), hold.path.as_deref()) else {
-            continue;
-        };
-        let path = Path::new(path);
-        if std::fs::symlink_metadata(path).is_ok() && held_reason(path).is_some() {
-            debug!(path = %path.display(), "an install still waits for a held folder");
-            continue;
-        }
-        let dropped = if std::fs::symlink_metadata(path).is_err() {
-            clear(db, path)
-        } else {
-            forget(db, path)
-        };
-        if dropped {
-            out.push(w);
+    waits(db)
+        .into_iter()
+        .filter(|(path, _)| {
+            let still = recorded(db, path).is_some();
+            if still {
+                debug!(path = %path.display(), "an install still waits for a removal to finish");
+            }
+            !still
+        })
+        .map(|(_, w)| w)
+        .collect()
+}
+
+/// End the wait of `installation_id` (its retry ran its course: installed,
+/// skipped with its own reason, or the tool is no longer wanted).
+pub fn end_wait(db: &Path, installation_id: &str) {
+    for (path, w) in waits(db) {
+        if w.installation_id == installation_id {
+            if let Ok(c) = open(db) {
+                let _ = c.execute("DELETE FROM sync_state WHERE key = ?1", [wait_key(&path)]);
+            }
         }
     }
-    out
+}
+
+/// Whether `installation_id` has a waiting install.
+pub fn is_waiting(db: &Path, installation_id: &str) -> bool {
+    waits(db)
+        .iter()
+        .any(|(_, w)| w.installation_id == installation_id)
+}
+
+/// An IT removal of `skill_id` (revoke, deactivate, purge) cancels every
+/// install waiting for it, matched by the event's id or its folder name.
+pub fn cancel_waits_for(db: &Path, skill_id: &str) {
+    for (path, w) in waits(db) {
+        if w.skill_id == skill_id || w.slug == skill_id {
+            if let Ok(c) = open(db) {
+                let _ = c.execute("DELETE FROM sync_state WHERE key = ?1", [wait_key(&path)]);
+            }
+            debug!(
+                skill_id,
+                "a removal cancels the install that waited for its folder"
+            );
+        }
+    }
+}
+
+/// An install wrote the tool into `path` (the normal path replaced the
+/// folder): any hold there is over and any install waiting on it is done.
+/// A removal hold IT was told about counts as completed: the old folder is
+/// replaced, so `skill_removal_completed` is sent, once (same transaction as
+/// the delete, [`clear`]).
+pub fn install_succeeded(db: &Path, path: &Path) {
+    clear(db, path);
+    if let Ok(c) = open(db) {
+        let _ = c.execute("DELETE FROM sync_state WHERE key = ?1", [wait_key(path)]);
+    }
 }
 
 fn list(db: &Path) -> Vec<(String, Hold)> {
@@ -820,12 +993,26 @@ pub fn pass(m: &Mover<'_>) -> Pass {
     let src_there = std::fs::symlink_metadata(m.src).is_ok();
     if let (false, Some(d)) = (src_there, rec.as_ref().and_then(|h| h.moving_to.clone())) {
         let d = PathBuf::from(d);
-        if std::fs::symlink_metadata(&d).is_ok()
-            && journal_move(m.journal, m.slug, m.src, &d, m.source, m.extra.clone()).is_ok()
-        {
-            clear(m.db, m.src);
-            warn!(who = m.who, path = %m.src.display(), backup = %d.display(), "a whole move of a held folder cut short earlier is journaled now");
-            return Pass::Moved(d);
+        if std::fs::symlink_metadata(&d).is_ok() {
+            // The rename happened (`d` is a fresh path Scenery chose) but
+            // its journal entry was not written: keep the hold, with its
+            // destination, until it is. Never cleared before that, or
+            // `scenery uninstall` could not put the folder back.
+            return match journal_move(m.journal, m.slug, m.src, &d, m.source, m.extra.clone()) {
+                Ok(()) => {
+                    clear(m.db, m.src);
+                    warn!(who = m.who, path = %m.src.display(), backup = %d.display(), "a whole move of a held folder cut short earlier is journaled now");
+                    Pass::Moved(d)
+                }
+                Err(e) => {
+                    let why = format!(
+                        "the folder is in Scenery's backups at {} but its restore entry could not be written yet ({e:#})",
+                        d.display()
+                    );
+                    debug!(who = m.who, path = %m.src.display(), error = %why, "retrying the restore entry on the next pass");
+                    Pass::Stays { why, newly: false }
+                }
+            };
         }
     }
     if !src_there {
@@ -964,15 +1151,27 @@ pub fn revisit_all(db: &Path, journal: &RestoreJournal) {
         };
         let slug = hold.slug.clone().unwrap_or_default();
         let Some(marker) = hold.marker.clone() else {
-            if std::fs::symlink_metadata(&path).is_err() && hold.waiting_install.is_none() {
-                clear(db, &path);
+            // Another owner's hold whose folder is gone: cleared, or, when a
+            // whole move of it was cut short, journaled first (by `pass`).
+            if std::fs::symlink_metadata(&path).is_err() {
+                pass(&Mover {
+                    db,
+                    journal,
+                    slug: &slug,
+                    src: &path,
+                    source: JournalSource::Adopted,
+                    extra: serde_json::json!({}),
+                    who: "revisit",
+                });
             }
             continue;
         };
         if let (false, Some(id)) = (hold.it_told, hold.skill_id.as_deref()) {
             tell_it(db, &path, &slug, id);
         }
-        if hold.waiting_install.is_some() || tool_active(db, &slug) {
+        // A waiting install never keeps the removal from finishing: it runs
+        // once the old folder is gone.
+        if tool_active(db, &slug) {
             debug!(path = %path.display(), "a held folder of an active tool is not moved");
             continue;
         }

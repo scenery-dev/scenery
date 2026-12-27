@@ -709,6 +709,14 @@ impl Walk {
     }
 }
 
+/// The stat text of `p` itself (`m` its own metadata): mode or attributes,
+/// size, mtime, change time and inode or file id, read without opening any
+/// content or following a reparse point. `None` when it cannot be read.
+/// Also the change stamp of `reparse_hold`'s `copied` fingerprint.
+pub(crate) fn change_stamp(p: &Path, m: &std::fs::Metadata) -> Option<String> {
+    stat_text(p, m, true).ok()
+}
+
 /// What the fingerprint folds in for an entry it could not open.
 const UNREADABLE: &str = "|unreadable";
 
