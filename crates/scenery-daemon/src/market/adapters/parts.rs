@@ -10,6 +10,7 @@
 //! written, and a file that no longer matches is moved to
 //! `~/Scenery-restored`, never deleted; each client is all or nothing.
 
+use scenery_core::fs_retry;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
@@ -670,7 +671,7 @@ fn write_item(it: &Item) -> Result<(), WriteErr> {
         .parent()
         .ok_or_else(|| WriteErr::Other("No folder to put the file in.".into()))?;
     if let Some(staged) = &it.staged {
-        return match fs::rename(staged, &it.path) {
+        return match fs_retry::rename(staged, &it.path) {
             Ok(()) => Ok(()),
             Err(e) if is_cross_device(&e) => {
                 fs::create_dir(&it.path).map_err(other)?;
@@ -722,7 +723,7 @@ fn place_file(tmp: &Path, path: &Path) -> Result<(), WriteErr> {
             if present(path) {
                 Err(WriteErr::Exists)
             } else {
-                fs::rename(tmp, path).map_err(|e| {
+                fs_retry::rename(tmp, path).map_err(|e| {
                     WriteErr::Other(format!("Could not write {}: {e}.", path.display()))
                 })
             }
@@ -747,7 +748,7 @@ fn move_path(from: &Path, to: &Path) -> io::Result<()> {
     if present(to) {
         return Err(io::Error::from(io::ErrorKind::AlreadyExists));
     }
-    match fs::rename(from, to) {
+    match fs_retry::rename(from, to) {
         Ok(()) => Ok(()),
         Err(e) if is_cross_device(&e) => {
             let meta = fs::symlink_metadata(from)?;
@@ -1928,13 +1929,13 @@ pub fn write_store(
     let old = parent.join(format!(".{name}.old-{}", unique_token()));
     let had = present(&dest);
     if had {
-        fs::rename(&dest, &old).context("could not move the old plugin copy aside")?;
+        fs_retry::rename(&dest, &old).context("could not move the old plugin copy aside")?;
     }
     let put = move_path(staged, &dest);
     if let Err(e) = put {
         let _ = remove_any(&dest);
         if had {
-            let _ = fs::rename(&old, &dest);
+            let _ = fs_retry::rename(&old, &dest);
         }
         return Err(e).context("could not store the plugin");
     }

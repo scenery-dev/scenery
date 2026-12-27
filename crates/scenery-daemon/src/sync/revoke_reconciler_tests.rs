@@ -26,7 +26,7 @@ fn temp_root(label: &str) -> Utf8PathBuf {
 }
 
 fn cleanup(root: &Utf8PathBuf) {
-    let _ = std::fs::remove_dir_all(root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 fn install_id() -> Uuid {

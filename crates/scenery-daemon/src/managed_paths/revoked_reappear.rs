@@ -63,6 +63,7 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
+use scenery_core::fs_retry;
 use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal};
 use scenery_core::state::AppState;
 use std::fs;
@@ -414,7 +415,7 @@ fn move_out(journal: &RestoreJournal, target: &Target, entry: &Path) -> Result<P
         let _ = journal.remove_where(|e| e.backup_path.as_deref() == Some(d.as_str()));
         let _ = fs::remove_dir(parent);
     };
-    if fs::rename(entry, &dest_std).is_ok() {
+    if fs_retry::rename(entry, &dest_std).is_ok() {
         return Ok(dest_std);
     }
     // Another file system (or a rename refused): copy, then delete.
@@ -434,7 +435,7 @@ fn move_out(journal: &RestoreJournal, target: &Target, entry: &Path) -> Result<P
     }
     let is_dir = fs::symlink_metadata(entry).is_ok_and(|m| m.is_dir());
     let removed = if is_dir {
-        fs::remove_dir_all(entry)
+        fs_retry::remove_dir_all(entry)
     } else {
         fs::remove_file(entry)
     };

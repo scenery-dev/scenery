@@ -15,6 +15,7 @@
 use crate::managed_paths::migrator::{BackupManifest, ManifestItem};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
+use scenery_core::fs_retry;
 use scenery_core::http::AsyncSendTrackedExt;
 use scenery_core::{auth::load_all_tokens, state::AppState};
 use std::{
@@ -476,7 +477,7 @@ fn restore_item(
             .unwrap_or(false);
 
         if points_at_canonical {
-            fs::remove_dir_all(&canonical).with_context(|| {
+            fs_retry::remove_dir_all(&canonical).with_context(|| {
                 format!(
                     "restore_item: failed to remove migrated adoption: {}",
                     canonical.display()
@@ -504,7 +505,7 @@ fn restore_item(
         })?;
     } else if original_path.exists() {
         if original_path.is_dir() {
-            fs::remove_dir_all(original_path).with_context(|| {
+            fs_retry::remove_dir_all(original_path).with_context(|| {
                 format!(
                     "restore_item: failed to remove F2-managed dir: {}",
                     original_path.display()
@@ -531,7 +532,7 @@ fn restore_item(
     }
 
     // Attempt atomic rename first.
-    match fs::rename(backup_path, original_path) {
+    match fs_retry::rename(backup_path, original_path) {
         Ok(()) => {
             debug!(
                 backup = %backup_path.display(),
@@ -565,7 +566,7 @@ fn restore_item(
         })?;
     } else {
         copy_dir_recursive(backup_path, original_path)?;
-        fs::remove_dir_all(backup_path).with_context(|| {
+        fs_retry::remove_dir_all(backup_path).with_context(|| {
             format!(
                 "restore_item: copy+delete: failed to remove source dir: {}",
                 backup_path.display()

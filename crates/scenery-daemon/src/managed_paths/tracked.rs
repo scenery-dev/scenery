@@ -32,6 +32,7 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
+use scenery_core::fs_retry;
 use scenery_core::{restore_journal::RestoreJournal, state::AppState};
 use std::{
     fs,
@@ -316,7 +317,7 @@ pub fn neutralize(state: &AppState, row: &TrackedRow, reason: &str) -> Result<Ne
                     Some(backup.as_str()),
                     Some(&disabled.to_string_lossy()),
                 )?;
-                if let Err(e) = fs::rename(&skill_md, &disabled) {
+                if let Err(e) = fs_retry::rename(&skill_md, &disabled) {
                     forget(&conn, id);
                     return Err(e)
                         .with_context(|| format!("tracked: disabling {}", skill_md.display()));
@@ -490,7 +491,7 @@ fn restore_skill_md(entry: &Path, renamed_to: Option<&str>) -> bool {
         );
         return true;
     }
-    match fs::rename(&disabled, &skill_md) {
+    match fs_retry::rename(&disabled, &skill_md) {
         Ok(()) => true,
         Err(e) => {
             warn!(dir = %entry.display(), error = %e, "tracked: could not restore SKILL.md");

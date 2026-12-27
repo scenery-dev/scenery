@@ -3041,7 +3041,7 @@ mod tests {
         let err = try_refresh_auth(&state, &url, "ref").unwrap_err();
         assert!(err.content[0].text.contains("Authentication required"));
         assert!(auth::load_tokens(&state, &url).unwrap().is_none());
-        let _ = fs::remove_dir_all(&root);
+        let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     fn temp_root(label: &str) -> camino::Utf8PathBuf {
@@ -3078,7 +3078,7 @@ mod tests {
         }
         assert!(!out.join("escaped").exists());
         assert!(!out.join("skills/a").exists());
-        let _ = fs::remove_dir_all(&out);
+        let _ = scenery_core::fs_retry::remove_dir_all(out.as_std_path());
     }
 
     #[cfg(unix)]
@@ -3097,7 +3097,7 @@ mod tests {
             !elsewhere.exists(),
             "nothing may be written through the link"
         );
-        let _ = fs::remove_dir_all(&out);
+        let _ = scenery_core::fs_retry::remove_dir_all(out.as_std_path());
     }
 
     #[test]
@@ -3106,7 +3106,7 @@ mod tests {
         let result = author_confirm_in(&out, "My Skill");
         assert_ne!(result.is_error, Some(true));
         assert!(out.join("skills/my-skill/SKILL.md").exists());
-        let _ = fs::remove_dir_all(&out);
+        let _ = scenery_core::fs_retry::remove_dir_all(out.as_std_path());
     }
 
     fn write_test_skill(root: &camino::Utf8PathBuf) {
@@ -3186,7 +3186,7 @@ mod tests {
             !names.contains(&"scenery_list"),
             "other management tools stay hidden"
         );
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3215,7 +3215,7 @@ mod tests {
             !after.iter().any(|n| n == "scenery_mcp_install"),
             "{after:?}"
         );
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3234,7 +3234,7 @@ mod tests {
         assert!(names.contains(&"scenery_info"));
         assert!(names.contains(&"scenery_validate"));
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3253,7 +3253,7 @@ mod tests {
             assert!(!names.contains(&n), "{n} needs a registry");
         }
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3278,7 +3278,7 @@ mod tests {
             "logout should not appear when not logged in"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3296,7 +3296,7 @@ mod tests {
         }
         assert!(!names.contains(&"scenery_list"));
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3314,7 +3314,7 @@ mod tests {
             );
         }
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3357,7 +3357,7 @@ mod tests {
         assert_eq!(result.content[0].text, "- pdf-tools: queued v1.0.0");
         assert_eq!(result.is_error, Some(true), "isError is passed through");
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3381,7 +3381,7 @@ mod tests {
             "builtin management tools must remain gated off: {names:?}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -3413,8 +3413,8 @@ mod tests {
         assert_eq!(tool.input_schema["type"], "object");
         assert!(tool.input_schema["properties"]["query"].is_object());
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -3470,9 +3470,9 @@ mod tests {
         // Clients without native skills always get the tool.
         assert!(lists_skill(None));
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
-        let _ = fs::remove_dir_all(&claude_skills);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
+        let _ = scenery_core::fs_retry::remove_dir_all(claude_skills.as_std_path());
     }
 
     #[test]
@@ -3511,8 +3511,8 @@ mod tests {
             "should list test-skill, got: {text}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -3524,7 +3524,7 @@ mod tests {
         assert!(result.is_error.is_none());
         assert!(result.content[0].text.contains("No skills installed"));
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3537,7 +3537,7 @@ mod tests {
         assert!(result.content[0].text.contains("path"));
         assert!(result.content[0].text.contains("install_skill"));
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3560,8 +3560,8 @@ mod tests {
         let list_result = handle_list(&state);
         assert!(list_result.content[0].text.contains("test-skill"));
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -3573,7 +3573,7 @@ mod tests {
         assert_eq!(result.is_error, Some(true));
         assert!(result.content[0].text.contains("not installed"));
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -3594,8 +3594,8 @@ mod tests {
         assert!(text.contains("test-skill"), "got: {text}");
         assert!(text.contains("Test Skill"), "got: {text}");
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -3608,7 +3608,7 @@ mod tests {
         let text = &result.content[0].text;
         assert!(text.contains("all_passed"), "got: {text}");
 
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     #[test]
@@ -3635,7 +3635,7 @@ mod tests {
         assert_eq!(result.is_error, None);
         assert!(result.content[0].text.contains("Already logged in"));
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3647,7 +3647,7 @@ mod tests {
         assert_eq!(result.is_error, Some(true));
         assert!(result.content[0].text.contains("registry"));
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     // ── R1: device registration on the scenery_login MCP-tool path ───────
@@ -3762,7 +3762,7 @@ mod tests {
             "hook must fire exactly once"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[tokio::test]
@@ -3811,7 +3811,7 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(result.content[0].text.contains("syncing"));
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3822,7 +3822,7 @@ mod tests {
         let result = handle_logout(&state, &None);
         assert_eq!(result.is_error, Some(true));
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3839,7 +3839,7 @@ mod tests {
         let tokens = scenery_core::auth::load_tokens(&state, &url).unwrap();
         assert!(tokens.is_none());
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3849,7 +3849,7 @@ mod tests {
         let result = handle_mcp_catalog(&state, &None);
         assert_eq!(result.is_error, Some(true));
         assert!(result.content[0].text.contains("registry"));
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3863,7 +3863,7 @@ mod tests {
         );
         assert_eq!(result.is_error, Some(true));
         assert!(result.content[0].text.contains("server_name"));
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3934,7 +3934,7 @@ mod tests {
         );
         assert_eq!(result.is_error, Some(true));
         assert!(result.content[0].text.contains("input"));
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3949,7 +3949,7 @@ mod tests {
         );
         assert_eq!(result.is_error, Some(true));
         assert!(result.content[0].text.contains("action"));
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3963,7 +3963,7 @@ mod tests {
         );
         assert_eq!(result.is_error, Some(true));
         assert!(result.content[0].text.contains("registry"));
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -3982,7 +3982,7 @@ mod tests {
             "expected auth error, got: {}",
             result.content[0].text
         );
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4001,7 +4001,7 @@ mod tests {
             "expected auth error, got: {}",
             result.content[0].text
         );
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4055,7 +4055,7 @@ mod tests {
             "preview should suggest submit step, got: {text}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4112,7 +4112,7 @@ mod tests {
             "preview should suggest submit step, got: {text}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4164,7 +4164,7 @@ mod tests {
             "approved result should mention catalog, got: {text}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4215,7 +4215,7 @@ mod tests {
             "pending result should mention review, got: {text}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4263,7 +4263,7 @@ mod tests {
         assert!(text.contains("contract-compare"), "got: {text}");
         assert!(text.contains("0.3.0"), "got: {text}");
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4303,8 +4303,8 @@ mod tests {
             "deactivated skill never reaches run_skill, so no model_source should be set"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -4364,8 +4364,8 @@ mod tests {
             "expected model_source in tool_called audit metadata, got: {event}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
-        let _ = fs::remove_dir_all(&skill_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+        let _ = scenery_core::fs_retry::remove_dir_all(skill_root.as_std_path());
     }
 
     /// Non-skill tool calls (no RunResult exists) must not fabricate a
@@ -4407,7 +4407,7 @@ mod tests {
             "non-skill tool call should not fabricate model_source, got: {event}"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     // ── plugin export/import tool handler tests ───────────────────────────────
@@ -4451,7 +4451,7 @@ mod tests {
         assert!(result.content[0]
             .text
             .contains("Could not detect plugin format"));
-        let _ = fs::remove_dir_all(&root);
+        let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
     }
 
     /// Windows: calls `name` once with `output_dir` set to an empty temp
@@ -4629,7 +4629,7 @@ mod tests {
             names.contains(&"scenery_plugin_import"),
             "tool list should include scenery_plugin_import"
         );
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     // ── RAT1-B: rating prompt and capture ─────────────────────────────────────
@@ -4704,7 +4704,7 @@ mod tests {
         );
         drop(guard);
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4723,7 +4723,7 @@ mod tests {
         let suffix = maybe_rating_prompt(&state, "my-skill", "1.0.0", None);
         assert!(suffix.is_empty(), "no rating state → no prompt suffix");
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4773,7 +4773,7 @@ mod tests {
         assert_eq!(ratings[0].version, "2.0.0");
         assert_eq!(ratings[0].rating, "up");
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 
     #[test]
@@ -4804,6 +4804,6 @@ mod tests {
             "pending state should not be set when skipped"
         );
 
-        let _ = fs::remove_dir_all(&state_root);
+        let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
     }
 }

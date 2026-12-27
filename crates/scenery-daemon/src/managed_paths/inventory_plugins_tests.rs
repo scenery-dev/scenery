@@ -312,7 +312,7 @@ fn claude_relative_install_path_is_not_read() {
         &serde_json::json!({"plugins": {"rel@mk": [{"installPath": rel}]}}).to_string(),
     );
     let items = collect(&home);
-    let _ = fs::remove_dir_all(&planted);
+    let _ = scenery_core::fs_retry::remove_dir_all(&planted);
     let p = find(&items, "plugin:claude-code:rel@mk");
     assert_eq!(p.path, rel);
     assert_eq!(p.content_hash, None);

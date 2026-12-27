@@ -475,7 +475,7 @@ pub(crate) fn simulate_tick(f: &Fx, kept: &Path, edited: bool) {
         scenery_daemon::managed_paths::takeover::back_up_before_delete(&j, "notes", kept).unwrap();
     if kept != canonical {
         copy_tree(kept, &canonical).unwrap();
-        fs::remove_dir_all(kept).unwrap();
+        scenery_core::fs_retry::remove_dir_all(kept).unwrap();
     }
     // The marker production writes (a parseable one, so the sweep sees it).
     scenery_daemon::managed_paths::marker::write_file_marker(
@@ -775,7 +775,7 @@ fn a_folder_the_user_made_at_the_path_is_not_called_an_edit_of_the_managed_copy(
     simulate_tick(&f, &home(&f).join(".claude/skills/notes"), false);
     let canonical = home(&f).join(".agents/skills/notes");
     // The user replaces the managed copy with a folder of their own.
-    fs::remove_dir_all(&canonical).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&canonical).unwrap();
     fs::create_dir_all(&canonical).unwrap();
     fs::write(canonical.join("mine.txt"), "made by me").unwrap();
 
@@ -947,7 +947,7 @@ fn an_unmarked_folder_keeps_every_file_including_a_sidecar_named_one() {
     simulate_tick(&f, &home(&f).join(".claude/skills/notes"), false);
     let canonical = home(&f).join(".agents/skills/notes");
     // The user's own folder: not Scenery's marker, just a file with that name.
-    fs::remove_dir_all(&canonical).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&canonical).unwrap();
     fs::create_dir_all(&canonical).unwrap();
     fs::write(canonical.join(MANAGED_MARKER_FILENAME), "my own notes").unwrap();
     fs::write(canonical.join("mine.txt"), "made by me").unwrap();

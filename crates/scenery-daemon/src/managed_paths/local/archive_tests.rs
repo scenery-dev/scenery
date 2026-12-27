@@ -88,7 +88,7 @@ fn a_row_whose_backup_was_deleted_is_not_listed_and_not_restored() {
     let backup = env
         .home
         .join(archive(&env)[0].backup.trim_start_matches("~/"));
-    fs::remove_dir_all(&backup).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&backup).unwrap();
     assert!(archive(&env).is_empty());
     let r = restore_one(&env.state, &env.home, &id("notes"), false);
     assert_eq!(r.result, LocalOutcome::NotFound, "{}", r.message);

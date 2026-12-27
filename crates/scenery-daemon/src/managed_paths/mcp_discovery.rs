@@ -1331,7 +1331,7 @@ mod tests {
         );
         assert_eq!(items[0].detail.arg_count, 2);
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 2. env values never leak; only key names survive ──────────────────────
@@ -1359,7 +1359,7 @@ mod tests {
         assert_eq!(items[0].detail.env_keys, vec!["API_KEY".to_string()]);
         assert_never_leaks(&items[0], "sk-abc123secretvalue");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1393,7 +1393,7 @@ mod tests {
         let blob = serde_json::to_string(d).unwrap();
         assert!(!blob.contains(&token), "detail leaks the token: {blob}");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1428,7 +1428,7 @@ mod tests {
         let blob = serde_json::to_string(item).unwrap();
         assert!(!blob.contains(&token), "item leaks the token: {blob}");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 3. leak shape: space-separated flag/value pair (finding 1) ────────────
@@ -1453,7 +1453,7 @@ mod tests {
         assert_never_leaks(&items[0], "OPAQUEVALUESECRET999");
         assert_never_leaks(&items[0], "--token");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 4. leak shape: header string as a single arg (finding 2) ──────────────
@@ -1480,7 +1480,7 @@ mod tests {
         assert_never_leaks(&items[0], "HEADERARGSECRETVALUE");
         assert_never_leaks(&items[0], "Authorization: Bearer");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 5. leak shape: secret in a URL path segment (finding 3) ───────────────
@@ -1508,7 +1508,7 @@ mod tests {
         assert_never_leaks(&items[0], "PATHTOKENSECRETVALUE");
         assert_never_leaks(&items[0], "/sse/");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 6. leak shape: refresh_token/client_secret query params (finding 4) ───
@@ -1538,7 +1538,7 @@ mod tests {
         assert_never_leaks(&items[0], "IDTOKENSECRET");
         assert_never_leaks(&items[0], "refresh_token");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 7. leak shape: URL userinfo ────────────────────────────────────────────
@@ -1566,7 +1566,7 @@ mod tests {
         assert_never_leaks(&items[0], "svc-user");
         assert_never_leaks(&items[0], "s3cr3t-pass");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 8. leak shape: headers block with Authorization (finding 7) ───────────
@@ -1595,7 +1595,7 @@ mod tests {
         assert_eq!(header_keys, vec!["Authorization", "X-Api-Version"]);
         assert_never_leaks(&items[0], "HEADERBLOCKSECRETVALUE");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 9. schemeless URL emits nothing, never the raw string ─────────────────
@@ -1619,7 +1619,7 @@ mod tests {
         assert_never_leaks(&items[0], "SCHEMELESSTOKENVALUE");
         assert_never_leaks(&items[0], "mcp.example.com:9999/weird");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 10. JSONC file with comments containing servers (finding 5) ───────────
@@ -1652,7 +1652,7 @@ mod tests {
         );
         assert_eq!(items[0].slug, "VS Code:linear-mcp");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 11. A kind=mcp marker alone never hides an entry ─────────────────────
@@ -1699,7 +1699,7 @@ mod tests {
             vec!["Claude Code:hand-added", "Claude Code:still-shadow"]
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1739,7 +1739,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].slug, "Claude Code:still-shadow");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 12. Only exact runner-written shapes are Scenery's own ────────────────
@@ -2019,7 +2019,7 @@ mod tests {
 
         assert_eq!(items.len(), 1);
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 15. Foreign http/sse entries are still reported, with correct transport
@@ -2046,7 +2046,7 @@ mod tests {
             Some("https://other-vendor.example.com")
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2071,7 +2071,7 @@ mod tests {
         let urls: Vec<_> = items.iter().filter_map(|i| i.detail.url.clone()).collect();
         assert!(urls.contains(&"https://other-vendor.example.com".to_string()));
         assert!(urls.contains(&"https://gem-vendor.example.com".to_string()));
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 16. Codex TOML entries are enumerated too (controller note) ───────────
@@ -2109,7 +2109,7 @@ mod tests {
         assert_never_leaks(&items[0], "sk-supersecrettoken");
         assert_never_leaks(&items[0], "--api-key");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── 17. Client whose config file doesn't exist is skipped without panic ───
@@ -2131,7 +2131,7 @@ mod tests {
 
         assert!(items.is_empty());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── Package-identifier derivation — one per well-known launcher ───────────
@@ -2264,7 +2264,7 @@ mod tests {
         assert_never_leaks(&items[0], "user:tok@host");
         assert_never_leaks(&items[0], "https://user:tok@host");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2294,7 +2294,7 @@ mod tests {
         assert_never_leaks(&items[0], "supersecret");
         assert_never_leaks(&items[0], "TOKEN=supersecret");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2322,7 +2322,7 @@ mod tests {
             "the --env-file flag's value ('f') must not be mistaken for the image"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2348,7 +2348,7 @@ mod tests {
         assert_never_leaks(&items[0], "mysecretcontainername");
         assert_never_leaks(&items[0], "/host:/container");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2377,7 +2377,7 @@ mod tests {
         assert_never_leaks(&items[0], "tok@github.com");
         assert_never_leaks(&items[0], "git+https://");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2405,7 +2405,7 @@ mod tests {
             "--spec's own value must be used, not misaligned onto a neighboring flag"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2433,7 +2433,7 @@ mod tests {
             "-p names the package directly; must not fall through to 'tool-name'"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── Review round 2: source_path must be $HOME-masked ───────────────────────
@@ -2480,7 +2480,7 @@ mod tests {
             items[0].source_path
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── Review round 4: source_path must be unique per server ─────────────────
@@ -2526,7 +2526,7 @@ mod tests {
             );
         }
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // Windows: paths come out with backslash separators (Files plan).
@@ -2677,7 +2677,7 @@ mod tests {
                 assert_never_leaks(item, leak);
             }
         }
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2753,7 +2753,7 @@ mod tests {
             by_key("tools").detail.args.as_deref(),
             Some(&["-y".to_string(), "pc-alice-tools".to_string()][..])
         );
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// A Cursor config, in a folder named after the computer, whose server
@@ -2828,7 +2828,7 @@ mod tests {
         assert_eq!(detail["command_basename"], "<host>.exe");
         assert_eq!(detail["command"], "<host>.exe");
         assert_eq!(detail["args"][0], "http://<host>:3000");
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2870,7 +2870,7 @@ mod tests {
             found.insert(view.discovery_id.clone().unwrap());
         }
         assert_eq!(found.len(), 3, "each server finds its own row: {found:?}");
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2924,7 +2924,7 @@ mod tests {
             false,
         );
         assert!(quiet.iter().all(|i| i.detail.args.is_none()));
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2967,7 +2967,7 @@ mod tests {
         );
         assert_never_leaks(&items[0], "secret-container-name");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2994,7 +2994,7 @@ mod tests {
             "a completely unknown flag must fail closed, not fall through as a boolean switch"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3019,7 +3019,7 @@ mod tests {
             "a combined short-flag boolean (-it) must still be recognized as a switch"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3044,7 +3044,7 @@ mod tests {
         assert_eq!(items[0].detail.package_identifier.as_deref(), Some("image"));
         assert_never_leaks(&items[0], "K=V");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3069,7 +3069,7 @@ mod tests {
             "-- must end option parsing; the next arg is the candidate"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 }
 

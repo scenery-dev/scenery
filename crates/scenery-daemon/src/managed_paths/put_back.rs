@@ -41,6 +41,7 @@ use super::paths;
 use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 use scenery_core::atomic_file;
+use scenery_core::fs_retry;
 use scenery_core::path_key;
 use scenery_core::state::AppState;
 use scenery_mcp::ownership;
@@ -455,7 +456,7 @@ pub fn put_back(
         ));
     }
     placed.finish();
-    if let Err(e) = fs::remove_dir_all(&cand.copy) {
+    if let Err(e) = fs_retry::remove_dir_all(&cand.copy) {
         if e.kind() != std::io::ErrorKind::NotFound {
             warn!(slug, error = %e, "put_back: put back, but the old copy could not be removed");
             return Ok(()); // the record stays, so a repeat finishes the clean-up
@@ -510,15 +511,15 @@ impl Placed {
         match self {
             Placed::AlreadyThere => {}
             Placed::Fresh => {
-                let _ = fs::remove_dir_all(dest);
+                let _ = fs_retry::remove_dir_all(dest);
             }
             Placed::Swapped(aside) => {
                 let gone = dest.with_file_name(format!(
                     ".put-back-failed-{}",
                     scenery_core::safe_copy::unique_token()
                 ));
-                if fs::rename(dest, &gone).is_ok() && fs::rename(aside, dest).is_ok() {
-                    let _ = fs::remove_dir_all(&gone);
+                if fs_retry::rename(dest, &gone).is_ok() && fs_retry::rename(aside, dest).is_ok() {
+                    let _ = fs_retry::remove_dir_all(&gone);
                 }
             }
         }
@@ -526,7 +527,7 @@ impl Placed {
 
     fn finish(&self) {
         if let Placed::Swapped(aside) = self {
-            if let Err(e) = fs::remove_dir_all(aside) {
+            if let Err(e) = fs_retry::remove_dir_all(aside) {
                 warn!(error = %e, "put_back: could not remove the replaced copy");
             }
         }
@@ -580,7 +581,7 @@ fn place_verified(
                 }
                 #[cfg(test)]
                 run_before_rename_hook(dest);
-                if let Err(e) = fs::rename(&tmp, dest) {
+                if let Err(e) = fs_retry::rename(&tmp, dest) {
                     if !had_row {
                         let _ = drop_marker_row(state, dest);
                     }
@@ -597,10 +598,10 @@ fn place_verified(
                     ".{slug}.replaced-{}",
                     scenery_core::safe_copy::unique_token()
                 ));
-                fs::rename(dest, &aside)
+                fs_retry::rename(dest, &aside)
                     .map_err(|e| refuse("The file could not be moved into place.", &e.to_string()))?;
-                if let Err(e) = fs::rename(&tmp, dest) {
-                    let _ = fs::rename(&aside, dest);
+                if let Err(e) = fs_retry::rename(&tmp, dest) {
+                    let _ = fs_retry::rename(&aside, dest);
                     return Err(refuse("The file could not be moved into place.", &e.to_string()));
                 }
                 Ok(Placed::Swapped(aside))
@@ -612,7 +613,7 @@ fn place_verified(
         }
     })();
     if tmp.exists() {
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs_retry::remove_dir_all(&tmp);
     }
     result
 }
@@ -970,7 +971,7 @@ pub(crate) fn settle_interrupted(state: &AppState) {
         }
         let _ = drop_marker_row(state, &dest);
         for s in stale {
-            let _ = fs::remove_dir_all(&s);
+            let _ = fs_retry::remove_dir_all(&s);
         }
         info!(path = %dest.display(), "put_back: settled an interrupted put-back");
     }

@@ -51,7 +51,7 @@ fn expired_token_refreshes_once_and_retries() {
         auth::load_tokens(&st, &url).unwrap().unwrap().access_token,
         "new"
     );
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn refresh_5xx_keeps_the_session() {
         auth::load_tokens(&st, &url).unwrap().is_some(),
         "tokens must stay"
     );
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// Offline (nothing listens on the server's port): the call fails and the
@@ -103,7 +103,7 @@ fn refresh_offline_keeps_the_session() {
         None,
         "offline is not an ended session"
     );
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn refresh_401_clears_the_session() {
     );
     assert!(r.content[0].text.contains("scenery auth login"));
     assert!(auth::load_tokens(&st, &url).unwrap().is_none());
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 #[test]
@@ -148,5 +148,5 @@ fn user_revoked_403_clears_the_session() {
     assert_eq!(r.is_error, Some(true));
     assert!(r.content[0].text.contains("removed or revoked"));
     assert!(auth::load_tokens(&st, &url).unwrap().is_none());
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }

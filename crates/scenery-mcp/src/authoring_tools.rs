@@ -22,6 +22,7 @@
 
 use crate::protocol::{ToolCallResult, ToolDefinition};
 use rusqlite::Connection;
+use scenery_core::fs_retry;
 use scenery_core::{
     authoring::{self, CreateError},
     registry::{AuthoringReply, RegisterSkillRequest, RegistryClient},
@@ -236,7 +237,7 @@ fn handle_create(
     // A pasted key in the instructions must not be registered or uploaded.
     let check = authoring::check_tree(&dir);
     if !check.secrets.is_empty() {
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs_retry::remove_dir_all(&dir);
         return ToolCallResult::error_result(
             "The instructions contain what looks like a secret (an API key, token or private \
              key). Nothing was created. Remove it and keep secrets out of skills.",
@@ -304,7 +305,7 @@ fn write_new_skill(root: &Path, dir: &Path, skill_md: &str) -> anyhow::Result<()
     std::fs::create_dir_all(root)?;
     std::fs::create_dir(dir)?;
     if let Err(e) = std::fs::write(dir.join("SKILL.md"), skill_md) {
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = fs_retry::remove_dir_all(dir);
         return Err(e.into());
     }
     Ok(())

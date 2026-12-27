@@ -362,7 +362,7 @@ fn restore_after_a_failed_restore_finishes() {
     // The user moved settings.json elsewhere and linked to it.
     let settings = w.home.join(".claude/settings.json");
     let moved = w.home.join("elsewhere.json");
-    fs::rename(&settings, &moved).unwrap();
+    scenery_core::fs_retry::rename(&settings, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &settings).unwrap();
     let moved_bytes = fs::read(&moved).unwrap();
     let v = w.json(&["local", "restore", "--json"], 1);
@@ -382,7 +382,7 @@ fn restore_after_a_failed_restore_finishes() {
     assert!(data_dir(&w.home).join("state.db").exists(), "data kept");
     // The user puts the file back; the second run finishes the job.
     fs::remove_file(&settings).unwrap();
-    fs::rename(&moved, &settings).unwrap();
+    scenery_core::fs_retry::rename(&moved, &settings).unwrap();
     let v = w.json(&["local", "restore", "--json"], 0);
     assert!(
         v["results"]

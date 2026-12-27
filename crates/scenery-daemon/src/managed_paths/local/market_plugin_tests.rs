@@ -1481,7 +1481,7 @@ fn a_client_that_gets_nothing_is_not_missing_until_a_skill_is_free() {
         "nothing would be delivered to Windsurf"
     );
     // The user's own skill goes away: now an install would deliver it.
-    fs::remove_dir_all(&theirs).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&theirs).unwrap();
     assert_eq!(
         missing_clients(&f.env.home, &f.conn(), &installs[0]),
         [ClientId::Windsurf]
@@ -1555,7 +1555,7 @@ fn delete_part(f: &Fx, whole_folder: bool) {
     } else {
         f.env.agents("proof-skill")
     };
-    fs::remove_dir_all(p).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&p).unwrap();
 }
 
 #[cfg(unix)]
@@ -1726,7 +1726,7 @@ fn uninstall_reports_failed_for_clients_whose_skills_could_not_be_removed() {
     f.install("scn-proof");
     // The skill's folder is now a plain file: Scenery cannot remove it.
     let p = f.env.agents("proof-skill");
-    fs::remove_dir_all(&p).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&p).unwrap();
     fs::write(&p, "not a folder").unwrap();
     let r = f.uninstall("scn-proof");
     assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
@@ -2134,10 +2134,10 @@ fn skills_only_record_is_missing_and_finish_install_adds_parts() {
     let f = Fx::new(&[".claude", ".codex"]);
     f.install("scn-proof");
     // Make the Codex record look like one from before Codex took parts.
-    fs::remove_dir_all(cmd_skill(&f)).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&cmd_skill(&f)).unwrap();
     fs::remove_file(agent_toml(&f)).unwrap();
     fs::remove_dir(f.env.home.join(".codex/agents")).unwrap();
-    fs::remove_dir_all(store_dir(&f)).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&store_dir(&f)).unwrap();
     // The hand-made "old record" holds no config edits either, so the entries
     // those edits wrote go too.
     fs::remove_file(f.env.home.join(".codex/config.toml")).unwrap();
@@ -2268,14 +2268,14 @@ fn update_is_refused_after_a_crash_mid_turn_off_and_keeps_the_parked_copies() {
 }
 
 fn user_owns_codex_targets(f: &Fx) {
-    fs::remove_dir_all(cmd_skill(f)).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&cmd_skill(f)).unwrap();
     fs::remove_file(agent_toml(f)).unwrap();
     write(&cmd_skill(f).join("SKILL.md"), "mine\n");
     write(&agent_toml(f), "name = \"mine\"\n");
 }
 
 fn make_codex_skills_only(f: &Fx) {
-    fs::remove_dir_all(store_dir(f)).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&store_dir(f)).unwrap();
     edit_record(f, None, |rec| {
         for c in rec
             .clients
@@ -2329,7 +2329,7 @@ fn finish_install_is_not_offered_when_nothing_new_would_be_delivered() {
         [ClientId::Codex]
     );
     // The user's files go away: now there is something to deliver.
-    fs::remove_dir_all(cmd_skill(&f)).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&cmd_skill(&f)).unwrap();
     fs::remove_file(agent_toml(&f)).unwrap();
     assert_eq!(
         missing_clients_with(&f.env.home, &f.conn(), &installs[0], &fresh),
@@ -4460,7 +4460,7 @@ fn an_update_that_cannot_take_out_what_it_added_keeps_it_in_the_record() {
     );
     // The user mends the link; the next plugin command finishes the clean-up.
     fs::remove_file(&toml).unwrap();
-    fs::rename(&real_copy, &toml).unwrap();
+    scenery_core::fs_retry::rename(&real_copy, &toml).unwrap();
     f.recover();
     assert_eq!(config_bytes(&f)[0..2], user[0..2]);
     assert!(!fs::read_to_string(&toml).unwrap().contains("scn-proof"));
@@ -4567,7 +4567,7 @@ fn a_half_uninstalled_client_is_not_offered_finish_install() {
     // The files of Codex cannot be removed: its agents folder became a link.
     let agents = f.env.home.join(".codex/agents");
     let moved = f.env.home.join("elsewhere");
-    fs::rename(&agents, &moved).unwrap();
+    scenery_core::fs_retry::rename(&agents, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &agents).unwrap();
     let r = f.uninstall("scn-proof");
     assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
@@ -4592,7 +4592,7 @@ fn a_half_uninstalled_client_is_not_offered_finish_install() {
     assert_eq!(fs::read_to_string(codex_toml(&f)).unwrap(), USER_TOML);
     // Once the user mends the folder, the next uninstall finishes the job.
     fs::remove_file(&agents).unwrap();
-    fs::rename(&moved, &agents).unwrap();
+    scenery_core::fs_retry::rename(&moved, &agents).unwrap();
     let r = f.uninstall("scn-proof");
     assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
     assert_eq!(fs::read_to_string(codex_toml(&f)).unwrap(), USER_TOML);
@@ -4611,7 +4611,7 @@ fn restore_drops_a_client_taken_out_between_two_failing_ones() {
     let link = |rel: &str| {
         let p = home.join(rel);
         let moved = home.join(format!("{rel}.real"));
-        fs::rename(&p, &moved).unwrap();
+        scenery_core::fs_retry::rename(&p, &moved).unwrap();
         symlink(&moved, &p).unwrap();
     };
     assert!(home.join(".gemini/settings.json").exists());
@@ -4746,7 +4746,7 @@ fn a_fifo_or_a_link_at_a_config_path_is_unreadable_and_never_waited_on() {
     let mcp = f.env.home.join(".cursor/mcp.json");
     // A link to a real file is not followed.
     let real = f.env.home.join("elsewhere.json");
-    fs::rename(&mcp, &real).unwrap();
+    scenery_core::fs_retry::rename(&mcp, &real).unwrap();
     symlink(&real, &mcp).unwrap();
     let got = live_states(&f);
     let mine = got

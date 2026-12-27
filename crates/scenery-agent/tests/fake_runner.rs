@@ -55,6 +55,8 @@ impl TempDir {
 }
 
 impl Drop for TempDir {
+    // scenery-agent does not depend on scenery-core; this removes the test's own temp folder.
+    #[allow(clippy::disallowed_methods)]
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }

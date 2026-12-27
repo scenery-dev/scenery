@@ -148,7 +148,7 @@ fn unknown_plugin_and_symlinked_settings() {
     assert_eq!(r.result, LocalOutcome::NotFound);
     assert_eq!(set(&env, ID, true).result, LocalOutcome::NotFound);
     let real = env.home.join("real.json");
-    fs::rename(settings(&env), &real).unwrap();
+    scenery_core::fs_retry::rename(&settings(&env), &real).unwrap();
     std::os::unix::fs::symlink(&real, settings(&env)).unwrap();
     let before = fs::read(&real).unwrap();
     assert_eq!(set(&env, ID, false).result, LocalOutcome::Unsupported);
@@ -336,7 +336,7 @@ fn symlinked_settings_on_on_is_unsupported() {
     setup(&env, json!({KEY: true}));
     set(&env, ID, false);
     let real = env.home.join("real.json");
-    fs::rename(settings(&env), &real).unwrap();
+    scenery_core::fs_retry::rename(&settings(&env), &real).unwrap();
     std::os::unix::fs::symlink(&real, settings(&env)).unwrap();
     let before = fs::read(&real).unwrap();
     assert_eq!(set(&env, ID, true).result, LocalOutcome::Unsupported);

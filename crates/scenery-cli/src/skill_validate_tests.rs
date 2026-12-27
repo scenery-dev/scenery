@@ -70,7 +70,7 @@ async fn validate_passing_manifest_does_not_panic() {
 
     let result = cmd_skill_validate(bundle.clone()).await;
 
-    let _ = fs::remove_dir_all(&bundle);
+    let _ = scenery_core::fs_retry::remove_dir_all(bundle.as_std_path());
     assert!(
         result.is_ok(),
         "validate on a passing manifest must succeed, got {result:?}"
@@ -87,7 +87,7 @@ async fn check_ollama_for_validate_degrades_to_warning_when_unreachable() {
 
     let status = check_ollama_for_validate(&bundle).await;
 
-    let _ = fs::remove_dir_all(&bundle);
+    let _ = scenery_core::fs_retry::remove_dir_all(bundle.as_std_path());
     let status = status.expect("bundle has a loadable manifest, so Some(..) is expected");
     assert!(
         status.starts_with("not"),
@@ -106,7 +106,7 @@ async fn validate_passing_manifest_does_not_panic_multi_thread() {
 
     let result = cmd_skill_validate(bundle.clone()).await;
 
-    let _ = fs::remove_dir_all(&bundle);
+    let _ = scenery_core::fs_retry::remove_dir_all(bundle.as_std_path());
     assert!(
         result.is_ok(),
         "validate on a passing manifest must succeed, got {result:?}"

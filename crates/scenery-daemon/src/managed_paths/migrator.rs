@@ -22,6 +22,7 @@ use super::{
 };
 use anyhow::{Context, Result};
 use rusqlite::Connection;
+use scenery_core::fs_retry;
 use scenery_core::http::AsyncSendTrackedExt;
 use scenery_core::upload_guard::GuardedJsonExt;
 use scenery_core::{
@@ -121,7 +122,7 @@ pub fn append_manifest_item(backup_root: &Path, ts: &str, item: ManifestItem) ->
         )
     })?;
 
-    fs::rename(&tmp_path, &manifest_path).with_context(|| {
+    fs_retry::rename(&tmp_path, &manifest_path).with_context(|| {
         format!(
             "append_manifest_item: failed to rename tmp manifest to: {}",
             manifest_path.display()
@@ -231,7 +232,7 @@ pub async fn migrate_item(
                 );
                 // Drop the backup copy made above: nothing was adopted, so
                 // there is nothing to roll back to.
-                fs::remove_dir_all(backup_root.join("plugins").join(&item.slug)).ok();
+                fs_retry::remove_dir_all(&backup_root.join("plugins").join(&item.slug)).ok();
                 return Ok(false);
             }
             warn!(slug = %item.slug, error = %e, "managed_paths: backend migrate call failed; will retry next start");

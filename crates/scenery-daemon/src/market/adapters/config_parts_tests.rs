@@ -2104,7 +2104,7 @@ mod engine {
         )));
         // The user fixes the link; removing from that record leaves nothing.
         fs::remove_file(&toml).unwrap();
-        fs::rename(&real_copy, &toml).unwrap();
+        scenery_core::fs_retry::rename(&real_copy, &toml).unwrap();
         remove_config(
             e.home.path(),
             &FAKE,

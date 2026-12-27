@@ -39,6 +39,7 @@ use fs2::FileExt;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 use scenery_core::atomic_file;
+use scenery_core::fs_retry;
 use scenery_core::pack::TreeFile;
 use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal};
 use scenery_core::state::AppState;
@@ -2143,7 +2144,7 @@ fn atomic_write_with_mode(dest: &Path, content: &[u8], executable: bool) -> Resu
     }
     #[cfg(not(unix))]
     let _ = executable;
-    fs::rename(&tmp, dest).with_context(|| {
+    fs_retry::rename(&tmp, dest).with_context(|| {
         format!(
             "pusher: failed to rename {} → {}",
             tmp.display(),
@@ -2272,14 +2273,14 @@ fn remove_dir_sidecar_last(dir: &Path) -> std::io::Result<()> {
             continue;
         }
         if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
+            fs_retry::remove_dir_all(&entry.path())?;
         } else {
             // Windows removes a link to a folder only with `remove_dir`.
             fs::remove_file(entry.path())
                 .or_else(|e| fs::remove_dir(entry.path()).map_err(|_| e))?;
         }
     }
-    fs::remove_dir_all(dir)
+    fs_retry::remove_dir_all(dir)
 }
 
 /// Move an edited skill tree whole to `<data>/kept-edits/<slug>-<token>`
@@ -2291,7 +2292,7 @@ fn keep_unbacked_edits(data_root: &Path, slug: &str, tree: &Path) -> Result<std:
         "{slug}-{}",
         scenery_core::safe_copy::unique_token()
     ));
-    fs::rename(tree, &dest).with_context(|| format!("moving {} aside", tree.display()))?;
+    fs_retry::rename(tree, &dest).with_context(|| format!("moving {} aside", tree.display()))?;
     Ok(dest)
 }
 

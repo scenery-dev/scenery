@@ -36,6 +36,7 @@
 //! out of discovery (`discoveries::scan_root` skips dot directories).
 
 use anyhow::{Context, Result};
+use scenery_core::fs_retry;
 use scenery_core::{
     atomic_file, restore_journal::RestoreJournal, safe_copy::unique_token, state::AppState,
 };
@@ -107,11 +108,11 @@ fn exists_no_follow(p: &Path) -> bool {
 pub fn remove_tree(p: &Path) -> std::io::Result<()> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.file_type().is_dir() => {
-            if fs::remove_dir_all(p).is_ok() {
+            if fs_retry::remove_dir_all(p).is_ok() {
                 return Ok(());
             }
             make_dirs_writable(p);
-            fs::remove_dir_all(p)
+            fs_retry::remove_dir_all(p)
         }
         Ok(_) => fs::remove_file(p),
         Err(_) => Ok(()),
@@ -150,7 +151,7 @@ fn remove_any(p: &Path, strong: bool) -> Result<()> {
             let r = if strong {
                 remove_tree(p)
             } else {
-                fs::remove_dir_all(p)
+                fs_retry::remove_dir_all(p)
             };
             r.with_context(|| format!("conversion: removing {}", p.display()))
         }
@@ -280,14 +281,14 @@ impl Conversion {
         let old = PathBuf::from(&self.intent.old);
         let had_original = exists_no_follow(target);
         if had_original {
-            fs::rename(target, &old).with_context(|| {
+            fs_retry::rename(target, &old).with_context(|| {
                 format!("conversion: could not move {} aside", target.display())
             })?;
         }
-        if let Err(e) = fs::rename(&self.intent.staging, target) {
+        if let Err(e) = fs_retry::rename(std::path::Path::new(&self.intent.staging), target) {
             // Put the original back right now.
             if had_original {
-                if let Err(e2) = fs::rename(&old, target) {
+                if let Err(e2) = fs_retry::rename(&old, target) {
                     warn!(
                         error = %e2,
                         old = %old.display(),
@@ -506,7 +507,7 @@ fn roll_back_intent(root_dir: &Path, intent_file: &Path, intent: &Intent) -> Res
         // The original was moved aside. What is at `target` (if anything) is
         // our own staged tree.
         remove_any(target, strong)?;
-        fs::rename(old, target).with_context(|| {
+        fs_retry::rename(old, target).with_context(|| {
             format!(
                 "conversion: could not put the original back at {}",
                 target.display()
@@ -537,7 +538,7 @@ fn roll_back_intent(root_dir: &Path, intent_file: &Path, intent: &Intent) -> Res
                 let _ = if strong {
                     remove_tree(run)
                 } else {
-                    fs::remove_dir_all(run)
+                    fs_retry::remove_dir_all(run)
                 };
             }
         }
@@ -685,7 +686,11 @@ mod tests {
         // First rename done, second not: the canonical path is missing.
         c.intent.phase = Phase::Swapping;
         write_intent(&c.intent_path, &c.intent).unwrap();
-        fs::rename(&f.target, &c.intent.old).unwrap();
+        scenery_core::fs_retry::rename(
+            std::path::Path::new(&f.target),
+            std::path::Path::new(&c.intent.old),
+        )
+        .unwrap();
         drop(c);
 
         let report = recover_interrupted(&f.state);

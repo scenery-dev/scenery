@@ -664,7 +664,7 @@ fn archive_scenario(rec: &mut Recorder, tmp_path: &Path) {
         3,
     );
     assert_eq!(result_of(&v, "skill:shared:notes"), "name_taken");
-    fs::remove_dir_all(&taken).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&taken).unwrap();
     let v = rec.capture(
         &home,
         "local-restore-one.json",

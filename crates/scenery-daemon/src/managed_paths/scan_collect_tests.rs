@@ -349,7 +349,7 @@ fn free_mode_skill_is_reported_plain_not_suspicious() {
 
     // Without it, the sidecar alone proves nothing.
     drop(state);
-    fs::remove_dir_all(data.as_std_path()).unwrap();
+    scenery_core::fs_retry::remove_dir_all(data.as_std_path()).unwrap();
     let item = notes(&fx.collect(false));
     assert_eq!(
         suspicious(&item).as_deref(),

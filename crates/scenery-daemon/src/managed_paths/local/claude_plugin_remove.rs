@@ -74,6 +74,7 @@ use super::paths::{exists_no_follow, inside, mask, plain_absolute, tilde};
 use super::recover::recover_pending_locked;
 use super::{LocalOutcome, LocalResult};
 use rusqlite::Connection;
+use scenery_core::fs_retry;
 use scenery_core::{
     local_state::{self, LocalItem},
     restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal},
@@ -806,11 +807,11 @@ fn remove_if_backed_up(home: &Path, p: &Path, backup: &Path) -> Result<(), Strin
         return Err(changed());
     }
     let aside = aside_path(p, "removing").ok_or_else(changed)?;
-    fs::rename(p, &aside).map_err(|e| format!("Could not move {}: {e}.", tilde(home, p)))?;
+    fs_retry::rename(p, &aside).map_err(|e| format!("Could not move {}: {e}.", tilde(home, p)))?;
     if !is_real_dir(&aside) || !is_subset(&aside, backup) {
         // Put it back where it was (nothing can have taken the path but a
         // new folder; then the moved one is left beside it, not lost).
-        let _ = fs::rename(&aside, p);
+        let _ = fs_retry::rename(&aside, p);
         return Err(changed());
     }
     remove_tree(&aside).map_err(|e| format!("Could not delete {}: {e}.", tilde(home, p)))
@@ -1112,7 +1113,7 @@ fn place_copy(backup: &Path, dest: &Path) -> Result<(), String> {
             return Err(e);
         }
     }
-    fs::rename(&staging, dest).map_err(|e| {
+    fs_retry::rename(&staging, dest).map_err(|e| {
         let _ = remove_tree(&staging);
         e.to_string()
     })

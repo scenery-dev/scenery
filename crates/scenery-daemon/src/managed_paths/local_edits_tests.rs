@@ -1237,7 +1237,7 @@ async fn a_replaced_link_is_reported_not_awaiting_approval_in_approve_required()
     let dir = f.push("cat", false);
     let link = f.home.join(".claude/skills/cat");
     let _ = fs::remove_file(&link);
-    let _ = fs::remove_dir_all(&link);
+    let _ = scenery_core::fs_retry::remove_dir_all(&link);
     fs::create_dir_all(&link).unwrap();
     fs::write(link.join("SKILL.md"), "something else").unwrap();
     f.cycle().await;

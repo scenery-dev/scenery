@@ -30,6 +30,7 @@ use super::marker::{self, ManagedPathMarker};
 use anyhow::{bail, Context, Result};
 use base64::Engine;
 use rusqlite::Connection;
+use scenery_core::fs_retry;
 use scenery_core::{
     pack,
     registry::{AuthoringReply, LocalVersionRequest, MergePreview, RegistryClient},
@@ -199,7 +200,7 @@ pub fn write_merge_tree(dest: &Path, preview: &MergePreview) -> Result<WrittenMe
             .map(|(rel, _, _)| rel.to_string_lossy().into_owned()),
     )?;
     if fs::symlink_metadata(dest).is_ok() {
-        fs::remove_dir_all(dest)
+        fs_retry::remove_dir_all(dest)
             .with_context(|| format!("could not clear the old merge at {}", dest.display()))?;
     }
     fs::create_dir_all(dest)?;
@@ -279,7 +280,7 @@ fn preserve_unfinished_merge(state: &AppState, slug: &str) -> Result<Option<Path
         return Ok(None);
     }
     let dest = merges_root(state).join(format!("{slug}.abandoned-{}", stamp()));
-    fs::rename(&dir, &dest).with_context(|| {
+    fs_retry::rename(&dir, &dest).with_context(|| {
         format!(
             "could not keep your unfinished merge at {} before replacing it",
             dir.display()
@@ -312,13 +313,13 @@ pub fn swap_tree(live: &Path, src: &Path, backup: &Path) -> Result<()> {
     if fs::symlink_metadata(&marker).is_ok() {
         fs::copy(&marker, stage.join(MARKER_FILE)).context("could not carry the marker over")?;
     }
-    fs::rename(live, &old).context("could not move the live skill aside")?;
-    if let Err(e) = fs::rename(&stage, live) {
-        let _ = fs::rename(&old, live);
-        let _ = fs::remove_dir_all(&stage);
+    fs_retry::rename(live, &old).context("could not move the live skill aside")?;
+    if let Err(e) = fs_retry::rename(&stage, live) {
+        let _ = fs_retry::rename(&old, live);
+        let _ = fs_retry::remove_dir_all(&stage);
         return Err(anyhow::anyhow!(e)).context("could not put the merged tree in place");
     }
-    let _ = fs::remove_dir_all(&old);
+    let _ = fs_retry::remove_dir_all(&old);
     Ok(())
 }
 
@@ -918,13 +919,13 @@ pub fn unpack_source(tar_gz: &[u8], dest: &Path) -> Result<()> {
             bail!("the downloaded version has no SKILL.md");
         }
         if fs::symlink_metadata(dest).is_ok() {
-            fs::remove_dir_all(dest)?;
+            fs_retry::remove_dir_all(dest)?;
         }
-        fs::rename(&root, dest)?;
+        fs_retry::rename(&root, dest)?;
         Ok(())
     })();
     let _ = fs::remove_file(&archive);
-    let _ = fs::remove_dir_all(&stage);
+    let _ = fs_retry::remove_dir_all(&stage);
     res
 }
 

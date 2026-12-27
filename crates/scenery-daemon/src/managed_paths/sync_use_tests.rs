@@ -622,7 +622,7 @@ async fn an_unreadable_record_never_costs_a_tree() {
     assert!(format!("{:#}", again.unwrap_err()).contains("could not be finished"));
 
     // No tree in it: removed.
-    fs::remove_dir_all(&wd).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&wd).unwrap();
     fs::create_dir_all(&wd).unwrap();
     fs::write(wd.join("intent.json.tmp"), "{").unwrap();
     assert!(settle(&root, &f.home).is_empty());

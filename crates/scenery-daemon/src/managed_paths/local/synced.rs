@@ -26,6 +26,7 @@ use super::record::row_id;
 use super::HANDOVER_VERSION_KEY_PREFIX;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
+use scenery_core::fs_retry;
 use scenery_core::{
     local_state::{self, LocalItem, STATE_SYNCED},
     pack::TreeFile,
@@ -285,7 +286,7 @@ pub(super) fn forget_paid_copy_in(conn: &Connection, root: &Path, slug: &str) ->
         if scenery_core::safe_path::validate_single_component("skill id", id).is_ok() {
             let dir = root.join("skills").join(id);
             if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-                std::fs::remove_dir_all(&dir)
+                fs_retry::remove_dir_all(&dir)
                     .with_context(|| format!("could not remove {}", dir.display()))?;
             }
         }

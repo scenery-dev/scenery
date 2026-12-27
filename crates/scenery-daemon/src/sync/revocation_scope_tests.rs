@@ -87,7 +87,7 @@ fn new_state(label: &str) -> Arc<AppState> {
 }
 
 fn cleanup(state: &AppState) {
-    let _ = std::fs::remove_dir_all(&state.root_dir);
+    let _ = scenery_core::fs_retry::remove_dir_all(state.root_dir.as_std_path());
 }
 
 /// Seed `skills/<id>/versions/<version>/SKILL.md` with `body`, plus the

@@ -960,7 +960,7 @@ fn turn_on_recreates_a_folder_another_plugin_swept() {
     );
     toggle_with(&e, &mut rec, &mut ledger, &RefCell::new(Vec::new()), false);
     let elsewhere = tempfile::tempdir().unwrap();
-    fs::remove_dir_all(e.home.path().join(".fake")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&e.home.path().join(".fake")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), e.home.path().join(".fake")).unwrap();
     let err = set_parts_enabled(
         e.home.path(),

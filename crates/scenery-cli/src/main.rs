@@ -31,9 +31,6 @@
 //! and, when the daemon is unreachable, returns a structured JSON-RPC error
 //! containing install/restart instructions (M4 contract).
 
-// fs_retry sweep: Task 15 of the Windows files plan removes this.
-#![allow(clippy::disallowed_methods)]
-
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use scenery_core::http::AsyncSendTrackedExt;

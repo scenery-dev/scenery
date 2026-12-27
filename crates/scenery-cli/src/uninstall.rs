@@ -29,6 +29,7 @@
 //! pre-journal DB/marker-file heuristics remain as a best-effort fallback.
 
 use anyhow::{Context, Result};
+use scenery_core::fs_retry;
 use scenery_core::restore_journal::{JournalEntry, JournalOp, RestoreJournal};
 use serde::Serialize;
 
@@ -556,7 +557,7 @@ async fn sign_out_everywhere(registry_url: &str, report: &mut RestoreReport) {
         }
         state.clear_local_mcp_key()?;
         // Catches token files whose auth_tokens row was already gone.
-        match std::fs::remove_dir_all(secret_file::secrets_dir(state.root_dir.as_std_path())) {
+        match fs_retry::remove_dir_all(&secret_file::secrets_dir(state.root_dir.as_std_path())) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
@@ -872,7 +873,7 @@ fn remove_marked_dirs(
             Ok(Some(marker)) => {
                 let builtin = marker.origin.as_deref()
                     == Some(scenery_daemon::managed_paths::marker::ORIGIN_BUILTIN);
-                if let Err(e) = std::fs::remove_dir_all(&path) {
+                if let Err(e) = fs_retry::remove_dir_all(&path) {
                     report.warnings.push(format!(
                         "failed to remove managed {location} entry '{name}': {e:#}"
                     ));
@@ -1286,7 +1287,7 @@ fn keep_edited_copy(
         }
     }
     if let Err(e) = copy_tree(canonical, &dest) {
-        let _ = std::fs::remove_dir_all(&dest); // our own partial copy
+        let _ = fs_retry::remove_dir_all(&dest); // our own partial copy
         unsaved(report, format!("{e:#}"));
         return None;
     }
@@ -1298,7 +1299,7 @@ fn keep_edited_copy(
         hook(&dest);
     }
     if !edits_saved(canonical, &dest, managed) {
-        let _ = std::fs::remove_dir_all(&dest); // our own copy, which does not match
+        let _ = fs_retry::remove_dir_all(&dest); // our own copy, which does not match
         unsaved(report, "the saved copy did not match".to_string());
         return None;
     }
@@ -1612,7 +1613,7 @@ fn restore_choice_original(
                             None => return Ok(()),
                         }
                     }
-                    std::fs::remove_dir_all(target).map_err(|e| fail(&e))?;
+                    fs_retry::remove_dir_all(target).map_err(|e| fail(&e))?;
                 }
                 None => {
                     let same = matches!(
@@ -1734,7 +1735,7 @@ fn restore_one_entry(
         }
         None => {
             if target.is_dir() {
-                std::fs::remove_dir_all(target)
+                fs_retry::remove_dir_all(target)
                     .with_context(|| format!("removing {}", target.display()))?;
             } else if target.exists() {
                 std::fs::remove_file(target)
@@ -1809,7 +1810,7 @@ fn restore_dir(
     let staging = parent.join(format!(".{name}.scenery-restore-{token}"));
 
     if let Err(e) = copy_tree(backup, &staging) {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = fs_retry::remove_dir_all(&staging);
         return Err(e).with_context(|| format!("staging the restore of {}", target.display()));
     }
 
@@ -1817,7 +1818,7 @@ fn restore_dir(
     match std::fs::symlink_metadata(target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = fs_retry::remove_dir_all(&staging);
             return Err(e).with_context(|| format!("stat {}", target.display()));
         }
         Ok(meta) => {
@@ -1829,14 +1830,14 @@ fn restore_dir(
                 });
             if pristine {
                 // Exactly what Scenery installed (and published): safe to drop.
-                if let Err(e) = std::fs::remove_dir_all(target) {
-                    let _ = std::fs::remove_dir_all(&staging);
+                if let Err(e) = fs_retry::remove_dir_all(target) {
+                    let _ = fs_retry::remove_dir_all(&staging);
                     return Err(e).with_context(|| format!("clearing {}", target.display()));
                 }
             } else {
                 let dest = parent.join(format!("{name}.scenery-edited-{token}"));
-                if let Err(e) = std::fs::rename(target, &dest) {
-                    let _ = std::fs::remove_dir_all(&staging);
+                if let Err(e) = fs_retry::rename(target, &dest) {
+                    let _ = fs_retry::remove_dir_all(&staging);
                     return Err(e).with_context(|| {
                         format!("moving {} aside to preserve it", target.display())
                     });
@@ -1854,11 +1855,11 @@ fn restore_dir(
         }
     }
 
-    if let Err(e) = std::fs::rename(&staging, target) {
+    if let Err(e) = fs_retry::rename(&staging, target) {
         if let Some(a) = &aside {
-            let _ = std::fs::rename(a, target);
+            let _ = fs_retry::rename(a, target);
         }
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = fs_retry::remove_dir_all(&staging);
         return Err(e)
             .with_context(|| format!("moving the restored copy into {}", target.display()));
     }
@@ -1916,7 +1917,7 @@ fn purge_data_dir(keep_restore_data: bool) -> Result<PathBuf> {
     if let Some(home) = dirs_home() {
         let logs_dir = home.join("Library").join("Logs").join("Scenery");
         if logs_dir.exists() {
-            let _ = std::fs::remove_dir_all(&logs_dir);
+            let _ = fs_retry::remove_dir_all(&logs_dir);
         }
     }
 
@@ -2397,7 +2398,7 @@ mod tests {
             Some(v) => std::env::set_var("SCENERY_DISABLE_KEYCHAIN", v),
             None => std::env::remove_var("SCENERY_DISABLE_KEYCHAIN"),
         }
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
 
         let (remaining, device_id) = outcome.expect("test body should succeed");
         refresh.assert_async().await;
@@ -2441,7 +2442,7 @@ mod tests {
             Some(v) => std::env::set_var("SCENERY_DISABLE_KEYCHAIN", v),
             None => std::env::remove_var("SCENERY_DISABLE_KEYCHAIN"),
         }
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
 
         let (remaining, secrets_left) = outcome.expect("test body should succeed");
         assert_eq!(remaining, 0, "tokens for every registry must be cleared");
@@ -2495,7 +2496,7 @@ mod tests {
         .await;
 
         drop(home_override);
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
 
         let (device_id, device_uuid, mcp_user_id) = outcome.expect("test body should succeed");
         assert_eq!(device_id, None);
@@ -2577,7 +2578,7 @@ mod tests {
 
         scenery_core::auth::set_test_keychain(url, None);
         drop(home_override);
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
         let (code, report, rows) = outcome.expect("test body should succeed");
         let deleted = kc.deleted.load(std::sync::atomic::Ordering::SeqCst);
         (code, report, deleted, rows)
@@ -2781,7 +2782,7 @@ mod tests {
             vec!["Claude Code".to_string()]
         );
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     // ── restore_from_journal ───────────────────────────────────────────────
@@ -2818,7 +2819,7 @@ mod tests {
         assert_eq!(report.restored.len(), 1);
         assert!(report.warnings.is_empty());
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2843,7 +2844,7 @@ mod tests {
         );
         assert!(report.warnings.is_empty());
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2869,7 +2870,7 @@ mod tests {
         );
         assert!(report.restored.is_empty());
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2911,7 +2912,7 @@ mod tests {
         );
         assert_eq!(report.restored.len(), 1);
 
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2938,7 +2939,7 @@ mod tests {
             // proving the rest of uninstall keeps going on a corrupt journal.
             restore_from_journal(&entries, &mut report);
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     // ── restore: oldest backup, never destroy edits ───────────────────────────
@@ -3019,7 +3020,7 @@ mod tests {
         assert_eq!(report.restored.len(), 1, "one restore per path");
         assert_eq!(report.restored[0].from_backup, first.to_string_lossy());
         assert!(report.failed.is_empty());
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3039,7 +3040,7 @@ mod tests {
         assert_eq!(fs::read(target.join("SKILL.md")).unwrap(), b"second backup");
         assert!(report.failed.is_empty());
         assert_eq!(report.warnings.len(), 1, "the missing backup is reported");
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3055,7 +3056,7 @@ mod tests {
             b"published",
             "untouched"
         );
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     /// The live tree is exactly what Scenery installed: nothing of the user's
@@ -3086,7 +3087,7 @@ mod tests {
         );
         assert!(report.preserved.is_empty());
         assert!(report.failed.is_empty());
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     /// The user kept working in the converted directory. Restoring the
@@ -3132,7 +3133,7 @@ mod tests {
         );
         assert!(report.failed.is_empty());
         assert_eq!(report.restored.len(), 1);
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     /// Journals written by 2.2.4 and earlier carry no fingerprint, so
@@ -3156,7 +3157,7 @@ mod tests {
             fs::read(PathBuf::from(&report.preserved[0].current_copy_at).join("SKILL.md")).unwrap(),
             b"published"
         );
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     /// A preserved copy must survive the managed-artifact sweep that runs
@@ -3190,7 +3191,7 @@ mod tests {
                 b"published, edited"
             );
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     #[cfg(unix)]
@@ -3215,7 +3216,7 @@ mod tests {
             fs::read_link(target.join("alias.md")).unwrap(),
             PathBuf::from("SKILL.md")
         );
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     // ── own (auto-managed) skills: later edits are never lost (plan 4.5.5) ────
@@ -3276,7 +3277,7 @@ mod tests {
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         let md = render_markdown(&report);
         assert!(md.contains("Your own skills") && md.contains("your version stays at"));
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3304,7 +3305,7 @@ mod tests {
             !dir.join("report-folder").exists(),
             "nothing to keep, no folder"
         );
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     /// An own skill from a non-canonical root (`~/.pi/agent/skills/x`) was
@@ -3331,7 +3332,7 @@ mod tests {
         );
         assert_eq!(report.restored.len(), 1, "listed under RESTORED");
         assert!(report.failed.is_empty());
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     /// Converted from `~/.pi/...` to the canonical root, then edited: the
@@ -3378,7 +3379,7 @@ mod tests {
             assert!(!kept.join(MANAGED_MARKER_FILENAME).exists());
             assert!(report.failed.is_empty());
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     /// The kept own skill and its originals copy survive the managed sweep
@@ -3424,7 +3425,7 @@ mod tests {
             );
             assert_eq!(report.kept_own.len(), 1);
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     /// A catalog skill (no auto_managed origin) keeps today's behaviour.
@@ -3443,7 +3444,7 @@ mod tests {
         restore_from_journal_in(&entries, &mut report, &dir.join("rep"));
         assert!(report.kept_own.is_empty());
         assert_eq!(report.preserved.len(), 1);
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     // ── --purge keeps the backups when a restore failed ───────────────────────
@@ -3513,7 +3514,7 @@ mod tests {
             let md = render_markdown(&report);
             assert!(md.contains("Restore backups kept") && md.contains(kept.to_str().unwrap()));
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     #[test]
@@ -3531,7 +3532,7 @@ mod tests {
             assert!(report.purged_data_dir);
             assert!(report.backups_kept_at.is_none());
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     #[test]
@@ -3591,7 +3592,7 @@ mod tests {
                 .iter()
                 .any(|r| r.name == "marked-skill" && matches!(r.kind, RemovedKind::ManagedSkill)));
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     /// Final review C2: the full path's sweep deletes every folder carrying a
@@ -3636,7 +3637,7 @@ mod tests {
             assert!(fs::symlink_metadata(claude.join("mine")).is_ok());
             assert!(report.removed.iter().all(|r| r.name != "mine"));
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     /// Final review C2: a free-mode journal entry is free mode's to replay;
@@ -3656,7 +3657,7 @@ mod tests {
         assert_eq!(fs::read(target.join("SKILL.md")).unwrap(), b"current");
         assert!(report.restored.is_empty() && report.failed.is_empty());
         assert_eq!(fs::read_dir(dir.join("skills")).unwrap().count(), 1);
-        let _ = fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3706,7 +3707,7 @@ mod tests {
             // Nothing of the user's own to keep or restore.
             assert!(report.kept_own.is_empty());
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     #[test]
@@ -3781,7 +3782,7 @@ mod tests {
                 .iter()
                 .any(|r| r.name == "acme" && matches!(r.kind, RemovedKind::ManagedPlugin)));
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     /// Post-pivot layout: the real content lives at `~/.agents/skills/<slug>`
@@ -3852,7 +3853,7 @@ mod tests {
                 "the report must name the canonical location it was removed from"
             );
         });
-        let _ = fs::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
     }
 
     // ── --local-only: no server calls, tokens kept ────────────────────────────
@@ -3935,8 +3936,8 @@ mod tests {
             Some(v) => std::env::set_var("SCENERY_DISABLE_KEYCHAIN", v),
             None => std::env::remove_var("SCENERY_DISABLE_KEYCHAIN"),
         }
-        let _ = fs::remove_dir_all(&tmp);
-        let _ = fs::remove_dir_all(&report_dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&report_dir);
 
         result.expect("local-only uninstall should succeed");
         for m in &mocks {
@@ -4029,8 +4030,8 @@ mod tests {
             .join(format!("Scenery-uninstall-{stamp}.md"))
             .exists());
 
-        let _ = fs::remove_dir_all(&fake_home);
-        let _ = fs::remove_dir_all(&report_dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&fake_home);
+        let _ = scenery_core::fs_retry::remove_dir_all(&report_dir);
     }
 }
 

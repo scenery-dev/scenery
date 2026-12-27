@@ -3,6 +3,7 @@
 //! Everything here is local; the network is only reached through the
 //! [`RepoFetcher`] passed to [`add_or_refresh`].
 
+use scenery_core::fs_retry;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -189,7 +190,7 @@ fn add_or_refresh_inner(
         // A snapshot of this commit without a sources.json entry: stale.
         crate::managed_paths::conversion::remove_tree(&dest).map_err(local)?;
     }
-    fs::rename(&unpacked, &dest).map_err(local)?;
+    fs_retry::rename(&unpacked, &dest).map_err(local)?;
 
     let stored = StoredSource {
         id: id.to_string(),

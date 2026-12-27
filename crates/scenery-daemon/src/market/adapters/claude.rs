@@ -1,6 +1,7 @@
 //! Claude Code takes a whole plugin natively, through a marketplace Scenery
 //! writes. The planner only looks for what would stop that.
 
+use scenery_core::fs_retry;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1485,7 +1486,7 @@ pub const KEEP_MARK: &str = ".scenery-keep";
 /// Move a folder: rename, or copy and delete when the two sit on different
 /// disks.
 fn move_tree(from: &Path, to: &Path) -> Result<(), String> {
-    if fs::rename(from, to).is_ok() {
+    if fs_retry::rename(from, to).is_ok() {
         return Ok(());
     }
     copy_dir_recursive(from, to).map_err(|e| format!("{e:#}"))?;

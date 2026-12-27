@@ -384,7 +384,7 @@ fn a_symlinked_quarantine_copy_is_refused() {
     fx.install("hello", "original");
     let (copy, hash) = fx.move_aside("hello", "edited");
     let real = fx.home.join("real");
-    fs::rename(&copy, &real).unwrap();
+    scenery_core::fs_retry::rename(&copy, &real).unwrap();
     std::os::unix::fs::symlink(&real, &copy).unwrap();
     assert!(put_back(&fx.state, "hello", "skill", Some(&hash)).is_err());
     assert!(!fx.skill_dir("hello").exists());
@@ -542,7 +542,7 @@ async fn success_acks_ok_true_and_a_failure_acks_ok_false_with_a_plain_reason() 
         .await
         .is_err());
     failed.assert_async().await;
-    fs::remove_dir_all(fx.skill_dir("hello")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&fx.skill_dir("hello")).unwrap();
 
     let ok = server
         .mock("POST", "/portal/managed-paths/drift/d1/applied")

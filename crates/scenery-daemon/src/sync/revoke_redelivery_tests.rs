@@ -228,7 +228,7 @@ async fn a_dangling_claude_link_is_removed_on_redelivery() {
     revocation::upsert_revocation(&state, "skill", "dangling", None).unwrap();
     project(&state, "dangling");
     // Crash between steps: canonical dir gone, link left dangling.
-    std::fs::remove_dir_all(home.agents("dangling")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&home.agents("dangling")).unwrap();
     assert!(home.link("dangling").symlink_metadata().is_ok());
 
     run(snapshot(&[("skill", "dangling", None)]), &state).await;
@@ -480,7 +480,7 @@ async fn mcp_config_entry_is_removed_even_when_writing_managed_mcp_json_fails() 
 
     // Redelivery with the write now possible repairs managed-mcp.json, so a
     // daemon restart cannot reload the revoked server from it.
-    std::fs::remove_dir_all(tmp_path.as_std_path()).unwrap();
+    scenery_core::fs_retry::remove_dir_all(tmp_path.as_std_path()).unwrap();
     run(snapshot(&[("mcp_server", &sid, None)]), &state).await;
     let managed: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(state.root_dir.join("managed-mcp.json").as_std_path()).unwrap(),

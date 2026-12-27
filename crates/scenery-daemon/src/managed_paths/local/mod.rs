@@ -128,10 +128,13 @@ pub use record::MarketProvenance;
 use recover::recover_pending_locked;
 pub use report::{tracked_free_mode_skills, TrackedFreeSkill};
 use rusqlite::Connection;
+use scenery_core::fs_retry;
 use scenery_core::state::AppState;
 use serde::Serialize;
+#[cfg(test)]
+use std::fs;
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 pub use synced::{forget_paid_copy, orphaned_handovers};
@@ -531,8 +534,8 @@ struct Hooks {
 impl Hooks {
     fn real() -> Self {
         Self {
-            rename: |from, to| fs::rename(from, to),
-            remove_dir: |p| fs::remove_dir_all(p),
+            rename: |from, to| fs_retry::rename(from, to),
+            remove_dir: |p| fs_retry::remove_dir_all(p),
             link: |canonical, link| link_dir(canonical, link, false),
             before_swap: || Ok(()),
             before_commit: || Ok(()),

@@ -77,7 +77,7 @@ fn existing_directory_treated_as_local_path() {
     let as_path = camino::Utf8Path::new(bundle_root.as_str());
     assert!(as_path.exists(), "created bundle dir must exist on disk");
 
-    let _ = fs::remove_dir_all(&bundle_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(bundle_root.as_std_path());
 }
 
 // ── local-path install ────────────────────────────────────────────────────────
@@ -104,8 +104,8 @@ fn local_path_install_records_in_db() {
         .unwrap();
     assert_eq!(version, "0.3.0");
 
-    let _ = fs::remove_dir_all(&state_root);
-    let _ = fs::remove_dir_all(&bundle_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+    let _ = scenery_core::fs_retry::remove_dir_all(bundle_root.as_std_path());
 }
 
 // ── registry-ID install ───────────────────────────────────────────────────────
@@ -208,8 +208,8 @@ fn registry_id_install_happy_path() {
     _meta.assert();
     _dl.assert();
 
-    let _ = fs::remove_dir_all(&state_root);
-    let _ = fs::remove_dir_all(&bundle_tmp);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
+    let _ = scenery_core::fs_retry::remove_dir_all(bundle_tmp.as_std_path());
 }
 
 /// Registry unreachable: install_from_registry returns Err, not panic.
@@ -227,7 +227,7 @@ fn registry_id_install_fails_gracefully_when_unreachable() {
         "must return Err when registry is unreachable"
     );
 
-    let _ = fs::remove_dir_all(&state_root);
+    let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
 }
 
 // ── Archive helpers (test-only) ───────────────────────────────────────────────

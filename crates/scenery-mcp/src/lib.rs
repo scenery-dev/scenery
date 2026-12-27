@@ -23,9 +23,6 @@
 //! - Real HTTP dispatch in `SocketBackend::relay` — the struct exists and compiles;
 //!   the daemon shim stream (Stream 3) fills in the relay loop.
 
-// fs_retry sweep: Task 15 of the Windows files plan removes this.
-#![allow(clippy::disallowed_methods)]
-
 pub mod aggregator;
 pub mod backend;
 pub mod http_rpc;

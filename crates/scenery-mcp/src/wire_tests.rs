@@ -100,7 +100,7 @@ fn brew_mode_respects_user_removal() {
     fs::write(cursor_config(&home), r#"{"mcpServers":{}}"#).unwrap();
     assert!(wire(&home, WirePolicy::FirstTimeOnly, &mem).is_empty());
     assert!(!has_scenery(&cursor_config(&home)));
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn pkg_mode_restores_removed_entry() {
     fs::write(cursor_config(&home), r#"{"mcpServers":{}}"#).unwrap();
     assert_eq!(wire(&home, WirePolicy::Enforce, &mem), ["Cursor"]);
     assert!(has_scenery(&cursor_config(&home)));
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn existing_entry_is_marked_not_rewritten() {
     assert!(wire(&home, WirePolicy::FirstTimeOnly, &mem).is_empty());
     assert!(mem.was_wired("Cursor"));
     assert_eq!(fs::read_to_string(cursor_config(&home)).unwrap(), existing);
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn wire_pass_picks_up_newly_installed_client() {
     assert!(!wire(&home, WirePolicy::FirstTimeOnly, &mem).contains(&"Cursor".to_string()));
     make_cursor(&home);
     assert!(wire(&home, WirePolicy::FirstTimeOnly, &mem).contains(&"Cursor".to_string()));
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn first_brew_pass_after_upgrade_does_not_readd_removed_entry() {
     assert!(!has_scenery(&cursor_config(&home)));
     assert!(mem.was_wired("Cursor"));
     assert!(mem.baseline_done());
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn client_installed_after_baseline_is_wired() {
     make_cursor(&home);
     assert_eq!(wire(&home, WirePolicy::FirstTimeOnly, &mem), ["Cursor"]);
     assert!(has_scenery(&cursor_config(&home)));
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn enforce_ignores_baseline() {
     assert_eq!(wire(&home, WirePolicy::Enforce, &mem), ["Cursor"]);
     assert!(has_scenery(&cursor_config(&home)));
     assert!(!mem.baseline_done());
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 }
 
 #[test]

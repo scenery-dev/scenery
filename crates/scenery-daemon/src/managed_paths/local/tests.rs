@@ -479,7 +479,7 @@ fn cross_device_move_falls_back_to_copy() {
             if to.to_string_lossy().contains("/asides/") && from.is_dir() {
                 Err(io::Error::from_raw_os_error(18))
             } else {
-                fs::rename(from, to)
+                scenery_core::fs_retry::rename(from, to)
             }
         },
         ..Hooks::real()
@@ -1040,7 +1040,7 @@ fn a_partial_cross_device_removal_is_undone_from_the_complete_copy() {
             if to.to_string_lossy().contains("/asides/") {
                 Err(io::Error::from_raw_os_error(18))
             } else {
-                fs::rename(from, to)
+                scenery_core::fs_retry::rename(from, to)
             }
         },
         remove_dir: |p| {
@@ -1700,7 +1700,7 @@ fn a_source_edited_during_a_cross_device_copy_is_kept_and_changed() {
             if to.to_string_lossy().contains("/asides/") {
                 Err(io::Error::from_raw_os_error(18))
             } else {
-                fs::rename(from, to)
+                scenery_core::fs_retry::rename(from, to)
             }
         },
         after_copy: edit_during_copy,

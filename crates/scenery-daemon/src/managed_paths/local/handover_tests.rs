@@ -1208,14 +1208,14 @@ async fn teardown_without_a_backup_keeps_the_tree() {
     let before = snapshot(&canonical);
     let backups = env.root().join("restore-backups");
     let aside = env.root().join("restore-backups.aside");
-    fs::rename(&backups, &aside).unwrap();
+    scenery_core::fs_retry::rename(&backups, &aside).unwrap();
     fs::write(&backups, "not a folder").unwrap();
     let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
     assert!(pusher.remove_skill_for_revoke("a").is_err());
     assert_eq!(snapshot(&canonical), before);
     assert_eq!(env.row("a").state, "synced");
     fs::remove_file(&backups).unwrap();
-    fs::rename(&aside, &backups).unwrap();
+    scenery_core::fs_retry::rename(&aside, &backups).unwrap();
 }
 
 #[cfg(unix)]
@@ -1600,7 +1600,7 @@ async fn failed_checks_on_a_synced_row_refuse() {
 async fn deleted_synced_folder_is_nothing_to_do() {
     let mut env = Env::new().await;
     let canonical = handed_over(&mut env).await;
-    fs::remove_dir_all(&canonical).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&canonical).unwrap();
     fs::remove_file(env.claude("a")).unwrap();
     let held =
         crate::managed_paths::marker::try_lock_skill_removal(env.state.db_path.as_std_path())
@@ -1805,7 +1805,7 @@ async fn deleted_handed_over_skill_becomes_removed() {
         .and_then(|e| e.backup_path)
         .unwrap();
     let original_tree = content(Path::new(&manage_backup));
-    fs::remove_dir_all(&canonical).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&canonical).unwrap();
     fs::remove_file(env.claude("a")).unwrap();
     let _any = env
         .server
@@ -1865,7 +1865,7 @@ async fn deleted_handed_over_skill_retries_while_the_database_is_busy() {
     use crate::managed_paths::drift::{deletion_confirmed, DriftOutcome, DriftStatus};
     let mut env = Env::new().await;
     let canonical = handed_over(&mut env).await;
-    fs::remove_dir_all(&canonical).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&canonical).unwrap();
     fs::remove_file(env.claude("a")).unwrap();
     let outcome = DriftOutcome {
         slug: "a".into(),

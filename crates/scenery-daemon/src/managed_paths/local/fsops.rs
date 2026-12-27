@@ -8,6 +8,7 @@ use super::compare::{has_our_sidecar, tree_equal};
 use super::paths::inside;
 use super::{is_local_entry, Hooks, SIDECAR};
 use anyhow::{Context, Result};
+use scenery_core::fs_retry;
 use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal};
 use scenery_core::safe_copy::{copy_tree, unique_token};
 use std::{
@@ -74,7 +75,7 @@ pub(crate) fn set_aside_file(home: &Path, slug: &str, from: &Path) -> Result<Pat
         .ok_or_else(|| anyhow::anyhow!("the file has no name"))?;
     let dir = claim_restored(home, slug)?;
     let dest = dir.join(name);
-    let moved = match fs::rename(from, &dest) {
+    let moved = match fs_retry::rename(from, &dest) {
         Ok(()) => Ok(()),
         Err(e) if is_cross_device(&e) => fs::copy(from, &dest)
             .and_then(|_| fs::remove_file(from))

@@ -1374,7 +1374,7 @@ fn projection_state_marked_copy_is_intact_and_stale_or_missing_links_are_not() {
         projection_state_in(home.path(), "demo"),
         ProjectionState::Intact
     );
-    fs::remove_dir_all(&copy).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&copy).unwrap();
 
     // A symlink to somewhere else is stale.
     let elsewhere = home.path().join("elsewhere");

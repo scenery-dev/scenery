@@ -53,6 +53,7 @@
 //! pusher — set, this becomes a no-op.
 
 use anyhow::{Context, Result};
+use scenery_core::fs_retry;
 use scenery_core::{
     restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal},
     state::AppState,
@@ -284,7 +285,7 @@ pub fn remove_backed_up_copy(path: &Path) -> Result<()> {
     if link_meta.file_type().is_symlink() {
         fs::remove_file(path).context("failed to remove symlink")?;
     } else if link_meta.is_dir() {
-        fs::remove_dir_all(path).context("failed to remove directory")?;
+        fs_retry::remove_dir_all(path).context("failed to remove directory")?;
     } else {
         fs::remove_file(path).context("failed to remove file")?;
     }

@@ -107,7 +107,7 @@ async fn uninstall_in_free_mode_restores_and_purges() {
     let shared = fs::symlink_metadata(home.join(".agents/skills/b")).is_ok();
     let root_left = root.exists();
     let config_after = fs::read_to_string(&config_path).unwrap();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     result.expect("free-mode uninstall should succeed");
     assert!(is_dir, "the skill is a real folder again");
@@ -143,7 +143,7 @@ async fn failed_restore_keeps_backups() {
     let db_kept = root.join("state.db").exists();
     let journal_kept = root.join("restore-journal.json").exists();
     let shared_kept = home.join(".agents/skills/b/notes.md").exists();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     assert!(done.failed, "a failed restore is reported");
     assert!(done.kept_at.is_some());
@@ -173,7 +173,7 @@ async fn a_failed_free_mode_uninstall_exits_non_zero_and_keeps_everything() {
     let stray = fs::read(root.join("disabled/z/SKILL.md")).ok();
     let db_kept = root.join("state.db").exists();
     let backups_kept = root.join("restore-backups").exists();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     assert!(result.is_err(), "a failed restore exits non-zero");
     assert_eq!(stray.as_deref(), Some(&b"only copy"[..]));
@@ -213,7 +213,7 @@ async fn a_partly_failed_full_uninstall_is_retried_on_the_full_path() {
     let restored = fs::read_to_string(target.join("SKILL.md")).ok();
     let root_left = root.exists();
     let backup_left = backup.exists();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     result.expect("the full path restores the kept backup");
     assert_eq!(
@@ -326,7 +326,7 @@ async fn mixed_uninstall_restores_free_items_first_then_runs_the_full_path() {
     let settings = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
     let y_body = fs::read_to_string(y.join("SKILL.md")).ok();
     let foreign_left = foreign.exists();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     result.expect("the uninstall succeeds");
     assert!(b_real, "b is a real folder at its original path again");
@@ -381,7 +381,7 @@ async fn a_failed_free_restore_stops_before_the_full_path() {
     let y_restored = y.exists();
     let config_after = fs::read_to_string(&config_path).unwrap();
     let journal_left = root.join("restore-journal.json").exists();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     assert!(result.is_err(), "a failed free-mode restore exits non-zero");
     assert_eq!(stray.as_deref(), Some(&b"only copy"[..]));
@@ -407,11 +407,11 @@ fn only_free_mode_data_rejects_full_runner_leftovers() {
         !only_free_mode_data(&root),
         "merges/ belongs to the full runner"
     );
-    fs::remove_dir_all(root.join("merges")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&root.join("merges")).unwrap();
 
     fs::create_dir_all(root.join("restore-backups/orphan")).unwrap();
     assert!(!only_free_mode_data(&root), "a backup no entry names");
-    fs::remove_dir_all(root.join("restore-backups/orphan")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&root.join("restore-backups/orphan")).unwrap();
 
     let conn = Connection::open(state.db_path.as_std_path()).unwrap();
     conn.execute(
@@ -421,7 +421,7 @@ fn only_free_mode_data_rejects_full_runner_leftovers() {
     .unwrap();
     assert!(!only_free_mode_data(&root), "a tracked skill row");
     drop(conn);
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 }
 
 /// Belt and braces: called directly with a journal entry no row owns, the
@@ -444,7 +444,7 @@ fn free_mode_purge_keeps_backups_it_did_not_consume_and_merges() {
     let merges_left = root.join("merges/b/SKILL.md").exists();
     let db_left = root.join("state.db").exists();
     let notes = fs::read_to_string(home.join(".claude/skills/b/notes.md")).ok();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     assert!(!done.failed, "{:?}", done.report.results);
     assert_eq!(notes.as_deref(), Some("edited"));
@@ -463,7 +463,7 @@ fn a_system_agent_with_free_rows_restores_them_first() {
     fs::write(&plist, "<plist/>").unwrap();
     let routed = route(&plist);
     let free = route(&no_system_plist(&home));
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
     // Free-mode rows are restored first in every presence state.
     assert!(matches!(routed, Route::FreeFirst(..)));
     assert!(matches!(free, Route::FreeOnly(..)));
@@ -565,7 +565,7 @@ async fn free_restore_runs_after_daemons_stop() {
     let result = uninstall(&home, true).await;
     let steps = test_steps::take();
     let b_real = fs::symlink_metadata(home.join(".claude/skills/b")).is_ok_and(|m| m.is_dir());
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     result.expect("the uninstall succeeds");
     assert_eq!(steps, vec!["stop_daemons", "free_restore"]);
@@ -598,7 +598,7 @@ async fn a_daemon_that_cannot_be_stopped_stops_the_uninstall_before_any_restore(
     let rows_left = local_state::list(&Connection::open(root.join("state.db")).unwrap())
         .unwrap()
         .len();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     let err = format!("{:#}", result.unwrap_err());
     assert!(
@@ -632,11 +632,11 @@ async fn a_second_uninstall_finishes_after_a_failed_free_restore() {
     let backups_after_first = root.join("restore-backups").exists();
     let journal_after_first = root.join("restore-journal.json").exists();
     // The user moves the stray copy away, then runs uninstall again.
-    fs::rename(root.join("disabled/z"), home.join("z-kept")).unwrap();
+    scenery_core::fs_retry::rename(&root.join("disabled/z"), &home.join("z-kept")).unwrap();
     let second = uninstall(&home, true).await;
     let b_real = fs::symlink_metadata(home.join(".claude/skills/b")).is_ok_and(|m| m.is_dir());
     let notes = fs::read_to_string(home.join(".claude/skills/b/notes.md")).ok();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     let err = format!("{:#}", first.unwrap_err());
     assert!(
@@ -788,7 +788,7 @@ async fn full_uninstall_after_handover_restores_originals() {
     let free_rows = local_state::list(&Connection::open(state.db_path.as_std_path()).unwrap())
         .unwrap()
         .len();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     result.expect("the uninstall succeeds");
     assert!(a_real, "~/.claude/skills/a is a real folder again");
@@ -871,7 +871,7 @@ async fn full_uninstall_after_choosing_a_handed_over_copy_over_a_stray() {
     let notes = copies_of(&home, &root, "edited a");
     let stray = copies_of(&home, &root, "the stray");
     let shared = fs::symlink_metadata(&canonical).is_ok();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     assert_eq!(chosen.exit, 0, "{:?}", chosen.report.results);
     assert!(
@@ -946,7 +946,7 @@ async fn a_failed_restore_still_forgets_the_handed_over_skills_it_restored() {
         .unwrap_or(0);
     let a_left = paid_leftovers(&state, "a");
     let c_left = paid_leftovers(&state, "c");
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     assert!(first.is_err(), "the first run stops on c");
     assert_eq!(a_after_first.as_deref(), Some(edited_a.as_str()));
@@ -995,7 +995,7 @@ async fn an_orphaned_hand_over_is_forgotten_by_the_next_uninstall() {
 
     let result = uninstall(&home, true).await;
     let left = paid_leftovers(&state, "z");
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     result.expect("the uninstall succeeds");
     assert_eq!(left, NO_LEFTOVERS);
@@ -1011,7 +1011,7 @@ fn market_dir_alone_counts_as_free_items() {
     assert!(!has_free_items(&root), "an empty market folder is nothing");
     fs::write(root.join("market/sources.json"), "{}").unwrap();
     let found = has_free_items(&root);
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
     assert!(found);
 }
 
@@ -1027,7 +1027,7 @@ fn restore_free_mode_deletes_market_dir() {
     let done = restore_free_mode(&state, &home, false);
 
     let market = root.join("market").exists();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
     assert!(!done.failed, "{:?}", done.purge_error);
     assert!(!market, "linked repositories and snapshots are deleted");
 }
@@ -1046,7 +1046,7 @@ fn a_failed_restore_keeps_the_market_dir() {
     let done = restore_free_mode(&state, &home, false);
 
     let market = root.join("market/sources.json").exists();
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
     assert!(done.failed);
     assert!(market, "nothing is deleted when an item failed");
 }
@@ -1115,7 +1115,7 @@ async fn an_interrupted_use_is_settled_before_the_free_restore() {
     let skill_md = fs::read_to_string(claude.join("SKILL.md")).ok();
     let stray_md = fs::read_to_string(stray.join("SKILL.md")).ok();
     let in_flight = sync_use::in_flight(&root, "a");
-    let _ = fs::remove_dir_all(&home);
+    let _ = scenery_core::fs_retry::remove_dir_all(&home);
 
     result.expect("the uninstall succeeds");
     assert_eq!(

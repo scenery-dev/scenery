@@ -188,7 +188,7 @@ fn enable_conflicts_when_the_path_is_taken() {
     assert_eq!(snapshot(&env.agents("a")), theirs);
     assert_eq!(snapshot(&disabled_dir(&env, "a")), tree);
     assert_eq!(row(&env, "a").state, "disabled");
-    fs::remove_dir_all(env.agents("a")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&env.agents("a")).unwrap();
 
     // Something new at the Claude Code path.
     skill(&env.claude("a"), "claude's own");
@@ -594,7 +594,7 @@ fn a_deletion_cut_short_is_finished_by_the_next_command() {
     let tree = managed(&env, "a");
     assert!(stop_at(&env, "a", OpStage::AfterUnlink, remove::remove));
     // Half of the tree is already gone.
-    fs::remove_dir_all(env.agents("a").join("scripts")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&env.agents("a").join("scripts")).unwrap();
     let rec = next_command_recovery(&env);
     assert_eq!(rec[0].result, LocalOutcome::Removed, "{rec:?}");
     assert_removed(&env, "a", &tree);

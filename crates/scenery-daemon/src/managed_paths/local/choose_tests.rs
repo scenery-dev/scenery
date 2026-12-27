@@ -717,7 +717,7 @@ fn keeping_a_stray_equal_to_the_managed_copy_keeps_the_managed_copy() {
     let env = Env::new();
     let pre = managed_then_stray(&env, false);
     // The Claude Code copy equals the managed one; the Pi copy differs.
-    fs::remove_dir_all(env.claude("notes")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&env.claude("notes")).unwrap();
     skill(&env.claude("notes"), "managed body");
     skill(&pi(&env), "pi body");
     let pi_tree = snapshot(&pi(&env));

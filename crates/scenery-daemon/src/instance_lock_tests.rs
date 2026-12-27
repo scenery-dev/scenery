@@ -46,7 +46,7 @@ fn second_acquire_fails_while_first_guard_is_held() {
         "acquire must succeed again once the first guard is dropped"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// `std::process::exit` and a crash both skip Rust's `Drop`, so the
@@ -74,7 +74,7 @@ fn lock_releases_on_fd_close_with_no_drop_glue_required() {
         "lock must be free immediately after the holding fd closes"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// `acquire` must create the lock file on first use rather than requiring
@@ -90,5 +90,5 @@ fn acquire_creates_the_lock_file_if_missing() {
     let _guard = acquire(&root).expect("acquire should create and lock the file");
     assert!(path.exists(), "acquire must create the lock file");
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }

@@ -65,9 +65,6 @@
 //!   These are acceptable at startup time and must NOT be moved into the accept
 //!   loop or per-connection handlers without adding `spawn_blocking`.
 
-// fs_retry sweep: Task 15 of the Windows files plan removes this.
-#![allow(clippy::disallowed_methods)]
-
 mod auth_dispatch;
 #[cfg(unix)]
 mod binary_watch;

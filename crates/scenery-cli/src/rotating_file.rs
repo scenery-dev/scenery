@@ -6,6 +6,7 @@
 //! backups are `<path>.1` (newest) through `<path>.N` (oldest, deleted when
 //! the next rotation happens).
 
+use scenery_core::fs_retry;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -54,10 +55,10 @@ impl RotatingFile {
             for i in (1..self.max_backups).rev() {
                 let from = self.backup_path(i);
                 if from.exists() {
-                    std::fs::rename(&from, self.backup_path(i + 1))?;
+                    fs_retry::rename(&from, &self.backup_path(i + 1))?;
                 }
             }
-            std::fs::rename(&self.path, self.backup_path(1))?;
+            fs_retry::rename(&self.path, &self.backup_path(1))?;
         }
         let (file, size) = open_append(&self.path)?;
         self.file = Some(file);

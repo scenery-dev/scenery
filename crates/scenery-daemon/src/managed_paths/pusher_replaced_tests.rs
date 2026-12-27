@@ -64,7 +64,7 @@ impl Env {
     }
     /// The user deletes Scenery's folder and puts their own at the same path.
     fn replace_with(&self, files: &[(&str, &[u8])]) {
-        fs::remove_dir_all(self.dir()).unwrap();
+        scenery_core::fs_retry::remove_dir_all(&self.dir()).unwrap();
         fs::create_dir_all(self.dir()).unwrap();
         for (name, bytes) in files {
             fs::write(self.dir().join(name), bytes).unwrap();
@@ -213,7 +213,7 @@ fn a_link_the_user_put_there_survives() {
     let target = env.home.join("dev/demo");
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("SKILL.md"), b"my dev copy").unwrap();
-    fs::remove_dir_all(env.dir()).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&env.dir()).unwrap();
     std::os::unix::fs::symlink(&target, env.dir()).unwrap();
 
     let out = env.pusher.remove_skill_outcome(SLUG).unwrap();

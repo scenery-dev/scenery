@@ -130,7 +130,7 @@ fn refresh_one_tick_rotates_near_expiry_token() {
         "refresh token should be updated after refresh"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// A token that is NOT near expiry should not trigger a refresh call.
@@ -173,7 +173,7 @@ fn refresh_one_tick_skips_healthy_token() {
 
     refresh_mock.assert();
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// A failed refresh call should log WARN and continue — refresh_one_tick
@@ -216,7 +216,7 @@ fn refresh_one_tick_continues_after_refresh_failure() {
         "token row should still exist after failed refresh"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// A persistent 401 from /portal/auth/refresh must drive backoff: the next
@@ -275,7 +275,7 @@ fn refresh_one_tick_backs_off_after_401() {
 
     fail_mock.assert();
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// Offline, then back online, with no user action: each offline tick keeps
@@ -341,7 +341,7 @@ fn refresh_one_tick_recovers_by_itself_after_being_offline() {
     assert_eq!(row.last_refresh_status.as_deref(), Some("ok"));
     assert!(!ended());
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// One offline failure plus one 401 reads as one rejection, not ended.
@@ -370,7 +370,7 @@ fn an_offline_failure_and_one_401_is_not_an_ended_session() {
         &rusqlite::Connection::open(&state.db_path).unwrap()
     )
     .unwrap());
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// A successful refresh after a prior failure must reset the backoff
@@ -424,7 +424,7 @@ fn refresh_one_tick_resets_backoff_on_success() {
     assert!(after.next_refresh_attempt_at.is_none());
     assert_eq!(after.refresh_token, "fresh_refresh");
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// With no tokens stored, refresh_one_tick is a no-op.
@@ -440,7 +440,7 @@ fn refresh_one_tick_with_no_tokens_is_noop() {
         "refresh_one_tick with empty table should succeed"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// refresh_one_tick handles multiple token rows: rotates near-expiry ones,
@@ -493,7 +493,7 @@ fn refresh_one_tick_handles_multiple_rows() {
         .expect("row exists");
     assert_eq!(untouched.access_token, healthy);
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// `AuthClient::needs_refresh` boundary: exactly at the 300s threshold.
@@ -569,7 +569,7 @@ fn refresh_one_tick_clears_session_on_user_revoked() {
         .get_sync_state(scenery_core::auth::USER_REVOKED_KEY)
         .unwrap()
         .is_none());
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// A keychain that, once `broken`, will not take a write: either the item
@@ -713,7 +713,7 @@ fn refresh_keeps_rotated_tokens_when_the_save_fails_and_saves_them_later() {
         );
         refresh.assert();
         scenery_core::auth::set_test_keychain(&registry_url, None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
     }
 }
 

@@ -1348,6 +1348,6 @@ mod tests {
         let resolved = resolve_registry_url_env(&dir_path);
         assert_eq!(resolved, None);
 
-        let _ = std::fs::remove_dir_all(&dir_path);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir_path);
     }
 }

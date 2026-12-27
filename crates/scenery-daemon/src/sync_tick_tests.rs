@@ -131,7 +131,7 @@ fn gap04_update_cache_populated_when_newer_version_available() {
         "latest_version should match registry response"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// When there are no installed skills, `run_sync_tick` completes without error
@@ -171,7 +171,7 @@ fn gap04_update_cache_empty_when_no_installed_skills() {
         "cache should be empty when no skills are installed"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 // ── bug-revoke-loop: revocation snapshot reconcile with NO reconciler ────────
@@ -271,7 +271,7 @@ fn revocation_snapshot_applied_even_with_no_reconciler_present() {
          the durable revocation list and lift the stale local gate"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 // ── Card 2 / Card 3: org-policy snapshot reconcile observed through the ────
@@ -355,7 +355,7 @@ fn org_policy_snapshot_flips_the_caller_supplied_atomic() {
         "the snapshot reconcile must also persist to sync_state"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// A snapshot that omits `org_policy` entirely (older backend, or nothing to
@@ -411,7 +411,7 @@ fn org_policy_snapshot_absent_key_leaves_flag_untouched() {
         "a snapshot without org_policy must not reset the flag to false"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 // ── GAP-05: Ratings flush ─────────────────────────────────────────────────────
@@ -470,7 +470,7 @@ fn gap05_unsynced_rating_flushed_on_tick() {
         "rating should be marked synced after tick"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// When there are no unsynced ratings, the ratings endpoint is NOT called.
@@ -513,7 +513,7 @@ fn gap05_no_upload_when_no_ratings() {
 
     ratings_mock.assert();
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 // ── GAP-06: Unmanaged server scan ─────────────────────────────────────────────
@@ -613,7 +613,7 @@ fn gap06_unmanaged_server_buffered_as_audit_event() {
         "audit event payload should name the unmanaged server"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// When all MCP servers in an AI client config are managed (i.e. only
@@ -682,7 +682,7 @@ fn gap06_no_events_when_all_servers_managed() {
         "no unmanaged_server_detected events when only scenery is configured"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 // ── Shutdown audit flush ──────────────────────────────────────────────────────
@@ -718,7 +718,7 @@ fn final_audit_flush_reloads_stored_credentials() {
     let n = crate::final_audit_flush(&registry, &audit, &state).unwrap();
     assert_eq!(n, 1);
     mock.assert();
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 // ── shutdown audit flush: timeout + error classification ──────────────────────

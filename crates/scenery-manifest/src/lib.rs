@@ -538,6 +538,8 @@ pub fn to_skill_id(name: &str) -> String {
 }
 
 #[cfg(test)]
+// scenery-manifest cannot depend on scenery-core (core depends on it); these tests remove their own temp folders.
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};

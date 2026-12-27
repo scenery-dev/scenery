@@ -22,6 +22,7 @@ use super::{confirm, dirs_home, purge_data_dir_keeping, RESTORE_DATA};
 use anyhow::Result;
 use camino::Utf8PathBuf;
 use rusqlite::{Connection, OpenFlags};
+use scenery_core::fs_retry;
 use scenery_core::{
     local_state::{self, LocalItem},
     restore_journal::{JournalEntry, RestoreJournal},
@@ -144,7 +145,7 @@ pub(crate) fn forget_market(root: &Path) -> std::io::Result<bool> {
                 }
                 Err(e) => return Err(std::io::Error::other(format!("{e:#}"))),
             };
-            std::fs::remove_dir_all(&dir)?;
+            fs_retry::remove_dir_all(&dir)?;
             Ok(true)
         }
         Ok(_) => {

@@ -1177,7 +1177,7 @@ mod plugins {
         put(&w.claude("settings.json"), "{\n  \"theme\": \"dark\"\n}\n");
         let before = snapshot(&w.env.home);
         w.install("scn-proof");
-        fs::remove_dir_all(w.env.agents("proof-skill")).unwrap();
+        scenery_core::fs_retry::remove_dir_all(&w.env.agents("proof-skill")).unwrap();
         let rep = w.restore();
         assert!(
             rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
@@ -1269,7 +1269,7 @@ mod plugins {
         w.install("scn-proof");
         // The user moved settings.json elsewhere and linked to it.
         let moved = w.env.home.join("elsewhere.json");
-        fs::rename(w.claude("settings.json"), &moved).unwrap();
+        scenery_core::fs_retry::rename(&w.claude("settings.json"), &moved).unwrap();
         std::os::unix::fs::symlink(&moved, w.claude("settings.json")).unwrap();
         let bytes = fs::read(&moved).unwrap();
         let rep = w.restore();
@@ -1489,7 +1489,7 @@ mod plugins {
         // Codex: config.toml is rewritten so the table cannot be cut safely.
         let mcp = w.env.home.join(".cursor/mcp.json");
         let copy = w.env.home.join(".cursor/real-mcp.json");
-        fs::rename(&mcp, &copy).unwrap();
+        scenery_core::fs_retry::rename(&mcp, &copy).unwrap();
         std::os::unix::fs::symlink(&copy, &mcp).unwrap();
         fs::write(
             w.env.home.join(".codex/config.toml"),

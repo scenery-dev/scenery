@@ -27,6 +27,7 @@
 //! the link-integrity path.
 
 use anyhow::{bail, Context, Result};
+use scenery_core::fs_retry;
 use std::fs;
 use std::path::Path;
 
@@ -382,7 +383,7 @@ fn backup_and_remove(dir: &Path) -> Result<()> {
 
     let dest = backup_root.join(name);
 
-    match fs::rename(dir, &dest) {
+    match fs_retry::rename(dir, &dest) {
         Ok(()) => {
             tracing::info!(
                 from = %dir.display(),
@@ -412,7 +413,7 @@ fn backup_and_remove(dir: &Path) -> Result<()> {
         "links: backed up pre-existing managed dir before relinking"
     );
 
-    fs::remove_dir_all(dir)
+    fs_retry::remove_dir_all(dir)
         .with_context(|| format!("links: failed to remove stale copy: {}", dir.display()))?;
 
     Ok(())

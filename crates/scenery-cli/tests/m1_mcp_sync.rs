@@ -67,7 +67,7 @@ fn mcp_sync_succeeds_when_registry_unreachable() {
         "run_sync_tick must return Ok even when the registry is unreachable: {result:?}"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 /// Verify that `run_sync_tick` calls the registry audit flush and approved-
@@ -126,5 +126,5 @@ fn mcp_sync_calls_registry_endpoints_when_reachable() {
     // The approved-servers endpoint must have been called.
     approved_mock.assert();
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }

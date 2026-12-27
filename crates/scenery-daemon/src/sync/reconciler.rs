@@ -23,6 +23,7 @@
 //! then give up and leave the installation in `error` state for the portal.
 
 use anyhow::{Context, Result};
+use scenery_core::fs_retry;
 use scenery_core::http::AsyncSendTrackedExt;
 use scenery_core::signed::Envelope;
 use scenery_core::upload_guard::GuardedJsonExt;
@@ -2305,7 +2306,7 @@ fn revoke_skill_locally(state: &AppState, skill_id: &str, version: Option<&str>)
         .join(version);
     let mut removed = false;
     if version_dir.exists() {
-        std::fs::remove_dir_all(&version_dir)
+        fs_retry::remove_dir_all(version_dir.as_std_path())
             .with_context(|| format!("failed to delete revoked skill version {version_dir}"))?;
         removed = true;
     }
@@ -2962,7 +2963,7 @@ pub(crate) fn write_managed_mcp_json(state: &AppState) -> Result<()> {
         )));
     }
 
-    if let Err(e) = std::fs::rename(&tmp, &dest) {
+    if let Err(e) = fs_retry::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&tmp);
         return Err(anyhow::Error::new(e).context(format!(
             "failed to rename managed-mcp.json.tmp → managed-mcp.json at {}",
@@ -4048,7 +4049,7 @@ async fn flip_active_symlink(
 
         if active_dir.exists() || active_dir.is_symlink() {
             std::fs::remove_file(&active_dir)
-                .or_else(|_| std::fs::remove_dir_all(&active_dir))
+                .or_else(|_| fs_retry::remove_dir_all(active_dir.as_std_path()))
                 .ok();
         }
 
@@ -4150,7 +4151,7 @@ fn install_from_registry_blocking(
         .root_dir
         .join("tmp")
         .join(format!("{skill_id}-{version}-{installation_id}-unpacked"));
-    let _ = std::fs::remove_dir_all(&unpack_dir);
+    let _ = fs_retry::remove_dir_all(unpack_dir.as_std_path());
     std::fs::create_dir(&unpack_dir)
         .with_context(|| format!("failed to create unpack dir {unpack_dir}"))?;
 
@@ -4181,7 +4182,7 @@ fn install_from_registry_blocking(
     .context("failed to record installation_id after install")?;
 
     // Clean up unpack directory.
-    let _ = std::fs::remove_dir_all(&unpack_dir);
+    let _ = fs_retry::remove_dir_all(unpack_dir.as_std_path());
 
     info!(
         skill_id,
@@ -4387,7 +4388,7 @@ fn deactivate_skill_blocking(state: &AppState, skill_id: &str) -> Result<()> {
     // Remove the active symlink; keep files on disk.
     if active_dir.exists() || active_dir.is_symlink() {
         std::fs::remove_file(&active_dir)
-            .or_else(|_| std::fs::remove_dir_all(&active_dir))
+            .or_else(|_| fs_retry::remove_dir_all(active_dir.as_std_path()))
             .with_context(|| format!("failed to remove active symlink for {skill_id}"))?;
     }
 
@@ -4482,7 +4483,7 @@ fn purge_skill_blocking(state: &AppState, skill_id: &str) -> Result<bool> {
     let install_root = skill_install_root(state, skill_id)?;
     let mut dir_ok = true;
     if install_root.exists() {
-        match std::fs::remove_dir_all(&install_root) {
+        match fs_retry::remove_dir_all(install_root.as_std_path()) {
             Ok(()) => removed = true,
             Err(e) => {
                 dir_ok = false;

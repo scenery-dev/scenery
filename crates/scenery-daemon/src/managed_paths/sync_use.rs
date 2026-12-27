@@ -59,6 +59,7 @@
 
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
+use scenery_core::fs_retry;
 use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal};
 use scenery_core::safe_copy::{copy_tree, tree_fingerprint};
 use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
@@ -227,7 +228,7 @@ fn write_intent(root: &Path, intent: &Intent) -> Result<()> {
     fs::write(&tmp, body).with_context(|| format!("could not write {}", tmp.display()))?;
     fsync_file_and_dir(&tmp)?;
     let path = dir.join("intent.json");
-    fs::rename(&tmp, &path).with_context(|| format!("could not write {}", path.display()))?;
+    fs_retry::rename(&tmp, &path).with_context(|| format!("could not write {}", path.display()))?;
     fsync_file_and_dir(&path)?;
     if let Some(parent) = dir.parent() {
         let _ = sync_path(parent);
@@ -308,7 +309,7 @@ fn undo_backups(journal: &RestoreJournal, taken: &[Taken]) {
             warn!(error = %e, "sync use: could not drop the journal entry of an undone backup");
             continue;
         }
-        let _ = fs::remove_dir_all(t.backup.as_std_path());
+        let _ = fs_retry::remove_dir_all(t.backup.as_std_path());
         // `<ts>/<category>/` were made for this backup alone: gone when empty.
         let mut up = t.backup.as_std_path().parent();
         for _ in 0..2 {
@@ -435,9 +436,9 @@ fn run(
     }
     flush(hooks, &new)?;
     hook(hooks, Step::AfterStage)?;
-    fs::rename(c, &old).context("could not move the synced copy aside")?;
+    fs_retry::rename(c, &old).context("could not move the synced copy aside")?;
     hook(hooks, Step::AfterMoveOld)?;
-    fs::rename(&new, c).context("could not put the new content in place")?;
+    fs_retry::rename(&new, c).context("could not put the new content in place")?;
     for dir in [c.parent(), Some(wd.as_path())].into_iter().flatten() {
         sync_path(dir)?;
     }
@@ -466,10 +467,10 @@ fn remove_stray(intent: &Intent, wd: &Path, hooks: &UseHooks) -> std::result::Re
     if !exists(&parked) {
         match fs::symlink_metadata(s) {
             Ok(m) if m.is_dir() && fp(s).ok().as_deref() == Some(intent.stray_fp.as_str()) => {
-                fs::rename(s, &parked).context("could not move this copy's folder away")?;
+                fs_retry::rename(s, &parked).context("could not move this copy's folder away")?;
                 if fp(&parked).ok().as_deref() != Some(intent.stray_fp.as_str()) {
                     // Edited in the instant before the move: put it back.
-                    fs::rename(&parked, s).context("could not put this copy back")?;
+                    fs_retry::rename(&parked, s).context("could not put this copy back")?;
                     return Ok(false);
                 }
                 let _ = sync_path(wd);
@@ -481,7 +482,7 @@ fn remove_stray(intent: &Intent, wd: &Path, hooks: &UseHooks) -> std::result::Re
     }
     hook(hooks, Step::InStrayRemoval)?;
     if exists(&parked) {
-        fs::remove_dir_all(&parked).context("could not remove this copy's folder")?;
+        fs_retry::remove_dir_all(&parked).context("could not remove this copy's folder")?;
     }
     Ok(true)
 }
@@ -523,10 +524,10 @@ fn finish_forward(root: &Path, intent: &Intent, hooks: &UseHooks) -> Step6 {
     let old = wd.join("old");
     if is_real_dir(&old) {
         keep_old(root, intent, &old)?;
-        fs::remove_dir_all(&old).context("could not remove the replaced copy")?;
+        fs_retry::remove_dir_all(&old).context("could not remove the replaced copy")?;
     }
-    let _ = fs::remove_dir_all(wd.join("new"));
-    fs::remove_dir_all(&wd).context("could not remove the finished swap record")?;
+    let _ = fs_retry::remove_dir_all(&wd.join("new"));
+    fs_retry::remove_dir_all(&wd).context("could not remove the finished swap record")?;
     let _ = fs::remove_dir(root.join(DIR)); // only when empty
     Ok((stray_removed, relink))
 }
@@ -672,7 +673,7 @@ fn recover_one(root: &Path, wd: &Path, hooks: &UseHooks) -> Result<Option<String
             "the record of an interrupted change is missing or unreadable, so its files were \
              kept as they are"
         );
-        fs::remove_dir_all(wd).with_context(|| format!("removing {}", wd.display()))?;
+        fs_retry::remove_dir_all(wd).with_context(|| format!("removing {}", wd.display()))?;
         return Ok(None);
     };
     let c = intent.canonical.as_path();
@@ -695,14 +696,14 @@ fn recover_one(root: &Path, wd: &Path, hooks: &UseHooks) -> Result<Option<String
             // Something filled the synced path meanwhile: it stays, `old` is
             // kept in a verified backup, the swap is dropped.
             keep_old(root, &intent, &old)?;
-            fs::remove_dir_all(&old).context("could not remove the set-aside copy")?;
+            fs_retry::remove_dir_all(&old).context("could not remove the set-aside copy")?;
             note = format!(
                 "undid an interrupted change to {}: its folder was filled again meanwhile and \
                  was left as it is; the earlier content is in the restore backups",
                 intent.slug
             );
         } else {
-            fs::rename(&old, c).context("could not put the synced copy back")?;
+            fs_retry::rename(&old, c).context("could not put the synced copy back")?;
             if let Some(p) = c.parent() {
                 let _ = sync_path(p);
             }
@@ -711,8 +712,8 @@ fn recover_one(root: &Path, wd: &Path, hooks: &UseHooks) -> Result<Option<String
     if hooks.crash_at == Some(Step::RollbackAfterRestore) {
         anyhow::bail!("stopped by a test hook");
     }
-    let _ = fs::remove_dir_all(&new);
-    fs::remove_dir_all(wd).with_context(|| format!("removing {}", wd.display()))?;
+    let _ = fs_retry::remove_dir_all(&new);
+    fs_retry::remove_dir_all(wd).with_context(|| format!("removing {}", wd.display()))?;
     Ok(Some(note))
 }
 

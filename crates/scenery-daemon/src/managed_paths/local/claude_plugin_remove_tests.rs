@@ -289,7 +289,7 @@ fn a_symlinked_settings_file_changes_nothing() {
     let env = Env::new();
     setup(&env, Some(json!(true)));
     let real = env.home.join("dotfiles-settings.json");
-    fs::rename(settings(&env), &real).unwrap();
+    scenery_core::fs_retry::rename(&settings(&env), &real).unwrap();
     std::os::unix::fs::symlink(&real, settings(&env)).unwrap();
     let b = before(&env);
     let r = remove_it(&env);
@@ -333,7 +333,8 @@ fn a_cache_folder_linked_elsewhere_is_refused() {
     // The plugin's name folder is a link out of the cache.
     let outside = env.home.join("outside");
     fs::create_dir_all(outside.join("1.2.0")).unwrap();
-    fs::remove_dir_all(env.home.join(".claude/plugins/cache/acme/demo")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&env.home.join(".claude/plugins/cache/acme/demo"))
+        .unwrap();
     std::os::unix::fs::symlink(&outside, env.home.join(".claude/plugins/cache/acme/demo")).unwrap();
     let inst = fs::read(installed(&env)).unwrap();
     let r = remove_it(&env);
@@ -757,7 +758,7 @@ fn a_symlinked_installed_plugins_file_changes_nothing() {
     let env = Env::new();
     setup(&env, Some(json!(true)));
     let real = env.home.join("dotfiles-installed.json");
-    fs::rename(installed(&env), &real).unwrap();
+    scenery_core::fs_retry::rename(&installed(&env), &real).unwrap();
     std::os::unix::fs::symlink(&real, installed(&env)).unwrap();
     let b = before(&env);
     let r = remove_it(&env);

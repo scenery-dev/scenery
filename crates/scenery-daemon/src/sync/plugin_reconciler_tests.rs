@@ -580,7 +580,7 @@ async fn concurrent_live_and_snapshot_install_for_same_slug_are_serialized() {
          interleaved concurrent install"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 // ── Concurrency: live install race vs. snapshot-derived orphan purge ───────
@@ -737,7 +737,7 @@ async fn concurrent_live_install_and_snapshot_derived_orphan_purge_for_same_slug
     // decoy was untouched throughout.
     assert!(governed.contains_key("decoy"));
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 // ── End-to-end: dispatch_event actually performs the deferred mutation ─────
@@ -818,7 +818,7 @@ async fn dispatch_event_snapshot_converges_deactivated_and_orphan_and_removed_pl
     assert!(!governed.contains_key("orphan"));
     assert!(governed.contains_key("keep"));
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 // ── Imported plugin content fetch ─────────────────────────────────────────────

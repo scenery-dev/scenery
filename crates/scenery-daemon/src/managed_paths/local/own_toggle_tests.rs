@@ -457,7 +457,7 @@ fn a_free_mode_skill_is_still_refused_by_the_gate() {
         let (live, off) = (state == "managed", env.root().join("disabled").join(SLUG));
         if !live {
             fs::create_dir_all(&off).unwrap();
-            fs::rename(dir.join("SKILL.md"), off.join("SKILL.md")).unwrap();
+            scenery_core::fs_retry::rename(&dir.join("SKILL.md"), &off.join("SKILL.md")).unwrap();
             fs::remove_dir(&dir).unwrap();
         }
         local_state::upsert(

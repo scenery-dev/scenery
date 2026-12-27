@@ -79,6 +79,7 @@ use super::paths::{canonical_path, skey};
 use super::recover::recover_pending_locked;
 use super::SIDECAR;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use scenery_core::fs_retry;
 use scenery_core::{
     local_state::{self, LocalItem, STATE_SYNCED},
     registry::{AuthoringReply, AutoManageOutcomeKind, RegisterSkillRequest, RegistryClient},
@@ -234,7 +235,7 @@ pub(super) fn forget_handover(conn: &Connection, root: &Path, slug: &str) {
     if scenery_core::safe_path::validate_single_component("skill name", slug).is_ok() {
         let dir = root.join("handover-sources").join(slug);
         if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            let _ = fs::remove_dir_all(dir);
+            let _ = fs_retry::remove_dir_all(&dir);
         }
     }
 }

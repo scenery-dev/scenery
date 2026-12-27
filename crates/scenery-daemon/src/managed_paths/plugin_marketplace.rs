@@ -36,6 +36,7 @@
 
 use anyhow::{Context, Result};
 use fs2::FileExt;
+use scenery_core::fs_retry;
 use serde_json::{json, Map, Value};
 use std::{
     collections::HashMap,
@@ -176,7 +177,7 @@ pub fn install_plugin_bundle(bundle: &PluginBundle) -> Result<()> {
         .join(&bundle.slug)
         .join(&bundle.version);
     if cache.exists() {
-        fs::remove_dir_all(&cache).ok();
+        fs_retry::remove_dir_all(&cache).ok();
     }
     copy_dir_recursive(&plugin_src, &cache)
         .with_context(|| format!("plugin_marketplace: failed to populate cache {cache:?}"))?;
@@ -326,9 +327,9 @@ pub fn uninstall_plugin_bundle(slug: &str) -> Result<()> {
     // Read before anything is removed (see `PartialTeardown`).
     let had_content = local_state(slug).map(|(c, _)| c).unwrap_or(false);
 
-    fs::remove_dir_all(mp.join("plugins").join(slug)).ok();
-    fs::remove_dir_all(
-        plugins_dir(&home)
+    fs_retry::remove_dir_all(&mp.join("plugins").join(slug)).ok();
+    fs_retry::remove_dir_all(
+        &plugins_dir(&home)
             .join("cache")
             .join(MARKETPLACE_NAME)
             .join(slug),
@@ -447,7 +448,7 @@ pub fn uninstall_marketplace() -> Result<Vec<String>> {
         plugins_dir(&home).join("cache").join(MARKETPLACE_NAME),
     ] {
         if dir.exists() {
-            fs::remove_dir_all(&dir)
+            fs_retry::remove_dir_all(&dir)
                 .with_context(|| format!("plugin_marketplace: remove {dir:?}"))?;
         }
     }
@@ -584,7 +585,7 @@ pub fn remove_bundled_skill(slug: &str, skill_id: &str) -> Result<bool> {
     }
     for dir in &dirs {
         if dir.exists() {
-            fs::remove_dir_all(dir)
+            fs_retry::remove_dir_all(dir)
                 .with_context(|| format!("plugin_marketplace: remove {dir:?}"))?;
         }
     }
@@ -624,7 +625,7 @@ fn write_plugin_source(plugin_src: &Path, bundle: &PluginBundle) -> Result<()> {
     }
     // Start clean so removed content doesn't linger.
     if plugin_src.exists() {
-        fs::remove_dir_all(plugin_src).ok();
+        fs_retry::remove_dir_all(plugin_src).ok();
     }
     let claude_plugin = plugin_src.join(".claude-plugin");
     fs::create_dir_all(&claude_plugin)
@@ -932,7 +933,8 @@ fn edit_json_create<F: FnOnce(&mut Value)>(path: &Path, mutate: F) -> Result<()>
 fn atomic_write(dest: &Path, content: &[u8]) -> Result<()> {
     let tmp = dest.with_extension("tmp");
     fs::write(&tmp, content).with_context(|| format!("plugin_marketplace: write {tmp:?}"))?;
-    fs::rename(&tmp, dest).with_context(|| format!("plugin_marketplace: rename -> {dest:?}"))?;
+    fs_retry::rename(&tmp, dest)
+        .with_context(|| format!("plugin_marketplace: rename -> {dest:?}"))?;
     Ok(())
 }
 

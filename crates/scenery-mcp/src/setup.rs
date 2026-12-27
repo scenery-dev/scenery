@@ -1,6 +1,7 @@
 //! AI client detection and `mcp setup` config writing.
 
 use anyhow::Result;
+use scenery_core::fs_retry;
 use std::fs;
 use std::path::PathBuf;
 
@@ -1238,7 +1239,7 @@ fn uninstall_claude_skills_in(home: &std::path::Path) -> Result<Vec<String>> {
     for (dir_name, _) in skill_definitions() {
         let skill_dir = skills_dir.join(dir_name);
         if skill_dir.exists() {
-            fs::remove_dir_all(&skill_dir)?;
+            fs_retry::remove_dir_all(&skill_dir)?;
             removed.push(dir_name.to_string());
         }
     }
@@ -2344,7 +2345,7 @@ mod tests {
             "the-local-key"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2373,7 +2374,7 @@ mod tests {
             other => panic!("expected Http, got {other:?}"),
         }
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2405,7 +2406,7 @@ mod tests {
         );
         assert_eq!(json["mcpServers"]["scenery"]["command"], expected_command());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2428,7 +2429,7 @@ mod tests {
             }
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2454,7 +2455,7 @@ mod tests {
             }
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── File permissions on the config holding the H3 local key ───────────────
@@ -2504,7 +2505,7 @@ mod tests {
             "config file holding the H3 local key must end up owner-only"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(unix)]
@@ -2522,7 +2523,7 @@ mod tests {
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(unix)]
@@ -2558,7 +2559,7 @@ mod tests {
             other => panic!("expected Http, got {other:?}"),
         }
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(unix)]
@@ -2583,7 +2584,7 @@ mod tests {
         let changed_again = tighten_permissions_if_group_or_world_readable(&path).unwrap();
         assert!(!changed_again);
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2608,7 +2609,7 @@ mod tests {
             ConfigFormat::Json
         ));
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2632,7 +2633,7 @@ mod tests {
             Some(39155)
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2656,7 +2657,7 @@ mod tests {
             None
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── write_mcp_entry ────────────────────────────────────────────────────────
@@ -2685,7 +2686,7 @@ mod tests {
         assert_eq!(json["mcpServers"]["scenery"]["args"][0], "mcp");
         assert_eq!(json["mcpServers"]["scenery"]["args"][1], "serve");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2721,7 +2722,7 @@ mod tests {
         assert_eq!(json["mcpServers"]["scenery"]["command"], expected_command());
         assert_eq!(json["mcpServers"]["other-tool"]["command"], "other");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── revert_claude_code_http_entry ──────────────────────────────────────────
@@ -2764,7 +2765,7 @@ mod tests {
         // Already stdio: nothing to do.
         assert!(!with_fake_home(&tmp, || revert_claude_code_http_entry(&path, 39140)).unwrap());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── atomic_write ───────────────────────────────────────────────────────────
@@ -2784,7 +2785,7 @@ mod tests {
             "second, and longer than the first value"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2806,7 +2807,7 @@ mod tests {
             "only the final file should remain, no leftover .vh-tmp- file: {entries:?}"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(unix)]
@@ -2828,7 +2829,7 @@ mod tests {
             "replacement file should keep the original mode"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// Simulates a failure partway through the write: the rename step fails
@@ -2857,7 +2858,7 @@ mod tests {
             "temp file must be cleaned up after a failed rename, found: {leftovers:?}"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// A config file managed as a symlink (a common dotfiles-repo pattern for
@@ -2903,7 +2904,7 @@ mod tests {
             "reading through the link must see the new content too"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// A chain of symlinks (link → link → file) resolves all the way through
@@ -2935,7 +2936,7 @@ mod tests {
         assert_eq!(fs::read_link(&link1).unwrap(), real_file);
         assert_eq!(fs::read_to_string(&real_file).unwrap(), "updated via chain");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// A dangling symlink (points at a path that doesn't exist yet) must not
@@ -2968,7 +2969,7 @@ mod tests {
             "the named target should now exist with the write's content"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// A dangling symlink whose named directory doesn't exist yet either
@@ -2991,7 +2992,7 @@ mod tests {
             .file_type()
             .is_symlink());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// Regular (non-symlink) files behave exactly as before: the write lands
@@ -3012,7 +3013,7 @@ mod tests {
             .file_type()
             .is_symlink());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// End-to-end through `write_mcp_entry`: a symlinked client config keeps
@@ -3056,7 +3057,7 @@ mod tests {
         assert_eq!(json["mcpServers"]["scenery"]["command"], expected_command());
         assert_eq!(json["mcpServers"]["other"]["command"], "other");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// A stray, never-renamed temp file left behind by a prior crashed write
@@ -3093,7 +3094,7 @@ mod tests {
         assert_eq!(json["mcpServers"]["scenery"]["command"], expected_command());
         assert_eq!(json["mcpServers"]["other"]["command"], "other");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── detect_ai_clients — 6-client matrix ───────────────────────────────────
@@ -3109,7 +3110,7 @@ mod tests {
         assert!(found.is_some(), "Claude Code should be detected");
         assert_eq!(found.unwrap().mcp_key, "mcpServers");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3134,7 +3135,7 @@ mod tests {
         );
         assert_eq!(found.unwrap().config_path, home.join(".claude.json"));
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3168,7 +3169,7 @@ mod tests {
         assert!(found.is_some(), "Cursor should be detected");
         assert_eq!(found.unwrap().mcp_key, "mcpServers");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3181,7 +3182,7 @@ mod tests {
         assert!(found.is_some(), "Windsurf should be detected");
         assert_eq!(found.unwrap().mcp_key, "mcpServers");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(unix)]
@@ -3208,7 +3209,7 @@ mod tests {
         assert!(found.is_some(), "Claude Desktop should be detected");
         assert_eq!(found.unwrap().mcp_key, "mcpServers");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(unix)]
@@ -3245,7 +3246,7 @@ mod tests {
             "VS Code's user-level MCP config lives in Code/User/mcp.json, not settings.json"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3258,7 +3259,7 @@ mod tests {
         assert!(found.is_some(), "Gemini CLI should be detected");
         assert_eq!(found.unwrap().mcp_key, "mcpServers");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3314,7 +3315,7 @@ mod tests {
         assert!(names.contains(&"VS Code"));
         assert!(names.contains(&"Gemini CLI"));
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── Antigravity detection ─────────────────────────────────────────────────
@@ -3339,7 +3340,7 @@ mod tests {
                 tmp.join(".gemini/config/mcp_config.json")
             )]
         );
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3354,7 +3355,7 @@ mod tests {
                 tmp.join(".gemini/antigravity/mcp_config.json")
             )]
         );
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3365,7 +3366,7 @@ mod tests {
         fs::create_dir_all(tmp.join(".gemini/antigravity")).unwrap();
         fs::write(tmp.join(".gemini/antigravity/mcp_oauth_tokens.json"), "{}").unwrap();
         assert_eq!(antigravity_names(&tmp).len(), 1);
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3376,7 +3377,7 @@ mod tests {
         fs::write(tmp.join(".gemini/antigravity/mcp_config.json"), "{}").unwrap();
         let names: Vec<String> = antigravity_names(&tmp).into_iter().map(|c| c.0).collect();
         assert_eq!(names, vec!["Antigravity", "Antigravity (legacy)"]);
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3384,7 +3385,7 @@ mod tests {
         let tmp = temp_root("detect-ag-none");
         fs::create_dir_all(&tmp).unwrap();
         assert!(antigravity_names(&tmp).is_empty());
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3411,7 +3412,7 @@ mod tests {
             "https://x.example/mcp"
         );
         assert_eq!(json["mcpServers"]["remote"]["headers"]["A"], "b");
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── write_mcp_entry per client shape ──────────────────────────────────────
@@ -3437,7 +3438,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
         assert_eq!(json["mcpServers"]["scenery"]["command"], expected_command());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3461,7 +3462,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
         assert_eq!(json["mcpServers"]["scenery"]["command"], expected_command());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3490,7 +3491,7 @@ mod tests {
         assert_eq!(json["servers"]["scenery"]["args"][0], "mcp");
         assert_eq!(json["servers"]["scenery"]["args"][1], "serve");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3516,7 +3517,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
         assert!(json["mcpServers"]["scenery"].get("type").is_none());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── repair_stale_mcp_entries: VS Code targets mcp.json, not settings.json ──
@@ -3549,7 +3550,7 @@ mod tests {
             "repair goes through write_mcp_entry, which must keep the required `type` field"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── migrate_stale_vscode_settings_entry ───────────────────────────────────
@@ -3587,7 +3588,7 @@ mod tests {
             "unrelated settings must survive"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -3630,7 +3631,7 @@ mod tests {
             "stale scenery entry must be gone: {after:?}"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -3656,7 +3657,7 @@ mod tests {
             "invalid settings.json must be left byte-for-byte untouched"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -3673,7 +3674,7 @@ mod tests {
         let removed = with_fake_home(&tmp, || migrate_stale_vscode_settings_entry(&tmp));
         assert!(!removed);
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -3683,7 +3684,7 @@ mod tests {
         fs::create_dir_all(&tmp).unwrap();
         let removed = with_fake_home(&tmp, || migrate_stale_vscode_settings_entry(&tmp));
         assert!(!removed);
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -3730,7 +3731,7 @@ mod tests {
         );
         assert_eq!(mcp_json["servers"]["scenery"]["type"], "stdio");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -3760,7 +3761,7 @@ mod tests {
             "mcp.json must not be created when no legacy entry ever existed"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── install_claude_skills ─────────────────────────────────────────────────
@@ -3818,7 +3819,7 @@ mod tests {
             );
         }
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3843,7 +3844,7 @@ mod tests {
             }
         }
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3860,7 +3861,7 @@ mod tests {
             "re-install with unchanged content should skip all, got: {second:?}"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3888,7 +3889,7 @@ mod tests {
             "updated SKILL.md should reference scenery_login"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3948,7 +3949,7 @@ mod tests {
             "mcpServers key should still exist (just empty)"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3973,7 +3974,7 @@ mod tests {
         let removed = remove_mcp_entry(&config).unwrap();
         assert!(!removed, "should report nothing was removed");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -4024,7 +4025,7 @@ mod tests {
             "scenery entry should be removed"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── command_needs_repair ──────────────────────────────────────────────────
@@ -4115,7 +4116,7 @@ mod tests {
             "command should be rewritten to the current stable path"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -4136,7 +4137,7 @@ mod tests {
             "an already-current command must not be rewritten"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -4161,7 +4162,7 @@ mod tests {
             "a second repair pass must be a no-op once the entry is stable"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -4184,7 +4185,7 @@ mod tests {
             "unrelated MCP entries must never be touched by this repair pass"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -4194,7 +4195,7 @@ mod tests {
         // No client config files exist at all.
         let repaired = with_fake_home(&tmp, || repair_stale_mcp_entries_in(&tmp, &tmp, None));
         assert!(repaired.is_empty());
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── Codex CLI — TOML client ────────────────────────────────────────────────
@@ -4219,7 +4220,7 @@ mod tests {
         assert_eq!(found.format, ConfigFormat::Toml);
         assert_eq!(found.config_path, tmp.join(".codex").join("config.toml"));
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4231,7 +4232,7 @@ mod tests {
         let clients = detect_ai_clients_in(&tmp, &tmp);
         assert!(!clients.iter().any(|c| c.name == "Codex"));
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4278,7 +4279,7 @@ mod tests {
             "comments must survive the format-preserving TOML edit: {after:?}"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4307,7 +4308,7 @@ mod tests {
             Some(expected_command().as_str())
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4332,7 +4333,7 @@ mod tests {
             "a second `mcp setup` run must see Codex as already configured"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4375,7 +4376,7 @@ mod tests {
             "unrelated top-level keys must survive"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4402,7 +4403,7 @@ mod tests {
             "model = \"gpt-5.1\"\n"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── Codex — inline-table `mcp_servers` (review finding, Fix Round 1) ──────
@@ -4452,7 +4453,7 @@ mod tests {
             "unrelated top-level keys must survive: {after:?}"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4485,7 +4486,7 @@ mod tests {
             "must detect scenery as configured inside an inline mcp_servers table"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4524,7 +4525,7 @@ mod tests {
             "sibling inline-table entry must survive: {after:?}"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -4555,7 +4556,7 @@ mod tests {
             Some(expected_command().as_str())
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4577,7 +4578,7 @@ mod tests {
         let command = read_scenery_command(&config_path, "mcp_servers", ConfigFormat::Toml);
         assert_eq!(command.as_deref(), Some("/opt/homebrew/bin/scenery"));
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4612,7 +4613,7 @@ mod tests {
             "file must be left untouched on this error path"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -4643,7 +4644,7 @@ mod tests {
             Some(expected_command().as_str())
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4660,7 +4661,7 @@ mod tests {
         let names: Vec<&str> = clients.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"Codex"), "got: {names:?}");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── uninstall_claude_skills ───────────────────────────────────────────────
@@ -4680,7 +4681,7 @@ mod tests {
             assert!(!skill_dir.exists(), "{name} dir should be gone");
         }
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -4694,7 +4695,7 @@ mod tests {
             "should return empty list when nothing installed"
         );
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     // ── read_all_mcp_entries (Shadow-AI discovery building block) ─────────────
@@ -4733,7 +4734,7 @@ mod tests {
         assert_eq!(entries[0].value["env"]["GITHUB_TOKEN"], "ghp_secret");
         assert_eq!(entries[1].key, "scenery");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4763,7 +4764,7 @@ mod tests {
         assert_eq!(entries[0].value["args"][0], "-y");
         assert_eq!(entries[0].value["args"][1], "linear-mcp");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4791,7 +4792,7 @@ mod tests {
         assert_eq!(entries[0].key, "notion-mcp");
         assert_eq!(entries[0].value["command"], "npx");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4809,7 +4810,7 @@ mod tests {
 
         assert!(read_all_mcp_entries(&config).is_empty());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "daemon")]
@@ -4829,7 +4830,7 @@ mod tests {
 
         assert!(read_all_mcp_entries(&config).is_empty());
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 
     /// Review finding 5: a strict `serde_json` parse silently yields zero
@@ -4866,7 +4867,7 @@ mod tests {
         assert_eq!(entries[0].key, "linear-mcp");
         assert_eq!(entries[0].value["command"], "npx");
 
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = scenery_core::fs_retry::remove_dir_all(&tmp);
     }
 }
 

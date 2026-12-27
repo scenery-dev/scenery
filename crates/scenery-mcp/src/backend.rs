@@ -1109,7 +1109,7 @@ mod tests {
                 &state_root,
             );
             assert_instructions_match_tools_list(&backend, "default/logged-out/registry").await;
-            let _ = std::fs::remove_dir_all(&state_root);
+            let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
         }
 
         #[tokio::test]
@@ -1124,7 +1124,7 @@ mod tests {
                 &state_root,
             );
             assert_instructions_match_tools_list(&backend, "default/logged-in/registry").await;
-            let _ = std::fs::remove_dir_all(&state_root);
+            let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
         }
 
         /// No registry URL at all — `scenery_login` must not be named
@@ -1136,7 +1136,7 @@ mod tests {
             let state_root = temp_root("default-no-registry");
             let backend = make_backend(None, None, false, &state_root);
             assert_instructions_match_tools_list(&backend, "default/no-registry").await;
-            let _ = std::fs::remove_dir_all(&state_root);
+            let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
         }
 
         /// Managed mode, default (hidden-builtins) surface — the governance
@@ -1164,7 +1164,7 @@ mod tests {
                 &state_root,
             );
             assert_instructions_match_tools_list(&backend, "managed/default/logged-in").await;
-            let _ = std::fs::remove_dir_all(&state_root);
+            let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
         }
 
         /// Opt-in surface (`SCENERY_EXPOSE_BUILTIN_TOOLS=1`) — every
@@ -1194,7 +1194,7 @@ mod tests {
             );
 
             std::env::remove_var("SCENERY_EXPOSE_BUILTIN_TOOLS");
-            let _ = std::fs::remove_dir_all(&state_root);
+            let _ = scenery_core::fs_retry::remove_dir_all(state_root.as_std_path());
         }
     }
 
@@ -1373,7 +1373,7 @@ mod tests {
             crate::protocol::client_loads_native_skills(&list_params),
             "{list_params}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = scenery_core::fs_retry::remove_dir_all(&dir);
     }
 
     // Windows: AI-client config locations and files differ on Windows (Clients plan).
@@ -1453,6 +1453,6 @@ mod tests {
         assert!(claude.contains(&"test-skill".to_string()), "{claude:?}");
         assert!(cursor.contains(&"test-skill".to_string()), "{cursor:?}");
         assert!(unknown.contains(&"test-skill".to_string()), "{unknown:?}");
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = scenery_core::fs_retry::remove_dir_all(&base);
     }
 }

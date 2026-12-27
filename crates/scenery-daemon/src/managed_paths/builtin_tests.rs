@@ -168,7 +168,7 @@ fn a_modified_copy_is_rewritten_by_start_and_by_the_drift_pass() {
 fn a_missing_copy_is_not_fought_by_the_drift_pass_but_returns_at_next_start() {
     let env = Env::new();
     ensure_builtin_skill(&env.state).unwrap();
-    fs::remove_dir_all(env.dir()).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&env.dir()).unwrap();
     refresh_if_modified(&env.state);
     assert!(
         !env.dir().exists(),
@@ -296,7 +296,7 @@ fn drift_never_reports_or_quarantines_it() {
         "builtin rows are not drift-scanned"
     );
     // and a deleted copy is not reported as a deletion
-    fs::remove_dir_all(env.dir()).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&env.dir()).unwrap();
     assert!(scanner.scan_once().unwrap().is_empty());
 }
 

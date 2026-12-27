@@ -20,6 +20,7 @@ use super::{
 };
 use anyhow::{Context, Result};
 use rusqlite::Connection;
+use scenery_core::fs_retry;
 use scenery_core::state::AppState;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -133,7 +134,7 @@ fn clear_for_rewrite(state: &AppState, dir: &Path) -> Result<()> {
     if meta.file_type().is_symlink() {
         std::fs::remove_file(dir).context("builtin skill: could not unlink the old link")?;
     } else {
-        std::fs::remove_dir_all(dir).context("builtin skill: could not clear the old copy")?;
+        fs_retry::remove_dir_all(dir).context("builtin skill: could not clear the old copy")?;
     }
     Ok(())
 }

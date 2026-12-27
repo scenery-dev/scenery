@@ -56,6 +56,7 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use scenery_core::atomic_file;
 use scenery_core::auth::load_all_tokens;
+use scenery_core::fs_retry;
 use scenery_core::http::AsyncSendTrackedExt;
 use scenery_core::state::AppState;
 use scenery_core::upload_guard::GuardedJsonExt;
@@ -1310,7 +1311,7 @@ fn remove_path_for(marker: &ManagedPathMarker) -> Result<()> {
             // stale marker row points at it.
             ownership::ensure_not_native(&dir)?;
             if dir.exists() {
-                fs::remove_dir_all(&dir)
+                fs_retry::remove_dir_all(&dir)
                     .with_context(|| format!("drift: failed to remove {}", dir.display()))?;
             }
             Ok(())
@@ -1442,9 +1443,9 @@ fn quarantine_item(outcome: &DriftOutcome) -> Result<PathBuf> {
             }
             let dest = dest_root.join(&outcome.slug);
             // Try rename first; fall back to copy+delete on cross-FS.
-            if fs::rename(&src, &dest).is_err() {
+            if fs_retry::rename(&src, &dest).is_err() {
                 copy_dir_recursive(&src, &dest)?;
-                fs::remove_dir_all(&src).ok();
+                fs_retry::remove_dir_all(&src).ok();
             }
             Ok(dest)
         }

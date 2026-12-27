@@ -185,7 +185,7 @@ fn the_other_copy_can_be_the_one_asked_about() {
 fn copies_with_the_same_content_are_refused() {
     let f = fx(RunnerPresence::FreeMode);
     let claude = f.env.home.join(".claude/skills/notes");
-    fs::remove_dir_all(&claude).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&claude).unwrap();
     write(&claude.join("SKILL.md"), &skill_md("shared body"));
     write(&claude.join("same.txt"), "same\n");
     let c = compare(&f.env, CLAUDE);
@@ -197,7 +197,7 @@ fn copies_with_the_same_content_are_refused() {
 #[test]
 fn a_skill_with_no_other_copy_is_refused() {
     let f = fx(RunnerPresence::FreeMode);
-    fs::remove_dir_all(f.env.home.join(".agents/skills/notes")).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&f.env.home.join(".agents/skills/notes")).unwrap();
     let c = compare(&f.env, CLAUDE);
     assert_eq!((c.exit, c.report.result), (2, LocalOutcome::Refused));
 }
@@ -233,7 +233,7 @@ fn a_copy_that_is_a_link_is_compared_by_its_target() {
     let claude = f.env.home.join(".claude/skills/notes");
     let dev = f.env.home.join("dev/notes");
     fs::create_dir_all(dev.parent().unwrap()).unwrap();
-    fs::rename(&claude, &dev).unwrap();
+    scenery_core::fs_retry::rename(&claude, &dev).unwrap();
     std::os::unix::fs::symlink(&dev, &claude).unwrap();
     let c = compare(&f.env, CLAUDE);
     assert_eq!(c.exit, 0, "{}", c.report.message);
@@ -284,7 +284,7 @@ fn a_stray_is_compared_with_the_managed_copy() {
     let f = fx(RunnerPresence::FreeMode);
     let claude = f.env.home.join(".claude/skills/notes");
     let parked = f.env.home.join("parked-notes");
-    fs::rename(&claude, &parked).unwrap();
+    scenery_core::fs_retry::rename(&claude, &parked).unwrap();
     let state = scenery_core::state::AppState::bootstrap_in(f.env.root.clone()).unwrap();
     let shared = f.env.home.join(".agents/skills/notes");
     let r = manage_skill(
@@ -302,7 +302,7 @@ fn a_stray_is_compared_with_the_managed_copy() {
     assert!(shared.join(".scenery-managed.json").exists());
     drop(state);
     fs::remove_file(&claude).unwrap();
-    fs::rename(&parked, &claude).unwrap();
+    scenery_core::fs_retry::rename(&parked, &claude).unwrap();
 
     let tmp = f.env.home.parent().unwrap().to_path_buf();
     let before = snapshot(&tmp);

@@ -403,7 +403,7 @@ async fn deleting_the_stray_copy_releases_the_hold() {
     tick(&mut env, &[&a, &c]).await;
     assert_eq!(held_rows(&env), 2);
 
-    fs::remove_dir_all(&c).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&c).unwrap();
     let m = env.managed_response("adam~notes", "0.1.0", "manage", 1);
     let (s, _) = tick(&mut env, &[&a]).await;
     m.assert();
@@ -425,7 +425,7 @@ async fn a_released_hold_reports_convert_and_ignores_the_stale_echo() {
     tick(&mut env, &[&a, &c]).await;
     assert_eq!(held_rows(&env), 2);
 
-    fs::remove_dir_all(&c).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&c).unwrap();
     let items = env.scan();
     assert_eq!(items.len(), 1);
     assert_eq!(
@@ -712,7 +712,7 @@ async fn deleting_the_canonical_copy_releases_the_hold() {
     tick(&mut env, &[&a, &c]).await;
     assert_eq!(held_rows(&env), 2);
 
-    fs::remove_dir_all(&a).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&a).unwrap();
     let m = env.managed_response("adam~notes", "0.1.0", "manage", 1);
     let (s, _) = tick(&mut env, &[&c]).await;
     m.assert();
@@ -786,7 +786,7 @@ async fn managed_canonical_copy_is_not_held_by_a_stray_copy() {
     // A differing stray copy appears afterwards (replacing Scenery's link).
     let link = env.claude().join("notes");
     if fs::symlink_metadata(&link).is_ok() {
-        let _ = fs::remove_file(&link).or_else(|_| fs::remove_dir_all(&link));
+        let _ = fs::remove_file(&link).or_else(|_| scenery_core::fs_retry::remove_dir_all(&link));
     }
     let c = env.user_skill(&env.claude(), "notes");
     fs::write(
@@ -1629,7 +1629,7 @@ async fn local_holds_are_surfaced_without_any_directive_and_pruned_when_the_skil
     assert_eq!(att[0].reason.as_deref(), Some("secrets_detected"));
 
     // The user removes the skill: the stale row goes away.
-    fs::remove_dir_all(&dir).unwrap();
+    scenery_core::fs_retry::remove_dir_all(&dir).unwrap();
     note_local_holds(&env.state, &[]);
     assert!(attention_list(&env.state).is_empty());
 }
