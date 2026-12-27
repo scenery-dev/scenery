@@ -440,7 +440,7 @@ fn running_exe_is_stale(bin_path: &std::path::Path) -> bool {
     // (see `exe_is_stale`'s doc comment for the full trap). A failed
     // canonicalize (e.g. the symlink target vanished entirely) yields
     // `None`, which `exe_is_stale` also treats conservatively as not stale.
-    let canonical_expected = fs::canonicalize(bin_path)
+    let canonical_expected = scenery_core::path_key::canonical(bin_path)
         .ok()
         .and_then(|p| p.to_str().map(str::to_string));
 

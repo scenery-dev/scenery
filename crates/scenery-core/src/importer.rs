@@ -115,7 +115,12 @@ impl PreparedImport {
         // redirect a write.
         let bundle_dir = BundleDir::open_or_create(&output_dir)?;
         let canon_out = canonical_utf8(&output_dir)?;
-        if canon_out != output_dir || canon_out.parent() != Some(canon_parent.as_path()) {
+        let same_dir =
+            crate::path_key::same_place(canon_out.as_std_path(), output_dir.as_std_path());
+        let parent_ok = canon_out.parent().is_some_and(|p| {
+            crate::path_key::same_place(p.as_std_path(), canon_parent.as_std_path())
+        });
+        if !same_dir || !parent_ok {
             anyhow::bail!(
                 "refusing to scaffold: bundle directory {output_dir} resolves to {canon_out}, \
                  outside {canon_parent}"
@@ -247,7 +252,8 @@ pub fn validate_skill_id(id: &str) -> Result<()> {
 }
 
 fn canonical_utf8(path: &Utf8Path) -> Result<Utf8PathBuf> {
-    let canon = fs::canonicalize(path).with_context(|| format!("failed to resolve {path}"))?;
+    let canon = crate::path_key::canonical(path.as_std_path())
+        .with_context(|| format!("failed to resolve {path}"))?;
     Utf8PathBuf::from_path_buf(canon)
         .map_err(|p| anyhow::anyhow!("path is not UTF-8: {}", p.display()))
 }

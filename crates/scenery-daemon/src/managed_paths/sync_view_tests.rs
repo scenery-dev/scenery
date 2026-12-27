@@ -316,7 +316,7 @@ fn state_synced_from_a_catalog_install() {
     .unwrap();
     assert_eq!(other.state, "not_sent");
     let t = tempfile::tempdir().unwrap();
-    let real = t.path().canonicalize().unwrap();
+    let real = scenery_core::path_key::canonical(t.path()).unwrap();
     let canonical = real.join(".agents/skills/notes");
     std::fs::create_dir_all(&canonical).unwrap();
     std::fs::create_dir_all(real.join(".claude/skills")).unwrap();
@@ -563,7 +563,7 @@ fn an_mcp_marker_is_found_by_its_config_colon_key_path() {
 #[test]
 fn an_attempt_under_the_canonical_path_is_found_from_the_link() {
     let t = tempfile::tempdir().unwrap();
-    let real = t.path().canonicalize().unwrap();
+    let real = scenery_core::path_key::canonical(t.path()).unwrap();
     let shared = real.join("shared/notes");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::create_dir_all(real.join("claude")).unwrap();

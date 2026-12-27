@@ -410,7 +410,7 @@ fn walk_world(
         error_logged: false,
         homes: watch_home()
             .map(|h| {
-                let real = std::fs::canonicalize(&h).unwrap_or_else(|_| h.clone());
+                let real = scenery_core::path_key::canonical(&h).unwrap_or_else(|_| h.clone());
                 vec![h, real]
             })
             .unwrap_or_default(),
@@ -581,8 +581,10 @@ impl Walk {
         // most once per entry.
         let mut real: Option<PathBuf> = None;
         let mut resolve = || {
-            real.get_or_insert_with(|| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
-                .clone()
+            real.get_or_insert_with(|| {
+                scenery_core::path_key::canonical(p).unwrap_or_else(|_| p.to_path_buf())
+            })
+            .clone()
         };
         if linked {
             // Never follow a link up to `/`, the home folder or another
@@ -661,7 +663,12 @@ impl Walk {
     /// (it would drag in the machine), nor onto another filesystem (a second
     /// volume or a network mount). The caller counts a refusal as "changed".
     fn refuses_link(&self, real: &Path) -> bool {
-        self.homes.iter().any(|h| h.starts_with(real))
+        // `Path::starts_with` kept beside the path_key form: `real` may be the
+        // raw path when it could not be resolved, and path_key answers false
+        // for a `..` there, which must never let a link through.
+        self.homes
+            .iter()
+            .any(|h| h.starts_with(real) || scenery_core::path_key::starts_with(h, real))
             || (self.base_dev.is_some() && device_of(real) != self.base_dev)
     }
 
@@ -673,7 +680,8 @@ impl Walk {
             Ok(m) => {
                 self.fold_stat(h, k, &m, true);
                 if m.file_type().is_symlink() {
-                    let real = std::fs::canonicalize(k).unwrap_or_else(|_| k.to_path_buf());
+                    let real =
+                        scenery_core::path_key::canonical(k).unwrap_or_else(|_| k.to_path_buf());
                     if self.refuses_link(&real) {
                         // Unseen content: count as changed on every pass.
                         self.miss(Unseen::RefusedLink);

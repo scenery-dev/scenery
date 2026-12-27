@@ -602,10 +602,10 @@ fn push_skill_leaves_a_pre_pivot_marked_dir_at_claude_path_alone() {
     let claude_is_symlink = claude_skill_dir.is_symlink();
     let canonical_is_real_dir = canonical.is_dir() && !canonical.is_symlink();
     let canonical_md = fs::read(canonical.join("SKILL.md")).ok();
-    let resolves_to_canonical = fs::canonicalize(&claude_skill_dir)
+    let resolves_to_canonical = scenery_core::path_key::canonical(&claude_skill_dir)
         .ok()
-        .zip(fs::canonicalize(&canonical).ok())
-        .map(|(a, b)| a == b)
+        .zip(scenery_core::path_key::canonical(&canonical).ok())
+        .map(|(a, b)| scenery_core::path_key::same_place(&a, &b))
         .unwrap_or(false);
 
     drop(home_override);

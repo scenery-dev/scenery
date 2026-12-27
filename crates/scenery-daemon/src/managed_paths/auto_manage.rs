@@ -1402,8 +1402,8 @@ pub fn release_relinked_collisions(state: &AppState) {
         let in_canonical_root = p.parent().is_some_and(|d| {
             d == agents
                 || matches!(
-                    (std::fs::canonicalize(d), std::fs::canonicalize(&agents)),
-                    (Ok(a), Ok(b)) if a == b
+                    (scenery_core::path_key::canonical(d), scenery_core::path_key::canonical(&agents)),
+                    (Ok(a), Ok(b)) if scenery_core::path_key::same_place(&a, &b)
                 )
         });
         if in_canonical_root {
@@ -1411,8 +1411,8 @@ pub fn release_relinked_collisions(state: &AppState) {
         }
         let canonical = agents.join(&slug);
         let relinked = matches!(
-            (std::fs::canonicalize(p), std::fs::canonicalize(&canonical)),
-            (Ok(a), Ok(b)) if a == b
+            (scenery_core::path_key::canonical(p), scenery_core::path_key::canonical(&canonical)),
+            (Ok(a), Ok(b)) if scenery_core::path_key::same_place(&a, &b)
         );
         if relinked {
             info!(

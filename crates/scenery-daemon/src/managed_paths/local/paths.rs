@@ -40,7 +40,11 @@ pub(super) fn mask(home: &Path, text: &str) -> String {
 /// Do `a` and `b` name the same directory (as written, or canonicalized)?
 /// Read-only.
 pub(super) fn same_path(a: &Path, b: &Path) -> bool {
-    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    a == b
+        || matches!(
+            (scenery_core::path_key::canonical(a), scenery_core::path_key::canonical(b)),
+            (Ok(x), Ok(y)) if scenery_core::path_key::same_place(&x, &y)
+        )
 }
 
 /// Is anything at `p` (a symlink counts, and is not followed)? Read-only.
@@ -80,13 +84,16 @@ pub(super) fn in_managed_folder(home: &Path, slug: &str, path: &Path) -> bool {
     if path.file_name().and_then(|n| n.to_str()) != Some(slug) {
         return false;
     }
-    let Some(parent) = path.parent().and_then(|p| fs::canonicalize(p).ok()) else {
+    let Some(parent) = path
+        .parent()
+        .and_then(|p| scenery_core::path_key::canonical(p).ok())
+    else {
         return false;
     };
     managed_roots(home)
         .iter()
-        .filter_map(|r| fs::canonicalize(r).ok())
-        .any(|r| r == parent)
+        .filter_map(|r| scenery_core::path_key::canonical(r).ok())
+        .any(|r| scenery_core::path_key::same_place(&r, &parent))
 }
 
 /// Canonicalize the deepest existing ancestor of `p` and append the rest.
@@ -94,7 +101,7 @@ fn canon_existing(p: &Path) -> Option<PathBuf> {
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     let mut cur = p.to_path_buf();
     loop {
-        if let Ok(c) = fs::canonicalize(&cur) {
+        if let Ok(c) = scenery_core::path_key::canonical(&cur) {
             let mut out = c;
             for r in rest.iter().rev() {
                 out.push(r);
@@ -124,7 +131,7 @@ pub(super) fn recorded_original_ok(home: &Path, slug: &str, path: &Path) -> bool
     managed_roots(home)
         .iter()
         .filter_map(|r| canon_existing(r))
-        .any(|r| r == parent)
+        .any(|r| scenery_core::path_key::same_place(&r, &parent))
 }
 
 /// Is `p` (no `..`, absolute) inside `root`, both compared with their
@@ -133,7 +140,7 @@ pub(super) fn inside(root: &Path, p: &Path) -> bool {
     plain_absolute(p)
         && p.starts_with(root)
         && match (canon_existing(root), p.parent().and_then(canon_existing)) {
-            (Some(r), Some(pp)) => pp.starts_with(r),
+            (Some(r), Some(pp)) => scenery_core::path_key::starts_with(&pp, &r),
             _ => false,
         }
 }

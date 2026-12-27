@@ -217,8 +217,11 @@ pub(crate) fn source_is_canonical_dest(slug: &str, source_path: &Path) -> bool {
     if source_path == dest {
         return true;
     }
-    match (fs::canonicalize(source_path), fs::canonicalize(&dest)) {
-        (Ok(a), Ok(b)) => a == b,
+    match (
+        scenery_core::path_key::canonical(source_path),
+        scenery_core::path_key::canonical(&dest),
+    ) {
+        (Ok(a), Ok(b)) => scenery_core::path_key::same_place(&a, &b),
         _ => false,
     }
 }

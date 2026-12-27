@@ -498,10 +498,10 @@ pub fn drop_legacy_row(conn: &Connection, row_path: &str, skill_dir: &Path, scan
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(true);
     let inside_root = match (
-        std::fs::canonicalize(skill_dir),
-        std::fs::canonicalize(scanned_root),
+        scenery_core::path_key::canonical(skill_dir),
+        scenery_core::path_key::canonical(scanned_root),
     ) {
-        (Ok(d), Ok(r)) => d.starts_with(r),
+        (Ok(d), Ok(r)) => scenery_core::path_key::starts_with(&d, &r),
         _ => false,
     };
     if is_symlink || !inside_root {
@@ -584,7 +584,7 @@ impl MarkerIndex {
         let mut by_canonical = std::collections::HashMap::new();
         for (i, r) in rows.iter().enumerate() {
             by_raw.entry(r.path.clone()).or_insert(i);
-            if let Ok(c) = std::fs::canonicalize(&r.path) {
+            if let Ok(c) = scenery_core::path_key::canonical(Path::new(&r.path)) {
                 by_canonical.entry(c).or_insert(i);
             }
         }
@@ -667,12 +667,12 @@ impl MarkerIndex {
                 .map(|m| m.file_type().is_dir())
                 .unwrap_or(false);
         let (Some(parent), Some(name), true) = (dir.parent(), dir.file_name(), plain_dir) else {
-            return std::fs::canonicalize(dir).ok();
+            return scenery_core::path_key::canonical(dir).ok();
         };
         let mut memo = self.parents.lock().unwrap_or_else(|e| e.into_inner());
         let canon_parent = memo
             .entry(parent.to_path_buf())
-            .or_insert_with(|| std::fs::canonicalize(parent).ok())
+            .or_insert_with(|| scenery_core::path_key::canonical(parent).ok())
             .clone()?;
         Some(canon_parent.join(name))
     }

@@ -156,6 +156,8 @@ pub fn stored(p: &Path) -> String {
 }
 
 /// `fs::canonicalize` then `normalize` (Unix: exactly `fs::canonicalize`).
+// The one sanctioned call: every other site goes through here.
+#[allow(clippy::disallowed_methods)]
 pub fn canonical(p: &Path) -> std::io::Result<PathBuf> {
     Ok(normalize(&std::fs::canonicalize(p)?))
 }

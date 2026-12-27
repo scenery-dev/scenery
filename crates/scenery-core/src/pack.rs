@@ -108,7 +108,7 @@ pub fn append_skill_tree_with<W: std::io::Write>(
     dir: &Path,
     refuse_links: bool,
 ) -> Result<()> {
-    let root = std::fs::canonicalize(dir)
+    let root = crate::path_key::canonical(dir)
         .with_context(|| format!("failed to resolve skill directory: {}", dir.display()))?;
     // Never read through a link: a skill containing `creds -> ~/.aws` must not
     // upload those files. Links are archived as links (and only if they stay
@@ -203,8 +203,8 @@ fn pack_walk<W: std::io::Write>(
                     format!("contains a symbolic link ({})", target.display()),
                 ));
             }
-            let inside = match std::fs::canonicalize(&abs) {
-                Ok(resolved) => resolved.starts_with(root),
+            let inside = match crate::path_key::canonical(&abs) {
+                Ok(resolved) => crate::path_key::starts_with(&resolved, root),
                 // Dangling or looping: judge the link text alone.
                 Err(_) => lexical_target_inside(rel, &target),
             };

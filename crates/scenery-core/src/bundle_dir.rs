@@ -262,7 +262,8 @@ mod tests {
 
     fn tmp() -> (tempfile::TempDir, camino::Utf8PathBuf) {
         let d = tempfile::tempdir().unwrap();
-        let p = camino::Utf8PathBuf::from_path_buf(d.path().canonicalize().unwrap()).unwrap();
+        let p = camino::Utf8PathBuf::from_path_buf(crate::path_key::canonical(d.path()).unwrap())
+            .unwrap();
         (d, p)
     }
 

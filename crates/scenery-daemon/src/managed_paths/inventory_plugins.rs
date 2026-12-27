@@ -72,7 +72,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
     let real = p
         .dir
         .filter(|d| d.is_absolute())
-        .map(|d| fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()));
+        .map(|d| scenery_core::path_key::canonical(d).unwrap_or_else(|_| d.to_path_buf()));
     let (check, content_hash): (CheckResult, Option<String>) = match real {
         Some(real) if !p.unchecked && real.is_dir() => (
             check_tree(&real),

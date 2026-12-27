@@ -190,8 +190,10 @@ impl ScanFacts {
                 .ancestors()
                 .any(|a| fs::symlink_metadata(a.join(".git")).is_ok())
         };
-        let resolved = fs::canonicalize(parent).ok();
-        let elsewhere = resolved.as_deref().is_some_and(|r| r != parent);
+        let resolved = scenery_core::path_key::canonical(parent).ok();
+        let elsewhere = resolved
+            .as_deref()
+            .is_some_and(|r| !scenery_core::path_key::same_place(r, parent));
         let f = ParentFacts {
             git_above: has_git(parent),
             git_above_resolved: elsewhere && resolved.as_deref().is_some_and(has_git),
@@ -433,8 +435,8 @@ pub fn in_git_work_tree(dir: &Path) -> bool {
     if has_git(dir) {
         return true;
     }
-    match fs::canonicalize(dir) {
-        Ok(resolved) if resolved != dir => has_git(&resolved),
+    match scenery_core::path_key::canonical(dir) {
+        Ok(resolved) if !scenery_core::path_key::same_place(&resolved, dir) => has_git(&resolved),
         _ => false,
     }
 }
@@ -632,14 +634,14 @@ fn slug_collision(dir: &Path, slug: &str, ctx: &ClassifyContext) -> Option<Strin
     let own = if candidates.is_empty() {
         None
     } else {
-        fs::canonicalize(dir).ok()
+        scenery_core::path_key::canonical(dir).ok()
     };
     for other in candidates {
         if other == dir {
             continue;
         }
-        let same = match (&own, fs::canonicalize(other).ok()) {
-            (Some(a), Some(b)) => *a == b,
+        let same = match (&own, scenery_core::path_key::canonical(other).ok()) {
+            (Some(a), Some(b)) => scenery_core::path_key::same_place(a, &b),
             _ => false,
         };
         if !same {

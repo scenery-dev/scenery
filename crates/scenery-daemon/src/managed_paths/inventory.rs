@@ -560,7 +560,7 @@ pub(super) fn skill_dirs(root: &Path) -> Vec<(PathBuf, PathBuf, String)> {
             continue;
         }
         // `canonicalize` fails on a dangling link or a loop.
-        let Ok(real) = std::fs::canonicalize(&link) else {
+        let Ok(real) = scenery_core::path_key::canonical(&link) else {
             continue;
         };
         // Any `SKILL.md` entry counts, a FIFO or a link to a device too: such

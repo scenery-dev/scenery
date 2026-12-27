@@ -630,11 +630,14 @@ pub fn extra_roots() -> Vec<PathBuf> {
     // same folder are skipped by `scan_root`'s real-dirs-only mode. Left out
     // when the folder is itself a link to another root (no double scan).
     if let Some(claude) = super::paths::claude_skills_link_dir() {
-        let same_as_other = fs::canonicalize(&claude).ok().is_some_and(|c| {
-            roots
-                .iter()
-                .any(|r| fs::canonicalize(r).ok().as_ref() == Some(&c))
-        });
+        let same_as_other = scenery_core::path_key::canonical(&claude)
+            .ok()
+            .is_some_and(|c| {
+                roots.iter().any(|r| {
+                    scenery_core::path_key::canonical(r)
+                        .is_ok_and(|rc| scenery_core::path_key::same_place(&rc, &c))
+                })
+            });
         if !same_as_other {
             roots.push(claude);
         }
@@ -705,12 +708,12 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
                     // folder: not a second item.
                     if link_root
                         && fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
-                        && fs::canonicalize(path).is_ok_and(|c| seen.contains(&c))
+                        && scenery_core::path_key::canonical(path).is_ok_and(|c| seen.contains(&c))
                     {
                         debug!(slug = %item.slug, "discoveries: link to a folder already scanned — skipping");
                         continue;
                     }
-                    if let Ok(c) = fs::canonicalize(path) {
+                    if let Ok(c) = scenery_core::path_key::canonical(path) {
                         seen.insert(c);
                     }
                     if is_free_mode_path(&free_mode, path) {
@@ -932,7 +935,7 @@ fn free_mode_skill_paths(conn: &Connection) -> std::collections::HashSet<PathBuf
         if canonical.as_deref().map(Path::new) != Some(expected.as_path()) {
             continue;
         }
-        if let Ok(c) = fs::canonicalize(&expected) {
+        if let Ok(c) = scenery_core::path_key::canonical(&expected) {
             out.insert(c);
         }
         out.insert(expected);
@@ -942,7 +945,7 @@ fn free_mode_skill_paths(conn: &Connection) -> std::collections::HashSet<PathBuf
     // are the plugin's, never a skill to discover or adopt.
     if let Some(home) = agents.parent().and_then(Path::parent) {
         for (path, _) in super::local::market_owned_paths(conn, home) {
-            if let Ok(c) = fs::canonicalize(&path) {
+            if let Ok(c) = scenery_core::path_key::canonical(&path) {
                 out.insert(c);
             }
             out.insert(path);
@@ -955,7 +958,7 @@ fn free_mode_skill_paths(conn: &Connection) -> std::collections::HashSet<PathBuf
 fn is_free_mode_path(free_mode: &std::collections::HashSet<PathBuf>, path: &Path) -> bool {
     !free_mode.is_empty()
         && (free_mode.contains(path)
-            || fs::canonicalize(path).is_ok_and(|c| free_mode.contains(&c)))
+            || scenery_core::path_key::canonical(path).is_ok_and(|c| free_mode.contains(&c)))
 }
 
 /// The skill marker rows, indexed once per scan. A DB error yields an empty

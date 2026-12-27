@@ -2534,7 +2534,7 @@ fn item_of<'a>(inv: &'a Value, id: &str) -> &'a Value {
 #[test]
 fn app_fixtures_match_the_runner() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp_path = tmp.path().canonicalize().unwrap();
+    let tmp_path = scenery_core::path_key::canonical(tmp.path()).unwrap();
     // `status` and `daemon uninstall` read the real pkg plist and MDM
     // managed-preferences paths; the fixtures describe a Mac with neither. On
     // a Mac with one, those fixtures are skipped (the rest still runs).

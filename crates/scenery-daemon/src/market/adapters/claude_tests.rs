@@ -497,7 +497,7 @@ fn write_proof_plugins() {
     );
     let tmp = std::env::temp_dir();
     let ok = [
-        tmp.canonicalize().unwrap_or(tmp),
+        scenery_core::path_key::canonical(&tmp).unwrap_or(tmp),
         PathBuf::from("/tmp"),
         PathBuf::from("/private/tmp"),
         PathBuf::from("/private/var/folders"),

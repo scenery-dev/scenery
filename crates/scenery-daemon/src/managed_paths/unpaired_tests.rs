@@ -43,7 +43,7 @@ impl Env {
         fs::create_dir_all(&home).unwrap();
         if data_under_home {
             // /var is a symlink to /private/var on macOS; a real home is not.
-            home = fs::canonicalize(&home).unwrap();
+            home = scenery_core::path_key::canonical(&home).unwrap();
         }
         let prev_killswitch = std::env::var_os("SCENERY_DISABLE_FILESYSTEM_RECONCILER");
         let prev_extra_roots = std::env::var_os("SCENERY_EXTRA_SKILL_ROOTS");

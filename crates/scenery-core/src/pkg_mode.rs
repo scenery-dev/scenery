@@ -24,7 +24,7 @@ pub fn is_pkg_managed() -> bool {
     {
         let exe = std::env::current_exe()
             .ok()
-            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| crate::path_key::canonical(&p).ok())
             .unwrap_or_default();
         is_pkg_managed_at(&exe, Path::new(SYSTEM_PLIST_PATH).exists())
     }

@@ -450,6 +450,10 @@ mod win {
         let named = crate::reparse::verbatim_path(&target)?;
         let named: Vec<u16> = named.as_os_str().encode_wide().collect();
         super::drive_rest(&named).ok_or_else(not_local)?;
+        // The verbatim `\\?\X:\` form is what the drive check reads (a share
+        // shows as `\\?\UNC\..`); path_key::canonical would strip it. No
+        // comparison is made with it.
+        #[allow(clippy::disallowed_methods)]
         let vt = std::fs::canonicalize(&target)?;
         let wide: Vec<u16> = vt.as_os_str().encode_wide().collect();
         let rest = super::drive_rest(&wide).ok_or_else(not_local)?;

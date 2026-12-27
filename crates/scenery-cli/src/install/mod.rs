@@ -374,7 +374,10 @@ fn check_home_not_overridden() -> Result<()> {
     // doesn't exist (the Homebrew sandbox case, or just a typo) must still
     // be compared, not silently ignored because canonicalize() errored.
     let canonical = match (&env_home, &passwd_home) {
-        (Some(e), Some(p)) => match (std::fs::canonicalize(e), std::fs::canonicalize(p)) {
+        (Some(e), Some(p)) => match (
+            scenery_core::path_key::canonical(std::path::Path::new(e)),
+            scenery_core::path_key::canonical(std::path::Path::new(p)),
+        ) {
             (Ok(e), Ok(p)) => Some((
                 e.to_string_lossy().into_owned(),
                 p.to_string_lossy().into_owned(),

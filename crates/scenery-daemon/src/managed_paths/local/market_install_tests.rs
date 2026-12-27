@@ -86,10 +86,10 @@ fn install_writes_managed_layout() {
         .unwrap()
         .file_type()
         .is_symlink());
-    assert_eq!(
-        fs::canonicalize(&link).unwrap(),
-        fs::canonicalize(&agents).unwrap()
-    );
+    assert!(scenery_core::path_key::same_place(
+        &scenery_core::path_key::canonical(&link).unwrap(),
+        &scenery_core::path_key::canonical(&agents).unwrap()
+    ));
     assert_eq!(row_origin(&env, &agents).as_deref(), Some("local_managed"));
     let row = row(&env, "notes").unwrap();
     assert_eq!(row.state, "managed");

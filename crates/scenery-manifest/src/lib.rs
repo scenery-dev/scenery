@@ -308,6 +308,10 @@ pub enum BundlePathError {
 /// 2. Canonical: the joined path is canonicalized, resolving symlinks, and
 ///    must still sit under the canonical root. This defeats symlinks inside
 ///    the bundle that point out of it.
+// scenery-manifest sits below scenery-core and cannot use path_key; both
+// sides of each comparison here come from std canonicalize on the same
+// platform (same prefix, on-disk case), and the result is only opened.
+#[allow(clippy::disallowed_methods)]
 pub fn resolve_bundle_file(root: &Utf8Path, rel: &str) -> Result<Utf8PathBuf, BundlePathError> {
     let canonical_root = root.canonicalize_utf8()?;
     let joined = canonical_root.join(rel);

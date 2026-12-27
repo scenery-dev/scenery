@@ -1058,10 +1058,10 @@ fn mixed_keep_the_managed_copy_sets_the_stray_aside() {
     // back at its path, so Claude Code loads the copy the user kept.
     let link = fs::symlink_metadata(&m.stray).expect("the Claude Code link is back");
     assert!(link.file_type().is_symlink());
-    assert_eq!(
-        fs::canonicalize(&m.stray).unwrap(),
-        fs::canonicalize(&m.canonical).unwrap()
-    );
+    assert!(scenery_core::path_key::same_place(
+        &scenery_core::path_key::canonical(&m.stray).unwrap(),
+        &scenery_core::path_key::canonical(&m.canonical).unwrap()
+    ));
     let aside = journal(&f)
         .into_iter()
         .rfind(|e| e.detail.get("reason").and_then(|v| v.as_str()) == Some("sync_choose"))

@@ -197,7 +197,10 @@ async fn use_makes_the_stray_the_synced_content_and_keeps_both_backups() {
         "still Scenery's copy"
     );
     assert!(fs::symlink_metadata(&s).unwrap().file_type().is_symlink());
-    assert_eq!(fs::canonicalize(&s).unwrap(), fs::canonicalize(&c).unwrap());
+    assert!(scenery_core::path_key::same_place(
+        &scenery_core::path_key::canonical(&s).unwrap(),
+        &scenery_core::path_key::canonical(&c).unwrap()
+    ));
     assert_eq!(out.relink, Relink::Made);
     assert!(out.stray_removed && !out.had_unsynced_edits);
     assert_eq!(tree(out.backup_canonical.as_std_path()), c_before);

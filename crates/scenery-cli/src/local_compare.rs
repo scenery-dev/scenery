@@ -118,7 +118,7 @@ pub(crate) fn compare(env: &LocalEnv, id: &str) -> Compared {
     }
     let dir = |i: &InventoryItem| {
         let p = unmask(&i.path, &env.home);
-        std::fs::canonicalize(&p).unwrap_or(p)
+        scenery_core::path_key::canonical(&p).unwrap_or(p)
     };
     let others_in: Vec<Other> = others
         .iter()

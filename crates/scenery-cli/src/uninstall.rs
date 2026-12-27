@@ -910,8 +910,8 @@ fn is_protected(report: &RestoreReport, path: &Path) -> bool {
     report.unsaved_edits.iter().any(|p| {
         p == path
             || matches!(
-                (std::fs::canonicalize(p), std::fs::canonicalize(path)),
-                (Ok(a), Ok(b)) if a == b
+                (scenery_core::path_key::canonical(p), scenery_core::path_key::canonical(path)),
+                (Ok(a), Ok(b)) if scenery_core::path_key::same_place(&a, &b)
             )
     })
 }
@@ -1511,16 +1511,17 @@ fn managed_push_at<'a>(entries: &'a [JournalEntry], target: &str) -> Option<&'a 
 fn is_link_to_managed_copy(entries: &[JournalEntry], link: &Path) -> bool {
     use scenery_core::restore_journal::JournalSource;
     let literal = std::fs::read_link(link).ok();
-    let resolved = std::fs::canonicalize(link).ok();
+    let resolved = scenery_core::path_key::canonical(link).ok();
     entries
         .iter()
         .filter(|e| e.source == JournalSource::Managed && e.op == JournalOp::ArtifactPush)
         .any(|e| {
             let t = Path::new(&e.target_path);
             literal.as_deref() == Some(t)
-                || resolved
-                    .as_ref()
-                    .is_some_and(|r| std::fs::canonicalize(t).ok().as_ref() == Some(r))
+                || resolved.as_ref().is_some_and(|r| {
+                    scenery_core::path_key::canonical(t)
+                        .is_ok_and(|c| scenery_core::path_key::same_place(&c, r))
+                })
         })
 }
 
@@ -2027,7 +2028,7 @@ fn report_folder(opts: &UninstallOpts) -> PathBuf {
 fn remove_client_links_to(dir: &Path) {
     let Some(home) = dirs_home() else { return };
     let Some(name) = dir.file_name() else { return };
-    let Ok(canon) = std::fs::canonicalize(dir) else {
+    let Ok(canon) = scenery_core::path_key::canonical(dir) else {
         return;
     };
     for base in [
@@ -2036,9 +2037,8 @@ fn remove_client_links_to(dir: &Path) {
     ] {
         let link = base.join(name);
         if link.is_symlink()
-            && std::fs::canonicalize(&link)
-                .map(|p| p == canon)
-                .unwrap_or(false)
+            && scenery_core::path_key::canonical(&link)
+                .is_ok_and(|p| scenery_core::path_key::same_place(&p, &canon))
         {
             let _ = scenery_core::links::remove_link(&link);
         }

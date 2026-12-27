@@ -269,6 +269,7 @@ fn starts_with_is_by_component() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // checks `canonical` against std itself
 fn canonical_resolves_an_existing_folder() {
     let t = tempfile::tempdir().unwrap();
     let sub = t.path().join("x");

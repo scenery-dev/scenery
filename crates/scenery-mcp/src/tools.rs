@@ -666,7 +666,7 @@ fn has_native_copy(conn: &Connection, dir: &Path) -> bool {
     if recorded {
         return true;
     }
-    let Ok(canonical) = std::fs::canonicalize(dir) else {
+    let Ok(canonical) = scenery_core::path_key::canonical(dir) else {
         return false;
     };
     let Ok(mut stmt) = conn.prepare("SELECT path FROM managed_path_markers WHERE kind = 'skill'")
@@ -677,9 +677,10 @@ fn has_native_copy(conn: &Connection, dir: &Path) -> bool {
         return false;
     };
     let paths: Vec<String> = rows.flatten().collect();
-    paths
-        .iter()
-        .any(|path| std::fs::canonicalize(path).is_ok_and(|p| p == canonical))
+    paths.iter().any(|path| {
+        scenery_core::path_key::canonical(Path::new(path))
+            .is_ok_and(|p| scenery_core::path_key::same_place(&p, &canonical))
+    })
 }
 
 /// Convert a single installed skill into an MCP tool definition.

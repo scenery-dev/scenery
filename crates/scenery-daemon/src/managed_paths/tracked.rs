@@ -195,8 +195,11 @@ pub fn client_roots() -> Vec<PathBuf> {
 }
 
 fn resolves_to(entry: &Path, canonical_target: Option<&Path>) -> bool {
-    match (fs::canonicalize(entry).ok(), canonical_target) {
-        (Some(a), Some(b)) => a == b,
+    match (
+        scenery_core::path_key::canonical(entry).ok(),
+        canonical_target,
+    ) {
+        (Some(a), Some(b)) => scenery_core::path_key::same_place(&a, b),
         _ => false,
     }
 }
@@ -220,7 +223,7 @@ impl NeutralizeReport {
 /// over an already neutralized skill changes nothing. See the module docs.
 pub fn neutralize(state: &AppState, row: &TrackedRow, reason: &str) -> Result<NeutralizeReport> {
     let tracked_path = Path::new(&row.path);
-    let tracked_canon = fs::canonicalize(tracked_path).ok();
+    let tracked_canon = scenery_core::path_key::canonical(tracked_path).ok();
     let folded = fold_slug(&row.slug);
     let journal = RestoreJournal::for_state(state);
     let conn = open(state)?;

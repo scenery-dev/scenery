@@ -945,10 +945,14 @@ fn check_claude_path(
     out: &mut Out,
 ) -> Option<bool> {
     let parents_same = match (
-        claude_link.parent().and_then(|p| fs::canonicalize(p).ok()),
-        canonical.parent().and_then(|p| fs::canonicalize(p).ok()),
+        claude_link
+            .parent()
+            .and_then(|p| scenery_core::path_key::canonical(p).ok()),
+        canonical
+            .parent()
+            .and_then(|p| scenery_core::path_key::canonical(p).ok()),
     ) {
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => scenery_core::path_key::same_place(&a, &b),
         _ => false,
     };
     let mut link_already_ok = parents_same;

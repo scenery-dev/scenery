@@ -310,10 +310,14 @@ pub(super) enum LinkStatus {
 /// Read-only.
 pub(super) fn link_status(canonical: &Path, claude_link: &Path) -> LinkStatus {
     let parents_same = match (
-        claude_link.parent().and_then(|p| fs::canonicalize(p).ok()),
-        canonical.parent().and_then(|p| fs::canonicalize(p).ok()),
+        claude_link
+            .parent()
+            .and_then(|p| scenery_core::path_key::canonical(p).ok()),
+        canonical
+            .parent()
+            .and_then(|p| scenery_core::path_key::canonical(p).ok()),
     ) {
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => scenery_core::path_key::same_place(&a, &b),
         _ => false,
     };
     if parents_same {

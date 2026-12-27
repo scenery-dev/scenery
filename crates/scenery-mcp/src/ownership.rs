@@ -287,17 +287,17 @@ pub(crate) fn runner_binary_matches(command: &Path, exe: &Path) -> bool {
     if !command.is_absolute() {
         return false;
     }
-    let Ok(target) = std::fs::canonicalize(command) else {
+    let Ok(target) = canonical(command) else {
         return false;
     };
     let exe = resolve_running_exe(exe);
-    if exe == target {
+    if same_place(&exe, &target) {
         return true;
     }
     let Some(cellar) = scenery_cellar_of(&exe) else {
         return false;
     };
-    scenery_cellar_of(&target).as_deref() == Some(cellar.as_path())
+    scenery_cellar_of(&target).is_some_and(|c| same_place(&c, &cellar))
         && target.file_name() == Some(std::ffi::OsStr::new(crate::setup::MCP_COMMAND))
 }
 
@@ -308,7 +308,7 @@ pub(crate) fn runner_binary_matches(command: &Path, exe: &Path) -> bool {
 fn resolve_running_exe(exe: &Path) -> PathBuf {
     let raw = exe.to_string_lossy();
     let exe = PathBuf::from(raw.strip_suffix(" (deleted)").unwrap_or(&raw));
-    if let Ok(p) = std::fs::canonicalize(&exe) {
+    if let Ok(p) = canonical(&exe) {
         return p;
     }
     let mut rest = Vec::new();
@@ -317,12 +317,36 @@ fn resolve_running_exe(exe: &Path) -> PathBuf {
         if let Some(name) = base.file_name() {
             rest.push(name.to_os_string());
         }
-        if let Ok(p) = std::fs::canonicalize(parent) {
+        if let Ok(p) = canonical(parent) {
             return rest.iter().rev().fold(p, |acc, n| acc.join(n));
         }
         base = parent;
     }
     exe
+}
+
+/// `scenery_core::path_key::canonical` in the daemon build. The shim build
+/// has no scenery-core; there both sides of every comparison come from std
+/// `canonicalize` on the same platform, so they compare with `==`.
+#[cfg(feature = "daemon")]
+fn canonical(p: &Path) -> std::io::Result<PathBuf> {
+    scenery_core::path_key::canonical(p)
+}
+
+#[cfg(not(feature = "daemon"))]
+#[allow(clippy::disallowed_methods)] // no scenery-core in the shim build (see above)
+fn canonical(p: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(p)
+}
+
+#[cfg(feature = "daemon")]
+fn same_place(a: &Path, b: &Path) -> bool {
+    scenery_core::path_key::same_place(a, b)
+}
+
+#[cfg(not(feature = "daemon"))]
+fn same_place(a: &Path, b: &Path) -> bool {
+    a == b
 }
 
 /// `<prefix>/Cellar/scenery` when `path` is inside

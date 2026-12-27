@@ -325,25 +325,33 @@ fn confine_to_skill_roots(p: &Path) -> Result<PathBuf, String> {
             p.display()
         )
     };
-    let canon =
-        std::fs::canonicalize(p).map_err(|_| format!("'{}' is not a folder.", p.display()))?;
+    let canon = scenery_core::path_key::canonical(p)
+        .map_err(|_| format!("'{}' is not a folder.", p.display()))?;
     if !canon.is_dir() {
         return Err(format!("'{}' is not a folder.", p.display()));
     }
     let roots = [agents_skills_dir(), claude_skills_dir()];
     for root in roots.into_iter().flatten() {
-        let Ok(root_canon) = std::fs::canonicalize(&root) else {
+        let Ok(root_canon) = scenery_core::path_key::canonical(&root) else {
             continue;
         };
-        if canon.parent() == Some(root_canon.as_path()) {
+        if let Some(name) = name_directly_under(&canon, &root_canon) {
             // Hand back the logical `<root>/<slug>`: the marker rows are keyed
             // by that spelling, not by the canonical one.
-            if let Some(name) = canon.file_name() {
-                return Ok(root.join(name));
-            }
+            return Ok(root.join(name));
         }
     }
     Err(not_allowed())
+}
+
+/// The folder name of `canon` when it sits directly under `root_canon`
+/// (both canonical; Windows compares names without case).
+fn name_directly_under<'a>(canon: &'a Path, root_canon: &Path) -> Option<&'a std::ffi::OsStr> {
+    let parent = canon.parent()?;
+    if !scenery_core::path_key::same_place(parent, root_canon) {
+        return None;
+    }
+    canon.file_name()
 }
 
 /// `(slug, dir)` from `name` (under `~/.agents/skills`) or `path`.
@@ -913,5 +921,23 @@ mod windows_hold_tests {
             );
         }
         assert!(!home.path().join(".agents").exists());
+    }
+
+    // Pure helper only: the tool itself stays held (see above). Kept here
+    // rather than in `authoring_tools_tests.rs`, which compiles on Unix only.
+    #[test]
+    fn authoring_path_check_accepts_a_differently_cased_home() {
+        let canon = Path::new(r"c:\users\robin\.agents\skills\x");
+        let root = Path::new(r"C:\Users\Robin\.agents\skills");
+        assert_eq!(
+            name_directly_under(canon, root),
+            Some(std::ffi::OsStr::new("x"))
+        );
+        // Still whole components, and still directly under the root.
+        let sibling = Path::new(r"C:\Users\Robin2\.agents\skills\x");
+        assert_eq!(name_directly_under(sibling, root), None);
+        let deeper = Path::new(r"C:\Users\Robin\.agents\skills\x\y");
+        assert_eq!(name_directly_under(deeper, root), None);
+        assert_eq!(name_directly_under(root, root), None);
     }
 }

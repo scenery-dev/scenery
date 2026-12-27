@@ -711,6 +711,23 @@ fn a_successful_upload_moves_the_recorded_tree_hash_forward() {
 }
 
 #[test]
+fn the_path_check_helper_compares_whole_names_exactly_on_unix() {
+    let root = Path::new("/home/robin/.agents/skills");
+    assert_eq!(
+        name_directly_under(Path::new("/home/robin/.agents/skills/x"), root),
+        Some(std::ffi::OsStr::new("x"))
+    );
+    for p in [
+        "/home/Robin/.agents/skills/x",
+        "/home/robin2/.agents/skills/x",
+        "/home/robin/.agents/skills/x/y",
+        "/home/robin/.agents/skills",
+    ] {
+        assert_eq!(name_directly_under(Path::new(p), root), None, "{p}");
+    }
+}
+
+#[test]
 fn path_must_be_a_skill_folder_under_the_skill_roots() {
     let env = Env::new();
     env.own_skill("notes", "body");

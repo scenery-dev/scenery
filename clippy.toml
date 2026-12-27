@@ -6,4 +6,7 @@ disallowed-methods = [
   { path = "std::os::unix::fs::symlink", reason = "use scenery_core::links", allow-invalid = true },
   { path = "std::os::windows::fs::symlink_dir", reason = "use scenery_core::links", allow-invalid = true },
   { path = "std::os::windows::fs::symlink_file", reason = "use scenery_core::links", allow-invalid = true },
+  { path = "std::fs::canonicalize", reason = "use scenery_core::path_key::canonical; compare with same_place or starts_with" },
+  { path = "std::path::Path::canonicalize", reason = "use scenery_core::path_key::canonical; compare with same_place or starts_with" },
+  { path = "camino::Utf8Path::canonicalize_utf8", reason = "use scenery_core::path_key::canonical; compare with same_place or starts_with" },
 ]

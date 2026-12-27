@@ -227,8 +227,11 @@ fn cache_path_ok(home: &Path, marketplace: &str, name: &str, p: &Path) -> bool {
     if !plain_absolute(p) || !p.starts_with(&want) || !inside(&cache_root(home), p) {
         return false;
     }
-    match (fs::canonicalize(&want), fs::canonicalize(p)) {
-        (Ok(w), Ok(c)) => c.starts_with(w),
+    match (
+        scenery_core::path_key::canonical(&want),
+        scenery_core::path_key::canonical(p),
+    ) {
+        (Ok(w), Ok(c)) => scenery_core::path_key::starts_with(&c, &w),
         // A path that does not exist (yet): its parent was checked by `inside`.
         (Ok(_), Err(_)) => !exists_no_follow(p),
         (Err(_), _) => !exists_no_follow(p),

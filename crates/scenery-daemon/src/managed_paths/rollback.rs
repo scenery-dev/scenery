@@ -470,10 +470,10 @@ fn restore_item(
         // managed skills. Anything else is a link we do not own, and deleting
         // whatever it happens to point at would be unbounded.
         let canonical = home.join(".agents").join("skills").join(slug);
-        let points_at_canonical = fs::canonicalize(original_path)
+        let points_at_canonical = scenery_core::path_key::canonical(original_path)
             .ok()
-            .zip(fs::canonicalize(&canonical).ok())
-            .map(|(a, b)| a == b)
+            .zip(scenery_core::path_key::canonical(&canonical).ok())
+            .map(|(a, b)| scenery_core::path_key::same_place(&a, &b))
             .unwrap_or(false);
 
         if points_at_canonical {

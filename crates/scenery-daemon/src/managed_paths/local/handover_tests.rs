@@ -505,10 +505,10 @@ async fn hands_over_without_touching_files() {
         .unwrap()
         .file_type()
         .is_symlink());
-    assert_eq!(
-        fs::canonicalize(&link).unwrap(),
-        fs::canonicalize(&canonical).unwrap()
-    );
+    assert!(scenery_core::path_key::same_place(
+        &scenery_core::path_key::canonical(&link).unwrap(),
+        &scenery_core::path_key::canonical(&canonical).unwrap()
+    ));
     let active: String = env
         .conn()
         .query_row(

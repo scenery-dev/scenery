@@ -117,7 +117,7 @@ fn install_with_mode(
 /// pointing at the canonical (absolute) path of `source`. A real folder
 /// already there is Scenery's own copy of that version and is removed first.
 fn symlink_version_dir(source: &Utf8Path, version_dir: &Utf8Path) -> Result<()> {
-    let abs_source = std::fs::canonicalize(source)
+    let abs_source = crate::path_key::canonical(source.as_std_path())
         .with_context(|| format!("failed to canonicalize source path {source}"))?;
     if crate::reparse::classify(version_dir.as_std_path())? == crate::reparse::Entry::Dir {
         crate::fs_retry::remove_dir_all(version_dir.as_std_path())
