@@ -1,13 +1,13 @@
 //! `--from-file`: upload a previously saved report. The file stays in place.
 //!
 //! A saved file may have been edited, or written by another build, so its MCP
-//! args go through `redact_args` again before anything is posted.
+//! args go through `redact_args_for_upload` again before anything is posted.
 
 use super::flow::{print_receipt, runner_present};
 use super::report;
 use super::upload::{self, Pacing, Uplink, UploadError};
 use anyhow::Result;
-use scenery_daemon::managed_paths::mcp_args::redact_args;
+use scenery_daemon::managed_paths::mcp_args::redact_args_for_upload;
 use serde_json::{Map, Value};
 use std::path::Path;
 
@@ -64,7 +64,7 @@ pub(super) async fn run(
     }
 }
 
-/// Re-apply `redact_args` to every MCP item's `detail.args`.
+/// Re-apply `redact_args_for_upload` to every MCP item's `detail.args`.
 pub(super) fn redact_items(report: &mut Value) {
     let Some(items) = report.get_mut("items").and_then(Value::as_array_mut) else {
         return;
@@ -95,7 +95,7 @@ fn redact_detail(detail: &mut Map<String, Value>) {
         .map(str::to_string);
     match (basename, args) {
         (Some(b), Some(args)) => {
-            let redacted = redact_args(&b, &args);
+            let redacted = redact_args_for_upload(&b, &args);
             detail.insert("args".to_string(), Value::from(redacted));
         }
         (None, _) | (_, None) => {

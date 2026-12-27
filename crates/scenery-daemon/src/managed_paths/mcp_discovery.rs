@@ -447,7 +447,10 @@ fn build_detail(
         _ => None,
     };
     let args = (include_args && command_basename.is_some()).then(|| {
-        super::mcp_args::redact_args(command_basename.as_deref().unwrap_or_default(), &raw_args)
+        super::mcp_args::redact_args_for_upload(
+            command_basename.as_deref().unwrap_or_default(),
+            &raw_args,
+        )
     });
 
     McpDiscoveryDetail {
@@ -521,6 +524,11 @@ fn infer_transport(
 /// its last `\` or `/`; when that leaves no file name it is masked like an
 /// argument ([`super::mcp_args::mask_path`]), never sent raw.
 pub(super) fn command_basename_of(command: &str) -> String {
+    command_basename_of_in(command, scenery_core::home::home_dir().as_deref())
+}
+
+/// [`command_basename_of`] with an explicit home for the Unix fallback.
+pub(super) fn command_basename_of_in(command: &str, home: Option<&std::path::Path>) -> String {
     if super::mcp_args::windows_path(command).is_some() {
         return match command.rsplit(['\\', '/']).next() {
             Some(name) if !name.is_empty() && name != "." && name != ".." => name.to_string(),
@@ -532,7 +540,7 @@ pub(super) fn command_basename_of(command: &str) -> String {
         .and_then(|n| n.to_str())
     {
         Some(name) => name.to_string(),
-        None => mask_home_dir(command),
+        None => mask_home_dir_in(command, home),
     }
 }
 
@@ -549,34 +557,58 @@ pub(crate) fn mask_home_dir(value: &str) -> String {
 
 /// [`mask_home_dir`] against an explicit `home`.
 ///
-/// Compared through `path_key::starts_with` (whole components; on Windows
-/// case-insensitive, `\\?\` and `/` normalised, never across a `..`). The
-/// rest after `~` is written with `/` on Windows (`path_key::rel_slash`) and
-/// as before on Unix.
+/// Unix: exactly the code before the Windows work (`Path::strip_prefix`,
+/// whole components, a `..` kept as written: `/Users/a/bin/..` is `~/bin/..`).
+/// Windows: compared through `path_key::starts_with` (case-insensitive, `\\?\`
+/// and `/` normalised) and the rest written with `/` (`path_key::rel_slash`);
+/// a drive path holding `..` is resolved lexically first, and a UNC path
+/// holding `..` is `<redacted>`, so the home never comes out through a `..`.
 pub(super) fn mask_home_dir_in(value: &str, home: Option<&std::path::Path>) -> String {
-    use scenery_core::path_key;
     let Some(home) = home else {
         return value.to_string();
     };
     if home.as_os_str().is_empty() {
         return value.to_string();
     }
-    let path = std::path::Path::new(value);
-    // Component-wise, so a sibling such as `/Users/al` never matches
-    // `/Users/alice/...`.
+    if cfg!(windows) {
+        mask_windows_home_dir(value, home)
+    } else {
+        // Component-wise, so a sibling such as `/Users/al` never matches
+        // `/Users/alice/...`.
+        match std::path::Path::new(value).strip_prefix(home) {
+            Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+            Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+            Err(_) => value.to_string(),
+        }
+    }
+}
+
+fn mask_windows_home_dir(value: &str, home: &std::path::Path) -> String {
+    use scenery_core::path_key;
+    use std::path::{Component, Path};
+    let has_parent = |p: &Path| p.components().any(|c| c == Component::ParentDir);
+    let resolved;
+    let value = if has_parent(Path::new(value)) {
+        match super::mcp_args::windows_path(value) {
+            Some(super::mcp_args::WindowsPath::Drive(p)) => {
+                resolved = super::mcp_args::normalize_windows_drive(p);
+                resolved.as_str()
+            }
+            Some(super::mcp_args::WindowsPath::Unc) => {
+                return super::mcp_args::REDACTED.to_string();
+            }
+            None => value,
+        }
+    } else {
+        value
+    };
+    let path = Path::new(value);
     if !path_key::starts_with(path, home) {
         return value.to_string();
     }
-    let rest = if cfg!(windows) {
-        let skip = path_key::normalize(home).components().count();
-        let rest: std::path::PathBuf = path_key::normalize(path).components().skip(skip).collect();
-        path_key::rel_slash(&rest)
-    } else {
-        match path.strip_prefix(home) {
-            Ok(rest) => rest.to_string_lossy().into_owned(),
-            Err(_) => return value.to_string(),
-        }
-    };
+    let skip = path_key::normalize(home).components().count();
+    let rest: std::path::PathBuf = path_key::normalize(path).components().skip(skip).collect();
+    let rest = path_key::rel_slash(&rest);
     if rest.is_empty() {
         "~".to_string()
     } else {
@@ -2383,10 +2415,24 @@ mod tests {
             mask_home_dir_in(r"C:\Users\Alice2\x", Some(home)),
             r"C:\Users\Alice2\x"
         );
-        // Never across a `..`.
+        // A `..` is resolved first; the home never comes out.
         assert_eq!(
             mask_home_dir_in(r"C:\Users\Alice\..\Bob\x", Some(home)),
-            r"C:\Users\Alice\..\Bob\x"
+            "C:/Users/Bob/x"
+        );
+        assert_eq!(
+            mask_home_dir_in(r"C:\Users\Alice\bin\..\x", Some(home)),
+            "~/x"
+        );
+        assert_eq!(
+            mask_home_dir_in(r"c:\users\bob\..\alice\x", Some(home)),
+            "~/x"
+        );
+        // A UNC path with `..` is not resolved: redacted.
+        let unc_home = std::path::Path::new(r"\\fs01\home\alice");
+        assert_eq!(
+            mask_home_dir_in(r"\\fs01\home\alice\..\alice\x", Some(unc_home)),
+            "<redacted>"
         );
 
         // The current home, moved to a temp folder by HomeOverride.
@@ -2399,6 +2445,46 @@ mod tests {
         drop(home_override);
         let _ = fs::remove_dir_all(tmp.parent().unwrap());
         assert_eq!(masked, "~/x");
+    }
+
+    /// The code before the Windows work (8f940db), for comparison.
+    #[cfg(unix)]
+    fn mask_home_dir_before(value: &str, home: &std::path::Path) -> String {
+        match std::path::Path::new(value).strip_prefix(home) {
+            Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+            Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+            Err(_) => value.to_string(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mask_home_dir_on_unix_is_unchanged_with_dot_dot() {
+        let home = std::path::Path::new("/Users/alice");
+        // The review's input: a command with no file name falls back to this.
+        assert_eq!(
+            mask_home_dir_in("/Users/alice/bin/..", Some(home)),
+            "~/bin/.."
+        );
+        assert_eq!(
+            command_basename_of_in("/Users/alice/bin/..", Some(home)),
+            "~/bin/.."
+        );
+        for value in [
+            "/Users/alice/bin/..",
+            "/Users/alice/../bob/x",
+            "/Users/alice/./x/../y",
+            "/Users/alice/..",
+            "/Users/alice",
+            "/Users/alicex/y",
+            "/tmp/../Users/alice/x",
+        ] {
+            assert_eq!(
+                mask_home_dir_in(value, Some(home)),
+                mask_home_dir_before(value, home),
+                "{value}"
+            );
+        }
     }
 
     #[test]

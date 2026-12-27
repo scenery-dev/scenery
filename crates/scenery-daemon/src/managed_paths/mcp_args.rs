@@ -41,6 +41,7 @@
 //! The backend applies the same rules again (shared golden vectors in
 //! `mcp_args_golden.json`).
 
+use scenery_core::mask_context::MaskContext;
 use scenery_core::skill_tree::looks_like_secret_token;
 use std::path::Path;
 
@@ -140,9 +141,15 @@ fn is_drive_root(s: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && is_win_sep(b[2])
 }
 
-/// `X:\`, `X:/`, `\\?\X:\` or `\\` at the start of `a` (see [`WindowsPath`]).
+/// First segments after `//` that the Unix home rule reads (`//Users/adam/x`
+/// is `/Users/adam/x`); any other `//<host>/...` is a UNC path written with `/`.
+const UNIX_AFTER_DOUBLE_SLASH: &[&str] = &["users", "home", "var", "volumes"];
+
+/// `X:\`, `X:/`, `\\?\X:\`, `//?/X:/`, `\\` or `//<host>/` at the start of `a`
+/// (see [`WindowsPath`]). `//` followed by `Users`, `home`, `var` or `Volumes`
+/// (any case) stays a Unix path.
 pub(super) fn windows_path(a: &str) -> Option<WindowsPath<'_>> {
-    if let Some(rest) = a.strip_prefix(r"\\?\") {
+    if let Some(rest) = a.strip_prefix(r"\\?\").or_else(|| a.strip_prefix("//?/")) {
         return Some(if is_drive_root(rest) {
             WindowsPath::Drive(rest)
         } else {
@@ -152,7 +159,20 @@ pub(super) fn windows_path(a: &str) -> Option<WindowsPath<'_>> {
     if is_drive_root(a) {
         return Some(WindowsPath::Drive(a));
     }
-    a.starts_with(r"\\").then_some(WindowsPath::Unc)
+    if a.starts_with(r"\\") {
+        return Some(WindowsPath::Unc);
+    }
+    let first = a.strip_prefix("//")?.split('/').next().unwrap_or("");
+    let unix = first.is_empty()
+        || UNIX_AFTER_DOUBLE_SLASH
+            .iter()
+            .any(|r| first.eq_ignore_ascii_case(r));
+    (!unix).then_some(WindowsPath::Unc)
+}
+
+/// A word that starts a new Windows path: `X:\`, `X:/`, `\\` or `//`.
+fn starts_new_path(w: &str) -> bool {
+    is_drive_root(w) || w.starts_with(r"\\") || w.starts_with("//")
 }
 
 /// Folders under `X:\Users` that Windows itself keeps; they name no person.
@@ -161,7 +181,7 @@ const WINDOWS_SYSTEM_USERS: &[&str] = &["public", "default", "default user", "al
 /// `X:/a/b` from a [`WindowsPath::Drive`] text: `/` separators, the drive
 /// upper-case, repeated separators, `.` and `..` resolved lexically (`..` at
 /// the root stays at the root), a trailing separator kept.
-fn normalize_windows_drive(p: &str) -> String {
+pub(super) fn normalize_windows_drive(p: &str) -> String {
     let drive = p[..1].to_ascii_uppercase();
     let mut out: Vec<&str> = Vec::new();
     for seg in p[2..].split(['\\', '/']) {
@@ -179,17 +199,6 @@ fn normalize_windows_drive(p: &str) -> String {
         ""
     };
     format!("{drive}:/{}{trailing}", out.join("/"))
-}
-
-/// Each `/` segment's SID (`S-1-5-21-...`) becomes `<sid>`. A segment holds
-/// no separator, so `mask_paths_with` with an empty context applies only its
-/// SID rule to it.
-fn mask_sids_in_segments(p: &str) -> String {
-    let none = scenery_core::mask_context::MaskContext::default();
-    p.split('/')
-        .map(|seg| scenery_core::path_mask::mask_paths_with(seg, &none))
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 /// [`mask_path`] for a Windows path. `home` is the device's own home (the
@@ -218,7 +227,32 @@ pub(super) fn mask_windows_path(a: &str, kind: WindowsPath<'_>, home: Option<&Pa
             }
         }
     };
-    mask_sids_in_segments(&out)
+    scenery_core::path_mask::mask_sids(&out)
+}
+
+/// A Windows home written the Unix way: `/<letter>/Users/<u>/...` (Git Bash,
+/// MSYS) or `/mnt/<letter>/Users/<u>/...` (WSL), on normalised `parts`. The
+/// index of `<u>`, unless it is a Windows system folder.
+fn unix_spelled_windows_home(parts: &[&str]) -> Option<usize> {
+    let at = |i: usize| {
+        let drive = parts
+            .get(i)
+            .is_some_and(|d| d.len() == 1 && d.as_bytes()[0].is_ascii_alphabetic());
+        let users = parts
+            .get(i + 1)
+            .is_some_and(|u| u.eq_ignore_ascii_case("users"));
+        let person = parts.get(i + 2).is_some_and(|n| {
+            !n.is_empty() && !WINDOWS_SYSTEM_USERS.contains(&n.to_lowercase().as_str())
+        });
+        drive && users && person
+    };
+    if at(1) {
+        Some(3)
+    } else if parts.get(1).is_some_and(|m| m.eq_ignore_ascii_case("mnt")) && at(2) {
+        Some(4)
+    } else {
+        None
+    }
 }
 
 /// Directories under `/Users` or `/home` that are not a person's home.
@@ -273,8 +307,9 @@ fn normalize_path(a: &str) -> String {
 /// A Windows path (see [`windows_path`]) is masked by [`mask_windows_path`]:
 /// normalised to `X:/...`, `X:/Users/<u>/rest` becomes `~/rest` unless `<u>`
 /// is a Windows system folder (Public, Default, Default User, All Users), a
-/// UNC path is `<redacted>` unless it is under the current home, and a SID in
-/// a segment becomes `<sid>`.
+/// UNC path (also `//host/...`) is `<redacted>` unless it is under the current
+/// home, and a SID becomes `<sid>`. `/<letter>/Users/<u>` and
+/// `/mnt/<letter>/Users/<u>` are Windows homes too.
 pub(super) fn mask_path(a: &str) -> String {
     if let Some(kind) = windows_path(a) {
         let home = scenery_core::home::home_dir();
@@ -285,6 +320,11 @@ pub(super) fn mask_path(a: &str) -> String {
     }
     let norm = normalize_path(a);
     let parts: Vec<&str> = norm.split('/').collect();
+    if let Some(user) = unix_spelled_windows_home(&parts) {
+        let mut out = vec!["~"];
+        out.extend_from_slice(&parts[user + 1..]);
+        return scenery_core::path_mask::mask_sids(&out.join("/"));
+    }
     let start = if is_home_root(&parts, 1) {
         Some(1)
     } else if parts.len() > 3 && parts[1].eq_ignore_ascii_case("var") && is_home_root(&parts, 2) {
@@ -399,6 +439,7 @@ fn keep_or_redact_value(
     a: &str,
     ident_kept: &mut bool,
     consume_identifier: bool,
+    ctx: Option<&MaskContext>,
 ) -> String {
     if a.chars().any(char::is_whitespace) || secret_shaped(a) {
         return REDACTED.to_string();
@@ -415,8 +456,19 @@ fn keep_or_redact_value(
         }
         return a.to_string();
     }
-    if looks_like_path(a) && !high_entropy(a) {
-        return mask_path(a);
+    // A Windows path is judged segment by segment: a whole drive path with
+    // mixed case reads as high-entropy text, a random segment still does.
+    let entropic = if windows_path(a).is_some() {
+        a.split(['\\', '/']).any(high_entropy)
+    } else {
+        high_entropy(a)
+    };
+    if looks_like_path(a) && !entropic {
+        let masked = mask_path(a);
+        return match ctx {
+            Some(ctx) => mask_path_for_device(a, masked, ctx),
+            None => masked,
+        };
     }
     REDACTED.to_string()
 }
@@ -433,11 +485,12 @@ fn benign_flag_value(
     flag: &str,
     value: &str,
     ident_kept: &mut bool,
+    ctx: Option<&MaskContext>,
 ) -> String {
     match flag {
         "--port" if is_port(value) => value.to_string(),
         "--transport" if TRANSPORT_WORDS.contains(&value) => value.to_string(),
-        "--from" => keep_or_redact_value(command_basename, value, ident_kept, false),
+        "--from" => keep_or_redact_value(command_basename, value, ident_kept, false, ctx),
         _ => REDACTED.to_string(),
     }
 }
@@ -469,7 +522,64 @@ pub fn mask_secret_text(text: &str) -> String {
     out
 }
 
+/// [`redact_args`] for what this device uploads: after the shared (golden)
+/// rules, which know nothing of a device, each PATH argument of a Windows
+/// shape (any argument on a Windows host) also has this device's names
+/// masked ([`mask_path_for_device`], with [`MaskContext::current`]).
+pub fn redact_args_for_upload(command_basename: &str, args: &[String]) -> Vec<String> {
+    redact_args_with(command_basename, args, Some(&MaskContext::current()))
+}
+
+/// This device's names in an already masked path `masked` (from `original`):
+/// each home in any spelling becomes `~` and each computer name `<host>`
+/// (`path_mask::mask_paths_with`), and a path component that equals an
+/// account name of 3 or more characters (whole component, any case) becomes
+/// `~`. Only for a Windows-shaped `original`, or any path on a Windows host:
+/// a Unix path on macOS or Linux is left as the shared rules give it.
+fn mask_path_for_device(original: &str, masked: String, ctx: &MaskContext) -> String {
+    if masked == REDACTED || !(cfg!(windows) || windows_path(original).is_some()) {
+        return masked;
+    }
+    let out = scenery_core::path_mask::mask_paths_with(&masked, ctx);
+    let names: Vec<String> = ctx
+        .user_names
+        .iter()
+        .filter(|n| n.chars().count() >= 3)
+        .map(|n| n.to_lowercase())
+        .collect();
+    out.split('/')
+        .map(|seg| {
+            if names.contains(&seg.to_lowercase()) {
+                "~"
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A Windows switch `/<name>:<value>` or `/<name>=<value>`, `<name>` only
+/// ASCII letters, digits, `-` and `_`: `(name, separator, value)`. A Unix path
+/// (`/usr/bin/x`) has a `/` right after its first name, so it is never one.
+fn windows_switch(a: &str) -> Option<(&str, char, &str)> {
+    let rest = a.strip_prefix('/')?;
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))?;
+    let sep = rest[end..].chars().next()?;
+    (end > 0 && (sep == ':' || sep == '=')).then(|| (&rest[..end], sep, &rest[end + 1..]))
+}
+
+/// The shared rules (golden vectors), the same on every device and on the
+/// backend: see the module docs.
 pub fn redact_args(command_basename: &str, args: &[String]) -> Vec<String> {
+    redact_args_with(command_basename, args, None)
+}
+
+fn redact_args_with(
+    command_basename: &str,
+    args: &[String],
+    ctx: Option<&MaskContext>,
+) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut ident_kept = false;
     let mut i = 0;
@@ -479,6 +589,21 @@ pub fn redact_args(command_basename: &str, args: &[String]) -> Vec<String> {
         // Whitespace-bearing arguments are shell strings or headers.
         if a.chars().any(char::is_whitespace) {
             out.push(REDACTED.to_string());
+            i += 1;
+            continue;
+        }
+
+        // A Windows switch is a flag: `/name:value` is `--name=value`.
+        if let Some((name, sep, value)) = windows_switch(a) {
+            let flag = format!("--{name}");
+            out.push(if !flag_name_ok(&flag) {
+                REDACTED.to_string()
+            } else if BENIGN_FLAGS.contains(&flag.as_str()) {
+                let v = benign_flag_value(command_basename, &flag, value, &mut ident_kept, ctx);
+                format!("/{name}{sep}{v}")
+            } else {
+                format!("/{name}{sep}{REDACTED}")
+            });
             i += 1;
             continue;
         }
@@ -514,7 +639,7 @@ pub fn redact_args(command_basename: &str, args: &[String]) -> Vec<String> {
                 } else if BENIGN_FLAGS.contains(&flag) {
                     out.push(format!(
                         "{flag}={}",
-                        benign_flag_value(command_basename, flag, value, &mut ident_kept)
+                        benign_flag_value(command_basename, flag, value, &mut ident_kept, ctx)
                     ));
                 } else {
                     out.push(format!("{flag}={REDACTED}"));
@@ -530,7 +655,13 @@ pub fn redact_args(command_basename: &str, args: &[String]) -> Vec<String> {
             if BENIGN_FLAGS.contains(&a) {
                 out.push(a.to_string());
                 if let Some(v) = args.get(i + 1).filter(|v| !is_flag(v)) {
-                    out.push(benign_flag_value(command_basename, a, v, &mut ident_kept));
+                    out.push(benign_flag_value(
+                        command_basename,
+                        a,
+                        v,
+                        &mut ident_kept,
+                        ctx,
+                    ));
                     i += 2;
                 } else {
                     i += 1;
@@ -579,6 +710,7 @@ pub fn redact_args(command_basename: &str, args: &[String]) -> Vec<String> {
             a,
             &mut ident_kept,
             true,
+            ctx,
         ));
         i += 1;
     }
@@ -612,9 +744,10 @@ fn is_env_assignment(w: &str) -> bool {
 /// A Windows executable path may hold spaces (`C:\Program Files\nodejs\node.exe`):
 /// a quoted Windows path (`"C:\Program Files\...\node.exe" srv.js`) is the
 /// executable; an unquoted one runs to the first word that ends in `.exe`,
-/// `.cmd`, `.bat` or `.com` (any case). With spaces and no such word the
-/// program cannot be told from its arguments (a word of it could be part of
-/// the account name), so the executable is empty.
+/// `.cmd`, `.bat` or `.com` (any case), but never across a word that starts a
+/// new path (`X:\`, `X:/`, `\\`, `//`): then its first word is the executable.
+/// With spaces and neither, the program cannot be told from its arguments (a
+/// word of it could be part of the account name), so the executable is empty.
 pub fn split_command(command: &str) -> (String, Vec<String>) {
     let mut rest_text = command.trim_start();
     let mut extras: Vec<String> = Vec::new();
@@ -661,16 +794,18 @@ const PROGRAM_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 /// [`split_command`]). `None`: a Windows path with spaces and no word ending
 /// in a program extension.
 fn take_executable(s: &str) -> Option<(&str, &str)> {
+    // `//...` stays a Unix command here, split as before.
+    let windows_exe = |w: &str| windows_path(w).is_some() && !w.starts_with("//");
     if let Some(inner) = s.strip_prefix('"') {
         if let Some(close) = inner.find('"') {
             let path = &inner[..close];
-            if windows_path(path).is_some() {
+            if windows_exe(path) {
                 return Some((path, &inner[close + 1..]));
             }
         }
     }
     let (word, after) = next_word(s);
-    if windows_path(word).is_none() || after.trim().is_empty() {
+    if !windows_exe(word) || after.trim().is_empty() {
         return Some((word, after));
     }
     let ends_in_program = |w: &str| {
@@ -681,7 +816,8 @@ fn take_executable(s: &str) -> Option<(&str, &str)> {
         return Some((word, after));
     }
     // Grow the executable word by word until one ends in a program
-    // extension.
+    // extension, never across a word that starts a new path: then the first
+    // word is the executable and the rest are its arguments.
     let mut end = word.len();
     loop {
         let tail = &s[end..];
@@ -690,6 +826,9 @@ fn take_executable(s: &str) -> Option<(&str, &str)> {
             return None;
         }
         let (w, _) = next_word(&s[end + skip..]);
+        if starts_new_path(w) {
+            return Some((word, after));
+        }
         end += skip + w.len();
         if ends_in_program(w) {
             return Some((&s[..end], &s[end..]));

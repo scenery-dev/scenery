@@ -219,3 +219,90 @@ fn package_refs_split_for_the_registry_fetch() {
     assert_eq!((p.name.as_str(), p.version), ("localhost:5000/img", None));
     assert!(package_of("node", "x").is_none());
 }
+
+fn device_context() -> scenery_core::mask_context::MaskContext {
+    scenery_core::mask_context::MaskContext {
+        homes: vec![r"D:\Profiles\alice".to_string()],
+        user_names: vec!["alice".to_string(), "al".to_string()],
+        host_names: vec!["PC-ALICE".to_string()],
+    }
+}
+
+fn upload(command: &str, args: &[&str]) -> Vec<String> {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    redact_args_for_upload(command, &args)
+}
+
+#[test]
+fn the_upload_path_masks_this_devices_home_host_and_account_name() {
+    let _env = crate::managed_paths::ENV_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _ctx = scenery_core::mask_context::MaskContext::set_for_test(device_context());
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        // A redirected profile, in any spelling.
+        (
+            "node",
+            &[r"D:\Profiles\alice\mcp\srv.js"],
+            &["~/mcp/srv.js"],
+        ),
+        (
+            "node",
+            &[r"d:/profiles/ALICE/mcp/srv.js"],
+            &["~/mcp/srv.js"],
+        ),
+        // The account name as a whole path component, outside X:\Users.
+        ("node", &[r"D:\alice\mcp\srv.js"], &["D:/~/mcp/srv.js"]),
+        ("node", &[r"D:\tools\Alice"], &["D:/tools/~"]),
+        // The computer name.
+        (
+            "node",
+            &[r"C:\ProgramData\PC-ALICE\x.js"],
+            &["C:/ProgramData/<host>/x.js"],
+        ),
+        // A --from path value is a path too.
+        ("uvx", &[r"--from=D:\alice\pkg"], &["--from=D:/~/pkg"]),
+        // Never a longer word, a short name, a package, a flag value or a key.
+        (
+            "node",
+            &[r"C:\tools\alice-notes\srv.js"],
+            &["C:/tools/alice-notes/srv.js"],
+        ),
+        ("node", &[r"C:\tools\al\x.js"], &["C:/tools/al/x.js"]),
+        ("npx", &["-y", "alice-notes"], &["-y", "alice-notes"]),
+        ("node", &["--name", "alice"], &["--name", "<redacted>"]),
+        ("node", &["ALICE=1"], &["ALICE=<redacted>"]),
+    ];
+    for (command, args, want) in cases {
+        assert_eq!(&upload(command, args), want, "{command} {args:?}");
+    }
+}
+
+#[test]
+fn the_upload_path_leaves_unix_paths_as_the_golden_rules_give_them() {
+    let _env = crate::managed_paths::ENV_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _ctx = scenery_core::mask_context::MaskContext::set_for_test(
+        scenery_core::mask_context::MaskContext {
+            homes: vec!["/Users/alice".to_string()],
+            user_names: vec!["alice".to_string()],
+            host_names: Vec::new(),
+        },
+    );
+    for args in [
+        &["/home/linuxbrew/.linuxbrew/bin/node"][..],
+        &["/Users/Shared/x"],
+        &["/opt/alice/x"],
+    ] {
+        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        if cfg!(windows) {
+            continue;
+        }
+        assert_eq!(
+            redact_args_for_upload("node", &owned),
+            redact_args("node", &owned),
+            "{args:?}"
+        );
+    }
+}
