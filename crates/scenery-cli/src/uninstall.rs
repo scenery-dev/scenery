@@ -1177,7 +1177,14 @@ fn restore_held_folders(entries: &[JournalEntry], report: &mut RestoreReport) {
             scenery_core::reparse::classify(target),
             Ok(scenery_core::reparse::Entry::Missing)
         ) {
-            fail(report, "something else is at that path now".into());
+            // Also Scenery's own copy of the tool (reinstalled after the
+            // held folder was moved): it is never written over or deleted
+            // here; this uninstall removes it later, and a second run puts
+            // the held folder back.
+            fail(
+                report,
+                "something else is at that path now (if it is Scenery's own copy of the tool, this uninstall removes it and running it again puts the folder back)".into(),
+            );
             continue;
         }
         let placed = target
@@ -4168,6 +4175,31 @@ mod held_restore_tests {
             b"c",
             "kept"
         );
+    }
+
+    #[test]
+    fn a_held_restore_onto_scenery_s_own_copy_fails_and_changes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let backup = t.path().join("data/restore-backups/ts/reparse-held/x");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("cloud.txt"), b"c").unwrap();
+        // The tool was installed again: Scenery's own copy is at the path.
+        let target = t.path().join("home/.agents/skills/x");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("SKILL.md"), b"reinstalled").unwrap();
+        std::fs::write(target.join(".scenery-managed.json"), b"{}").unwrap();
+        let mut report = RestoreReport::default();
+        restore_held_folders(&[held_entry(&target, &backup)], &mut report);
+        assert_eq!(report.failed.len(), 1);
+        let msg = &report.failed[0];
+        assert!(msg.contains(&backup.display().to_string()), "{msg}");
+        assert!(msg.contains("Scenery's own copy"), "{msg}");
+        assert_eq!(
+            std::fs::read(target.join("SKILL.md")).unwrap(),
+            b"reinstalled",
+            "not written over"
+        );
+        assert_eq!(std::fs::read(backup.join("cloud.txt")).unwrap(), b"c");
     }
 
     #[test]

@@ -86,7 +86,14 @@ fn a_held_folder_that_can_be_renamed_is_moved_whole_into_reparse_held() {
         status: DriftStatus::Drifted,
     };
     let _seam = seam::set(seam::cloud_txt_is_online_only, false);
-    let dest = quarantine_and_record(&state, &outcome).unwrap();
+    let (dest, warnings) = seam::warnings_during(|| quarantine_and_record(&state, &outcome));
+    let dest = dest.unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains(&dest.display().to_string())),
+        "the warning names the backup folder: {warnings:?}"
+    );
     assert!(fs::symlink_metadata(&skill_dir).is_err());
     assert_eq!(fs::read(dest.join("cloud.txt")).unwrap(), b"in the cloud");
     assert!(dest.starts_with(state.root_dir.join("restore-backups").as_std_path()));
@@ -97,4 +104,14 @@ fn a_held_folder_that_can_be_renamed_is_moved_whole_into_reparse_held() {
     assert_eq!(seam::renames(), 1, "one rename, nothing copied");
     let qroot = home.join(".claude").join(".scenery-quarantine");
     assert_eq!(files(&qroot), 0, "nothing in the quarantine");
+    // Put back (IT's decision on the drift) says where it went instead of
+    // "nothing to put back".
+    let err = super::super::put_back::put_back(&state, "hello", "skill", Some("def")).unwrap_err();
+    let reason = super::super::put_back::failure_reason(&err);
+    assert!(reason.contains("online-only"), "{reason}");
+    assert!(
+        !reason.contains(&home.display().to_string()),
+        "no path: {reason}"
+    );
+    assert_eq!(fs::read(dest.join("cloud.txt")).unwrap(), b"in the cloud");
 }

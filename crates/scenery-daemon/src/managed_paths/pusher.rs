@@ -113,6 +113,28 @@ impl std::fmt::Display for DirtyLocalEdit {
 
 impl std::error::Error for DirtyLocalEdit {}
 
+/// An install refused because the folder at its path is held: an earlier
+/// removal left it in place (it holds an online-only file and could not be
+/// moved whole) and it still holds that file. Nothing is written into it; the
+/// install fails (state `error`) and is retried once the folder is no longer
+/// held (`reparse_hold::waiting_installs`).
+#[derive(Debug, Clone)]
+pub struct HeldFolderAtPath {
+    pub path: PathBuf,
+}
+
+impl std::fmt::Display for HeldFolderAtPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "pusher: not installing into {}: an older copy left there holds an online-only file and could not be removed",
+            self.path.display()
+        )
+    }
+}
+
+impl std::error::Error for HeldFolderAtPath {}
+
 /// A write or delete aimed at a directory whose marker row is `local_managed`:
 /// free mode owns it until the hand-over to sync, so the paid paths (catalog
 /// install, revoke, heal, user uninstall) leave it exactly as it is.
@@ -307,8 +329,13 @@ pub struct RemoveOutcome {
 pub struct Incomplete {
     /// `held_reparse_point`.
     pub reason: &'static str,
-    /// It entered this state on this removal (report it once).
+    /// It entered this state on this removal (the log warns once). Whether
+    /// IT is told is the hold record's own `it_told`, not this.
     pub newly: bool,
+    /// The folder left in place (local only, never uploaded).
+    pub path: PathBuf,
+    /// The name its backup folder takes.
+    pub slug: String,
 }
 
 /// What a teardown found out about an own skill under the removal lock.
@@ -635,6 +662,24 @@ impl ManagedPathsPusher {
         }
     }
 
+    /// [`HeldFolderAtPath`] when a hold is recorded for `skill_dir` and the
+    /// folder still holds a special entry. A recorded hold whose folder no
+    /// longer holds one is forgotten (no report: the install supersedes the
+    /// removal) and the push goes on.
+    fn refuse_held_folder(&self, skill_dir: &Path) -> Result<()> {
+        let db = self.db_path.as_std_path();
+        if super::reparse_hold::recorded(db, skill_dir).is_none() {
+            return Ok(());
+        }
+        if super::reparse_hold::held_at(db, skill_dir) {
+            return Err(anyhow::Error::new(HeldFolderAtPath {
+                path: skill_dir.to_path_buf(),
+            }));
+        }
+        super::reparse_hold::forget(db, skill_dir);
+        Ok(())
+    }
+
     fn forget_link_copy(&self, link: &Path) {
         if let Ok(conn) = Connection::open(&self.db_path) {
             super::marker::forget_link_copy(&conn, link);
@@ -672,6 +717,10 @@ impl ManagedPathsPusher {
         // Free mode's record of this slug decides, under the command lock the
         // hand-over commit also takes, held until the write is done.
         let _free_mode_lock = self.free_mode_gate(slug, &skill_dir, put_back)?;
+        // A folder a removal left in place because it holds an online-only
+        // file is never written into while it still holds it (one classify
+        // pass, only when a hold is recorded for this path).
+        self.refuse_held_folder(&skill_dir)?;
         let mut conversion: Option<super::conversion::Conversion> = None;
         // Ownership is the state DB's call (a row at this exact path), never
         // the `.scenery-managed.json` file: any skill author can ship one.
@@ -1435,6 +1484,8 @@ impl ManagedPathsPusher {
             incomplete: Some(Incomplete {
                 reason: super::reparse_hold::REASON_HELD,
                 newly,
+                path: skill_dir.to_path_buf(),
+                slug: slug.to_string(),
             }),
         })
     }

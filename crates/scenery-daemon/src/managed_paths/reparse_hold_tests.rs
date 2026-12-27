@@ -59,6 +59,7 @@ fn a_failed_whole_move_leaves_the_folder_and_no_backup_or_entry() {
     std::fs::write(src.join("cloud.txt"), b"c").unwrap();
     let _seam = seam::set(seam::cloud_txt_is_online_only, true);
     let err = move_whole_into_backups(
+        state.db_path.as_std_path(),
         &journal,
         "x",
         &src,
@@ -162,6 +163,40 @@ fn a_held_folder_that_cannot_move_stays_quietly_over_three_ticks() {
         .is_empty());
     assert_eq!(f.record().unwrap().state, "held");
     assert_eq!(std::fs::read(f.src.join("cloud.txt")).unwrap(), b"c");
+    assert!(
+        std::fs::symlink_metadata(
+            RestoreJournal::for_state(&f.state)
+                .journal_path()
+                .as_std_path()
+        )
+        .is_err(),
+        "a rename that keeps failing never writes the journal"
+    );
+}
+
+#[test]
+fn a_whole_move_cut_short_after_its_rename_is_journaled_on_the_next_pass() {
+    let f = pass_fixture();
+    let db = f.state.db_path.as_std_path();
+    let journal = RestoreJournal::for_state(&f.state);
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    // The first try records where the folder goes, then fails.
+    assert!(matches!(f.tick().0, Pass::Stays { .. }));
+    let dest = PathBuf::from(f.record().unwrap().moving_to.unwrap());
+    // A crash right after a rename that worked: no journal entry yet.
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    std::fs::rename(&f.src, &dest).unwrap();
+    drop(_seam);
+    let (p, _) = f.tick();
+    assert!(matches!(p, Pass::Moved(ref d) if *d == dest), "{p:?}");
+    let entries = journal.read_all().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].backup_path.as_deref(),
+        Some(dest.to_string_lossy().as_ref())
+    );
+    assert_eq!(entries[0].detail["reason"], REASON_HELD);
+    assert!(recorded(db, &f.src).is_none());
 }
 
 #[test]

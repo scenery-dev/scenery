@@ -399,7 +399,22 @@ pub fn put_back(
     };
     let (cand, tree) = match pick_candidate(state, slug, kind, want)? {
         Pick::Found(c, t) => (*c, t),
-        Pick::None => return finish_if_already_done(state, slug, kind, want),
+        Pick::None => {
+            return finish_if_already_done(state, slug, kind, want).map_err(|e| {
+                // A folder holding an online-only file was moved whole into
+                // the backups (`reparse-held`), not quarantined: say where it
+                // went (the path in the log only).
+                let journal = scenery_core::restore_journal::RestoreJournal::for_state(state);
+                match super::reparse_hold::held_backup_for(&journal, slug) {
+                    Some(b) => refuse_code(
+                        FailureCode::NotCheckable,
+                        "The folder holds an online-only file, so Scenery moved it whole into its backups on this device instead of setting it aside. It is put back by uninstalling Scenery, or by hand. Nothing was moved.",
+                        &b.display().to_string(),
+                    ),
+                    None => e,
+                }
+            })
+        }
         Pick::Unrecorded => {
             return finish_if_already_done(state, slug, kind, want).map_err(|_| {
                 refuse_code(

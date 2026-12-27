@@ -2986,6 +2986,18 @@ pub(crate) fn write_managed_mcp_json(state: &AppState) -> Result<()> {
 pub(crate) const WINDOWS_INSTALL_ERROR_TEXT: &str =
     "Install failed on this Windows device. Details are in the Scenery log on the device.";
 
+/// The one install error a Windows device sends as it is (and every device
+/// sends for this outcome): an install refused because the folder at its path
+/// holds an online-only file from a removal that could not finish
+/// (`pusher::HeldFolderAtPath`). Chosen by that outcome, never by matching
+/// message text. A fixed sentence: no path, user or host name.
+pub(crate) const HELD_FOLDER_INSTALL_ERROR_TEXT: &str = "An older copy of this tool could not be removed because it holds an online-only file. Make the file available offline or delete the folder, then sync again.";
+
+/// Body of the `error` PATCH for an install refused by a held folder.
+pub(crate) fn held_folder_status_body() -> serde_json::Value {
+    serde_json::json!({ "state": "error", "error_message": HELD_FOLDER_INSTALL_ERROR_TEXT })
+}
+
 /// Body of every installation status PATCH (skill, MCP and plugin): the state
 /// always, plus `error_message` when given. On Windows the error text is
 /// replaced by [`WINDOWS_INSTALL_ERROR_TEXT`] and the real text is logged here;
@@ -3235,6 +3247,39 @@ async fn handle_install(
             true
         }
         Err(e) => {
+            // A folder a removal left in place (it holds an online-only file)
+            // is at the path: nothing was written. The install fails like any
+            // failed install (state `error`, one fixed sentence), is not
+            // retried in-process, and is retried by the snapshot diff once the
+            // folder is no longer held (`reparse_hold::waiting_installs`).
+            if let Some(h) = e.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>() {
+                warn!(
+                    skill_id,
+                    version,
+                    error = %e,
+                    "reconciler: install refused, a held folder is at its path; retried once it is no longer held"
+                );
+                let (db, path) = (state.db_path.clone(), h.path.clone());
+                let w = crate::managed_paths::reparse_hold::WaitingInstall {
+                    installation_id: installation_id.to_string(),
+                    skill_id: skill_id.to_string(),
+                    version: version.to_string(),
+                };
+                let slug = skill_id.to_string();
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::managed_paths::reparse_hold::wait_install(
+                        db.as_std_path(),
+                        &path,
+                        &slug,
+                        "an install waits for this folder to be no longer held",
+                        w,
+                    )
+                })
+                .await;
+                report_install_held(installation_id, registry_url, state).await;
+                decrement_pending_inc_errors(stats);
+                return false;
+            }
             // Phantom-artifact installs are terminal: there is no real artifact to
             // download, so retrying would never succeed.  Report a single clear error
             // with an actionable message and leave the row in `error` state for the
@@ -3450,6 +3495,11 @@ pub(crate) async fn install_verified_version(
     if skill_id != registry_id {
         revoke_gate(state, skill_id, version).await?;
     }
+
+    // A folder an earlier removal left at the path (it holds an online-only
+    // file) is never installed into, and its tree is not taken for an edit:
+    // the install fails with its own outcome before anything else.
+    held_folder_gate(state, skill_id)?;
 
     // Never overwrite an edit that is not uploaded yet (still settling, offline
     // or held): the live tree differs from the marker baseline. Skip this
@@ -3700,6 +3750,22 @@ fn record_installed_row(
 
 /// Does the managed skill dir for `slug` hold edits that differ from its marker
 /// baseline (plan 4.5.1)?
+/// `Err(HeldFolderAtPath)` when `~/.agents/skills/<slug>` is a folder a
+/// removal left in place that still holds an online-only file
+/// (`reparse_hold::held_at`). Inline, like `registry_key_for`: one indexed
+/// `sync_state` read, and a classify pass only when a hold is recorded.
+fn held_folder_gate(state: &Arc<AppState>, slug: &str) -> Result<()> {
+    let Some(dir) = crate::managed_paths::paths::agents_skills_dir().map(|d| d.join(slug)) else {
+        return Ok(());
+    };
+    if crate::managed_paths::reparse_hold::held_at(state.db_path.as_std_path(), &dir) {
+        return Err(anyhow::Error::new(
+            crate::managed_paths::pusher::HeldFolderAtPath { path: dir },
+        ));
+    }
+    Ok(())
+}
+
 async fn live_edit_pending(state: &Arc<AppState>, slug: &str) -> bool {
     let (st, slug) = (Arc::clone(state), slug.to_string());
     tokio::task::spawn_blocking(move || {
@@ -3853,6 +3919,14 @@ fn push_skill_to_claude(
             return Err(e);
         }
         Err(e) => {
+            if let Some(h) = e.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>() {
+                // Nothing was written: the install fails (state `error`) and
+                // is retried once the folder is no longer held.
+                record_outcome(ProjectionOutcome::PushRefused {
+                    path: h.path.clone(),
+                });
+                return Err(e);
+            }
             warn!(
                 skill_id,
                 error = %e,
@@ -4473,8 +4547,13 @@ pub(crate) fn record_revoke_backup_failure(state: &AppState, skill_id: &str) {
 /// Tell IT what an IT-driven removal (revoke, purge, deactivate, upstream
 /// delete) could not do: a failed edit backup ([`record_revoke_backup_failure`])
 /// and a folder left in place because it holds a special file such as an
-/// online-only file ([`record_removal_incomplete`], once per change of state:
-/// later passes that still find it held are quiet).
+/// online-only file. The latter is `skill_removal_incomplete` `{skill_id,
+/// reason}` (no path, user or host name), queued once per hold through the
+/// durable audit queue in the same transaction as the hold's `it_told` flag
+/// (`reparse_hold::tell_it`); a failed write is retried by the next removal
+/// or `reparse_hold::revisit_all`. When that hold clears,
+/// `skill_removal_completed` follows once. The installation status itself is
+/// unchanged (`deactivated` / `removed`).
 pub(crate) fn report_revoke_outcome(
     state: &AppState,
     skill_id: &str,
@@ -4484,27 +4563,13 @@ pub(crate) fn report_revoke_outcome(
         record_revoke_backup_failure(state, skill_id);
     }
     if let Some(inc) = &out.incomplete {
-        if inc.newly {
-            record_removal_incomplete(state, skill_id, inc.reason);
-        }
+        crate::managed_paths::reparse_hold::tell_it(
+            state.db_path.as_std_path(),
+            &inc.path,
+            &inc.slug,
+            skill_id,
+        );
     }
-}
-
-/// Tell IT that a removal left the skill's folder on this device (`reason`,
-/// e.g. `held_reparse_point`). Through the runner audit pipeline (`POST
-/// /runner/audit`), which stores any event type as sent. Carries the skill id
-/// and the fixed reason only: paths stay in the local log.
-pub(crate) fn record_removal_incomplete(state: &AppState, skill_id: &str, reason: &str) {
-    scenery_core::audit::write_audit_event_direct(
-        &state.db_path,
-        &scenery_core::audit::AuditEvent {
-            event_type: "skill_removal_incomplete".to_string(),
-            payload: serde_json::json!({
-                "skill_id": skill_id,
-                "reason": reason,
-            }),
-        },
-    );
 }
 
 /// Idempotent teardown of everything a skill has locally: the internal
@@ -4838,7 +4903,43 @@ pub(crate) fn build_derived_events_blocking(
         }
     }
 
+    retry_installs_held_back(&installations, state, &mut events);
     events
+}
+
+/// Installs refused because a held folder was at their path
+/// (`pusher::HeldFolderAtPath`) are retried once it is no longer held: one
+/// classify pass per waiting install on each snapshot, nothing else. The
+/// backend row is `error` (left out of the snapshot), so this is the only
+/// retry. Skipped when the snapshot already derived an install of the tool or
+/// names that installation in another state (IT removed it meanwhile).
+fn retry_installs_held_back(
+    installations: &[InstallationRecord],
+    state: &AppState,
+    events: &mut Vec<SyncEvent>,
+) {
+    for w in crate::managed_paths::reparse_hold::waiting_installs(state.db_path.as_std_path()) {
+        let Ok(installation_id) = Uuid::parse_str(&w.installation_id) else {
+            continue;
+        };
+        let derived = events
+            .iter()
+            .any(|e| matches!(e, SyncEvent::Install { skill_id, .. } if *skill_id == w.skill_id));
+        let superseded = installations.iter().any(|r| {
+            r.installation_id == installation_id
+                && !matches!(r.state.as_str(), "desired" | "installing" | "installed")
+        });
+        if derived || superseded {
+            continue;
+        }
+        info!(skill_id = %w.skill_id, "reconciler: the held folder is gone or no longer held; installing again");
+        events.push(SyncEvent::Install {
+            installation_id,
+            skill_id: w.skill_id,
+            version: w.version,
+            source: None,
+        });
+    }
 }
 
 // ── MCP snapshot diff ─────────────────────────────────────────────────────────
@@ -5372,7 +5473,37 @@ async fn patch_state(
     state: &Arc<AppState>,
 ) {
     let body = installation_status_body(status, error_message);
+    patch_body(url, installation_id, status, body, registry_url, state).await;
+}
 
+/// Report a skill install refused by a held folder: state `error` (the
+/// ordinary failed-install path) with [`HELD_FOLDER_INSTALL_ERROR_TEXT`].
+async fn report_install_held(installation_id: Uuid, registry_url: &str, state: &Arc<AppState>) {
+    let url = format!(
+        "{}/api/installations/{}",
+        registry_url.trim_end_matches('/'),
+        installation_id
+    );
+    patch_body(
+        url,
+        installation_id,
+        "error",
+        held_folder_status_body(),
+        registry_url,
+        state,
+    )
+    .await;
+}
+
+/// PATCH `body` to an installation-status endpoint (see [`patch_state`]).
+async fn patch_body(
+    url: String,
+    installation_id: Uuid,
+    status: &str,
+    body: serde_json::Value,
+    registry_url: &str,
+    state: &Arc<AppState>,
+) {
     // Load the current access token fresh from SQLite.
     let reg_url = registry_url.to_string();
     let state_clone = Arc::clone(state);

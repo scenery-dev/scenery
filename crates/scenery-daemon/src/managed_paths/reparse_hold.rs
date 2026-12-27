@@ -81,6 +81,25 @@ pub(crate) mod seam {
         CLASSIFY.with(|c| c.get())
     }
 
+    thread_local! {
+        static FAIL_AUDIT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The next `n` audit queue writes here fail.
+    pub(crate) fn fail_audit(n: usize) {
+        FAIL_AUDIT.with(|c| c.set(n));
+    }
+
+    pub(super) fn audit_fails() -> bool {
+        FAIL_AUDIT.with(|c| {
+            let n = c.get();
+            if n > 0 {
+                c.set(n - 1);
+            }
+            n > 0
+        })
+    }
+
     pub(super) fn rename_fails() -> bool {
         RENAMES.with(|c| c.set(c.get() + 1));
         FAIL_RENAME.with(|c| c.get())
@@ -240,77 +259,131 @@ impl std::fmt::Display for SpecialEntry {
 
 impl std::error::Error for SpecialEntry {}
 
-/// Rename the folder at `src` whole into a fresh
-/// `restore-backups/<ts>/reparse-held/<slug>`, the journal entry written
-/// first (`file_delete`, `source`, `detail.reason = "held_reparse_point"`
-/// plus `extra`'s members). Returns where it went. A rename that fails takes
-/// the entry and the empty backup folders back and fails with an error
-/// naming `src`; nothing is copied or deleted.
+/// Rename the folder at `src` whole into `restore-backups/<ts>/reparse-held/<slug>`
+/// and journal it (`file_delete`, `source`, `detail.reason =
+/// "held_reparse_point"` plus `extra`'s members). Returns where it went.
+///
+/// The journal is written only once the rename has worked, so a rename
+/// that keeps failing (another drive, a file in use) never touches it. The
+/// destination is chosen once per hold and kept in the hold record
+/// (`moving_to`, one `state.db` write per hold, not per try): a crash right
+/// after the rename is finished by the next [`pass`], which finds the folder
+/// at that destination and writes the entry then. A journal write that fails
+/// after the rename puts the folder back. Nothing is copied or deleted.
 pub fn move_whole_into_backups(
+    db: &Path,
     journal: &RestoreJournal,
     slug: &str,
     src: &Path,
     source: JournalSource,
     extra: serde_json::Value,
 ) -> Result<PathBuf> {
-    let dest = journal.new_backup_dest(BACKUP_KIND, slug);
-    let dest_std = dest.as_std_path().to_path_buf();
-    let kind_dir = dest_std
+    let prior = recorded(db, src);
+    let dest = match prior.as_ref().and_then(|h| h.moving_to.clone()) {
+        Some(d) => PathBuf::from(d),
+        None => {
+            let d = journal
+                .new_backup_dest(BACKUP_KIND, slug)
+                .as_std_path()
+                .to_path_buf();
+            // A fresh record is `moving` (not yet a hold): a rename that
+            // fails then records `held` as a change of state.
+            let mut h = prior.clone().unwrap_or_else(|| Hold {
+                state: "moving".into(),
+                ..Hold::held("moving whole")
+            });
+            h.path = Some(src.to_string_lossy().to_string());
+            h.slug = Some(slug.to_string());
+            h.moving_to = Some(d.to_string_lossy().to_string());
+            write(db, src, &h).context("reparse hold: recording where the folder goes")?;
+            d
+        }
+    };
+    let kind_dir = dest
         .parent()
         .context("reparse hold: backup path has no parent")?
         .to_path_buf();
     std::fs::create_dir_all(&kind_dir)
         .with_context(|| format!("reparse hold: creating {}", kind_dir.display()))?;
-    let mut detail = serde_json::json!({ "reason": REASON_HELD, "moved_whole": true });
-    if let (Some(d), serde_json::Value::Object(more)) = (detail.as_object_mut(), extra) {
-        d.extend(more);
-    }
-    let drop_folders = || {
+    if let Err(e) = rename(src, &dest) {
+        // No empty backup folders are left while the folder stays.
         let _ = fs_retry::remove_dir(&kind_dir);
         if let Some(ts) = kind_dir.parent() {
             let _ = fs_retry::remove_dir(ts);
         }
-    };
-    if let Err(e) = journal.append(
+        return Err(anyhow::Error::new(e).context(format!(
+            "{} holds a special file (such as an online-only file) and could not be moved whole into Scenery's backups (a folder on another drive is not moved); it was left as it is",
+            src.display()
+        )));
+    }
+    if let Err(e) = journal_move(journal, slug, src, &dest, source, extra) {
+        if rename(&dest, src).is_err() {
+            // Still recorded (`moving_to`): the next pass journals it.
+            return Err(e.context("reparse hold: the folder is in Scenery's backups; its restore entry is written on the next pass"));
+        }
+        return Err(e.context("reparse hold: journaling the move (the folder was put back)"));
+    }
+    Ok(dest)
+}
+
+fn journal_move(
+    journal: &RestoreJournal,
+    slug: &str,
+    src: &Path,
+    dest: &Path,
+    source: JournalSource,
+    extra: serde_json::Value,
+) -> Result<()> {
+    let d = dest.to_string_lossy().to_string();
+    if journal
+        .read_all()
+        .unwrap_or_default()
+        .iter()
+        .any(|e| e.backup_path.as_deref() == Some(d.as_str()))
+    {
+        return Ok(());
+    }
+    let mut detail = serde_json::json!({ "reason": REASON_HELD, "moved_whole": true });
+    if let (Some(dm), serde_json::Value::Object(more)) = (detail.as_object_mut(), extra) {
+        dm.extend(more);
+    }
+    journal.append(
         JournalEntry::new(
             JournalOp::FileDelete,
             source,
             src.to_string_lossy().to_string(),
         )
         .with_slug(slug)
-        .with_backup_path(dest.to_string())
+        .with_backup_path(d)
         .with_detail(detail),
-    ) {
-        drop_folders();
-        return Err(e.context("reparse hold: journaling the move"));
-    }
-    if let Err(e) = rename(src, &dest_std) {
-        let d = dest.to_string();
-        let _ = journal.remove_where(|x| x.backup_path.as_deref() == Some(d.as_str()));
-        drop_folders();
-        return Err(anyhow::Error::new(e).context(format!(
-            "{} holds a special file (such as an online-only file) and could not be moved whole into Scenery's backups (a folder on another drive is not moved); it was left as it is",
-            src.display()
-        )));
-    }
-    Ok(dest_std)
+    )
+}
+
+/// An install that waits for a held folder at its path to clear.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WaitingInstall {
+    pub installation_id: String,
+    pub skill_id: String,
+    pub version: String,
 }
 
 /// A recorded hold: what was found, and the one backup already made of the
 /// folder, if any.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Hold {
-    /// `held` (a special entry, nothing copied) or `copied` (a backup was
-    /// made but the folder could not be removed).
+    /// `held` (a special entry, nothing copied), `copied` (a backup was
+    /// made but the folder could not be removed) or `moving` (a whole move
+    /// is being tried for the first time).
     pub state: String,
     /// Why, in words (for the log and `doctor`).
     pub why: String,
     /// The one backup made of the folder while it stays, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
-    /// `copied`: the fingerprint of the folder left in place, taken right
-    /// after its removal failed. The removal is retried only while the
-    /// folder still equals it (and so the backup holds everything in it).
+    /// `copied`: a stat-level fingerprint (names, kinds, sizes, change
+    /// times; no file is opened) of the folder left in place, taken right
+    /// after its removal failed. The removal is retried only while the folder
+    /// still matches it (and so the backup holds everything in it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
     /// The folder, as given (the key holds it only in its stored form).
@@ -324,6 +397,21 @@ pub struct Hold {
     /// Such a hold is retried by [`revisit_all`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker: Option<String>,
+    /// The registry id of the skill an IT removal left here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_id: Option<String>,
+    /// IT has been told the removal is incomplete: the
+    /// `skill_removal_incomplete` audit row is queued (written in the same
+    /// transaction as this flag). A hold with it set sends
+    /// `skill_removal_completed` when it clears; one without it never does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub it_told: bool,
+    /// Where the whole move goes, chosen once (see [`move_whole_into_backups`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_to: Option<String>,
+    /// An install refused because this folder is held; retried once it clears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_install: Option<WaitingInstall>,
 }
 
 impl Hold {
@@ -336,20 +424,21 @@ impl Hold {
             path: None,
             slug: None,
             marker: None,
+            skill_id: None,
+            it_told: false,
+            moving_to: None,
+            waiting_install: None,
         }
     }
 
     /// A backup was made but the folder could not be removed. The folder's
-    /// fingerprint is taken now, as it was left.
+    /// stat fingerprint is taken now, as it was left.
     pub fn copied(why: impl Into<String>, backup: &Path, left: &Path) -> Self {
         Self {
             state: "copied".into(),
-            why: why.into(),
             backup: Some(backup.to_string_lossy().to_string()),
-            fingerprint: fingerprint(left),
-            path: None,
-            slug: None,
-            marker: None,
+            fingerprint: stat_print(left),
+            ..Self::held(why)
         }
     }
 
@@ -367,13 +456,46 @@ impl Hold {
     }
 }
 
-/// The fingerprint of a folder (`None` for anything else, or one that cannot
-/// be read through).
-fn fingerprint(p: &Path) -> Option<String> {
-    match scenery_core::reparse::classify(p) {
-        Ok(Entry::Dir) => scenery_core::safe_copy::tree_fingerprint(p, &[]).ok(),
-        _ => None,
+/// A stat-level fingerprint of a folder: every entry's relative name, kind,
+/// size and modification time, sorted, hashed. Nothing is opened or read
+/// (a link is not followed, a special entry counts by its kind), so it is
+/// cheap enough for every pass. `None` for anything but a folder, or one
+/// that cannot be listed.
+fn stat_print(p: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if !matches!(scenery_core::reparse::classify(p), Ok(Entry::Dir)) {
+        return None;
     }
+    let mut lines = Vec::new();
+    let mut dirs = vec![p.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for child in std::fs::read_dir(&d).ok()? {
+            let c = child.ok()?.path();
+            let meta = std::fs::symlink_metadata(&c).ok()?;
+            let rel = c.strip_prefix(p).ok()?.to_string_lossy().to_string();
+            let kind = if meta.file_type().is_symlink() {
+                "l"
+            } else if meta.is_dir() {
+                dirs.push(c.clone());
+                "d"
+            } else {
+                "f"
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            lines.push(format!("{kind}\t{}\t{mtime}\t{rel}", meta.len()));
+        }
+    }
+    lines.sort();
+    let mut h = Sha256::new();
+    for l in &lines {
+        h.update(l.as_bytes());
+        h.update(b"\n");
+    }
+    Some(hex::encode(h.finalize()))
 }
 
 fn key(path: &Path) -> String {
@@ -387,9 +509,7 @@ fn open(db: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// The hold recorded for `path`, if any (a read error reads as none).
-pub fn recorded(db: &Path, path: &Path) -> Option<Hold> {
-    let conn = open(db).ok()?;
+fn read(conn: &Connection, path: &Path) -> Option<Hold> {
     let v: Option<String> = conn
         .query_row(
             "SELECT value FROM sync_state WHERE key = ?1",
@@ -402,64 +522,249 @@ pub fn recorded(db: &Path, path: &Path) -> Option<Hold> {
     v.and_then(|v| serde_json::from_str(&v).ok())
 }
 
+fn write_on(conn: &Connection, path: &Path, hold: &Hold) -> Result<()> {
+    let value = serde_json::to_string(hold).context("reparse hold: encode")?;
+    conn.execute(
+        "INSERT INTO sync_state (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![key(path), value],
+    )
+    .context("reparse hold: write")?;
+    Ok(())
+}
+
+fn write(db: &Path, path: &Path, hold: &Hold) -> Result<()> {
+    write_on(&open(db)?, path, hold)
+}
+
+/// The hold recorded for `path`, if any (a read error reads as none).
+pub fn recorded(db: &Path, path: &Path) -> Option<Hold> {
+    read(&open(db).ok()?, path)
+}
+
 /// Whether `path` is a folder an IT removal left in place with its marker
 /// row kept ([`revisit_all`] looks after it; nothing else hashes, uploads or
 /// moves it). Reads through `conn`; a read error reads as no.
 pub fn left_by_removal(conn: &Connection, path: &Path) -> bool {
-    conn.query_row(
-        "SELECT value FROM sync_state WHERE key = ?1",
-        [key(path)],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .and_then(|v| serde_json::from_str::<Hold>(&v).ok())
-    .is_some_and(|h| h.marker.is_some())
+    read(conn, path).is_some_and(|h| h.marker.is_some())
 }
 
-/// Record `hold` for `path`. `true` when this is a change of state (nothing
-/// was recorded, or another state or backup was): the caller then writes its
-/// warning; otherwise it stays quiet. A write that fails also answers `true`,
-/// so a failure is never hidden.
+/// Record `hold` for `path`. What an earlier record knew and `hold` does
+/// not (the kept marker row, the skill id, whether IT was told, where a
+/// whole move goes, a waiting install) is kept. `true` when this is a change
+/// of state (nothing was recorded, or another state or backup was): the
+/// caller then writes its warning; otherwise it stays quiet. A write that
+/// fails also answers `true`, so a failure is never hidden.
 pub fn note(db: &Path, path: &Path, hold: &Hold) -> bool {
     let prior = recorded(db, path);
     let changed = prior
         .as_ref()
         .map_or(true, |p| p.state != hold.state || p.backup != hold.backup);
-    // Who it names (path, slug, kept marker row) is kept up to date
-    // without counting as a change of state.
-    let names_differ = prior.as_ref().map_or(true, |p| {
-        p.marker != hold.marker
-            || p.path != hold.path
-            || p.slug != hold.slug
-            || p.fingerprint != hold.fingerprint
-    });
-    if !changed && !names_differ {
+    let mut merged = hold.clone();
+    if let Some(p) = &prior {
+        merged.marker = merged.marker.or_else(|| p.marker.clone());
+        merged.skill_id = merged.skill_id.or_else(|| p.skill_id.clone());
+        merged.it_told |= p.it_told;
+        merged.moving_to = merged.moving_to.or_else(|| p.moving_to.clone());
+        merged.waiting_install = merged.waiting_install.or_else(|| p.waiting_install.clone());
+        merged.path = merged.path.or_else(|| p.path.clone());
+        merged.slug = merged.slug.or_else(|| p.slug.clone());
+        if !changed {
+            // Same state: the words of the first report stay.
+            merged.why = p.why.clone();
+        }
+    }
+    if prior.as_ref() == Some(&merged) {
         return false;
     }
-    let Ok(value) = serde_json::to_string(hold) else {
+    if write(db, path, &merged).is_err() {
         return true;
-    };
-    if let Ok(conn) = open(db) {
-        let _ = conn.execute(
-            "INSERT INTO sync_state (key, value) VALUES (?1, ?2) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![key(path), value],
-        );
     }
     changed
 }
 
-/// Forget the hold of `path` (the folder was moved or is gone). `true` when
-/// one was recorded.
+fn audit(event_type: &str, skill_id: &str) -> scenery_core::audit::AuditEvent {
+    scenery_core::audit::AuditEvent {
+        event_type: event_type.to_string(),
+        payload: serde_json::json!({ "skill_id": skill_id, "reason": REASON_HELD }),
+    }
+}
+
+/// Queue one audit row (the test seam can make it fail).
+fn queue(conn: &Connection, event: &scenery_core::audit::AuditEvent) -> Result<()> {
+    #[cfg(test)]
+    if seam::audit_fails() {
+        anyhow::bail!("audit write failed (test)");
+    }
+    scenery_core::audit::insert_audit_event(conn, event)
+}
+
+/// Tell IT, once per hold, that the removal of `skill_id` left its folder at
+/// `path`: `skill_removal_incomplete` `{skill_id, reason}` is queued in the
+/// durable audit queue and `it_told` set in ONE transaction, so a failure
+/// leaves neither (the next pass tries again) and a restart neither loses
+/// nor repeats it. Independent of [`note`]'s `newly`, which drift and the
+/// reappear sweep share. `true` when it was queued now.
+pub fn tell_it(db: &Path, path: &Path, slug: &str, skill_id: &str) -> bool {
+    let Ok(mut conn) = open(db) else {
+        return false;
+    };
+    let mut h = read(&conn, path).unwrap_or_else(|| Hold::held("left in place"));
+    if h.it_told {
+        return false;
+    }
+    h.path = h.path.or_else(|| Some(path.to_string_lossy().to_string()));
+    h.slug = h.slug.or_else(|| Some(slug.to_string()));
+    h.skill_id = Some(skill_id.to_string());
+    // Kept even when the report below fails, so a later pass can retry it.
+    let _ = write_on(&conn, path, &h);
+    h.it_told = true;
+    let done = conn
+        .transaction()
+        .map_err(anyhow::Error::from)
+        .and_then(|tx| {
+            queue(&tx, &audit("skill_removal_incomplete", skill_id))?;
+            write_on(&tx, path, &h)?;
+            tx.commit().map_err(anyhow::Error::from)
+        });
+    match done {
+        Ok(()) => true,
+        Err(e) => {
+            warn!(skill_id, error = %e, "could not queue the report of an incomplete removal; retrying on the next pass");
+            false
+        }
+    }
+}
+
+/// Forget the hold of `path` (the folder was moved, removed or is gone, or
+/// no longer holds a special entry). A hold IT was told about sends
+/// `skill_removal_completed` in the same transaction as the delete; if that
+/// fails nothing changes and the next pass clears it again. Empty backup
+/// folders made for a move that never happened go too. `true` when a record
+/// was cleared.
 pub fn clear(db: &Path, path: &Path) -> bool {
+    drop_record(db, path, true)
+}
+
+/// Forget the hold of `path` with no report to IT: a new install of the
+/// tool supersedes the removal it was left over from (nothing was moved).
+pub fn forget(db: &Path, path: &Path) -> bool {
+    drop_record(db, path, false)
+}
+
+fn drop_record(db: &Path, path: &Path, report: bool) -> bool {
+    let Ok(mut conn) = open(db) else {
+        return false;
+    };
+    let Some(h) = read(&conn, path) else {
+        return false;
+    };
+    let done = conn
+        .transaction()
+        .map_err(anyhow::Error::from)
+        .and_then(|tx| {
+            if let (true, true, Some(id)) = (report, h.it_told, h.skill_id.as_deref()) {
+                queue(&tx, &audit("skill_removal_completed", id))?;
+            }
+            tx.execute("DELETE FROM sync_state WHERE key = ?1", [key(path)])
+                .context("reparse hold: clear")?;
+            tx.commit().map_err(anyhow::Error::from)
+        });
+    if let Err(e) = done {
+        warn!(path = %path.display(), error = %e, "could not finish the record of a held folder; retrying on the next pass");
+        return false;
+    }
+    if let Some(d) = h.moving_to.as_deref().map(Path::new) {
+        if std::fs::symlink_metadata(d).is_err() {
+            if let Some(kind) = d.parent() {
+                let _ = fs_retry::remove_dir(kind);
+                if let Some(ts) = kind.parent() {
+                    let _ = fs_retry::remove_dir(ts);
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether `path` is a live hold: a hold is recorded for it and the folder
+/// is there and still holds a special entry (one classify pass, only when a
+/// hold is recorded).
+pub fn held_at(db: &Path, path: &Path) -> bool {
+    recorded(db, path).is_some()
+        && std::fs::symlink_metadata(path).is_ok()
+        && held_reason(path).is_some()
+}
+
+/// Remember that an install of `w` was refused because the folder at `path`
+/// is held; [`waiting_installs`] hands it back once the hold clears.
+pub fn wait_install(db: &Path, path: &Path, slug: &str, why: &str, w: WaitingInstall) {
+    let mut h = Hold::held(why).at(path, slug);
+    h.waiting_install = Some(w);
+    note(db, path, &h);
+}
+
+/// Installs refused because of a held folder, whose folder no longer holds
+/// a special entry (or is gone): their holds are dropped (gone: [`clear`],
+/// with the completion report; still there: [`forget`], the install
+/// supersedes the removal) and they are returned to be installed again. Still held: left, at the cost
+/// of one classify pass each. One query when nothing waits.
+pub fn waiting_installs(db: &Path) -> Vec<WaitingInstall> {
+    let mut out = Vec::new();
+    for (_, hold) in list(db) {
+        let (Some(w), Some(path)) = (hold.waiting_install.clone(), hold.path.as_deref()) else {
+            continue;
+        };
+        let path = Path::new(path);
+        if std::fs::symlink_metadata(path).is_ok() && held_reason(path).is_some() {
+            debug!(path = %path.display(), "an install still waits for a held folder");
+            continue;
+        }
+        let dropped = if std::fs::symlink_metadata(path).is_err() {
+            clear(db, path)
+        } else {
+            forget(db, path)
+        };
+        if dropped {
+            out.push(w);
+        }
+    }
+    out
+}
+
+fn list(db: &Path) -> Vec<(String, Hold)> {
+    let Ok(c) = open(db) else {
+        return Vec::new();
+    };
+    let Ok(mut st) = c.prepare("SELECT key, value FROM sync_state WHERE key LIKE 'reparse_held:%'")
+    else {
+        return Vec::new();
+    };
+    let rows: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map(|it| it.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+    rows.into_iter()
+        .filter_map(|(k, v)| serde_json::from_str(&v).ok().map(|h| (k, h)))
+        .collect()
+}
+
+/// Whether the skill named `slug` is installed and active on this device:
+/// its folder is not pending removal, so [`revisit_all`] never moves it.
+fn tool_active(db: &Path, slug: &str) -> bool {
     open(db)
         .and_then(|c| {
-            c.execute("DELETE FROM sync_state WHERE key = ?1", [key(path)])
-                .context("reparse hold: clear")
+            c.query_row(
+                "SELECT COUNT(*) FROM installed_skills WHERE COALESCE(deactivated, 0) = 0 \
+                 AND (skill_id = ?1 OR skill_id IN \
+                      (SELECT registry_id FROM skill_local_names WHERE local_slug = ?1))",
+                [slug],
+                |r| r.get::<_, i64>(0),
+            )
+            .context("reparse hold: tool state")
         })
-        .is_ok_and(|n| n > 0)
+        // Unknown reads as active: never move what may be in use.
+        .map_or(true, |n| n > 0)
 }
 
 /// A folder one pass looks at, and how a whole move of it is journaled.
@@ -489,28 +794,41 @@ pub enum Pass {
     /// A folder copied earlier, whose removal had failed, is now removed;
     /// the path is the backup made then.
     Removed(PathBuf),
-    /// Still in place; nothing was copied, deleted or journaled for good.
+    /// Still in place; nothing was copied, deleted or journaled.
     /// `newly`: it entered this state on this pass (the caller warns once).
     Stays { why: String, newly: bool },
 }
 
 /// One look at a folder that may be held, cheap while it stays held: one
 /// classify pass and at most one rename; never a copy, never a second
-/// backup, the journal written only right before a rename that can work.
+/// backup, and the journal written only after a rename that worked.
 ///
+/// - A whole move cut short by a crash (`moving_to` holds the folder, its
+///   source is gone): journaled now, [`Pass::Moved`].
 /// - Nothing there: the record (if any) is cleared, [`Pass::Gone`].
 /// - It holds a special entry: one try at the whole-folder move
 ///   ([`move_whole_into_backups`]); it stays held otherwise.
-/// - Recorded `copied`, still equal to what was left: only the removal is
-///   retried. Changed since (the user edited it): the record is cleared and
-///   the caller takes its usual path (a new backup of the new content).
+/// - Recorded `copied`, still matching its stat fingerprint: only the
+///   removal is retried. Changed since (the user edited it): the record is
+///   cleared and the caller takes its usual path (a new backup).
 /// - Recorded `held`, no longer holding a special entry: cleared, usual path.
 ///
 /// A record cleared here is logged at warn (a change of state); a pass that
 /// changes nothing is quiet.
 pub fn pass(m: &Mover<'_>) -> Pass {
     let rec = recorded(m.db, m.src);
-    if std::fs::symlink_metadata(m.src).is_err() {
+    let src_there = std::fs::symlink_metadata(m.src).is_ok();
+    if let (false, Some(d)) = (src_there, rec.as_ref().and_then(|h| h.moving_to.clone())) {
+        let d = PathBuf::from(d);
+        if std::fs::symlink_metadata(&d).is_ok()
+            && journal_move(m.journal, m.slug, m.src, &d, m.source, m.extra.clone()).is_ok()
+        {
+            clear(m.db, m.src);
+            warn!(who = m.who, path = %m.src.display(), backup = %d.display(), "a whole move of a held folder cut short earlier is journaled now");
+            return Pass::Moved(d);
+        }
+    }
+    if !src_there {
         if rec.is_some() && clear(m.db, m.src) {
             warn!(who = m.who, path = %m.src.display(), "the folder Scenery could not move is gone; it is no longer held");
         }
@@ -519,14 +837,17 @@ pub fn pass(m: &Mover<'_>) -> Pass {
     if let Some(why) = held_reason(m.src) {
         if let Some(reason) = cannot_rename(m.src, m.journal) {
             let why = format!("{why}; {reason}");
-            let newly = note(
-                m.db,
-                m.src,
-                &keep_marker(Hold::held(&why), &rec).at(m.src, m.slug),
-            );
+            let newly = note(m.db, m.src, &Hold::held(&why).at(m.src, m.slug));
             return Pass::Stays { why, newly };
         }
-        return match move_whole_into_backups(m.journal, m.slug, m.src, m.source, m.extra.clone()) {
+        return match move_whole_into_backups(
+            m.db,
+            m.journal,
+            m.slug,
+            m.src,
+            m.source,
+            m.extra.clone(),
+        ) {
             Ok(dest) => {
                 clear(m.db, m.src);
                 warn!(
@@ -539,11 +860,7 @@ pub fn pass(m: &Mover<'_>) -> Pass {
             }
             Err(e) => {
                 let why = format!("{e:#}");
-                let newly = note(
-                    m.db,
-                    m.src,
-                    &keep_marker(Hold::held(&why), &rec).at(m.src, m.slug),
-                );
+                let newly = note(m.db, m.src, &Hold::held(&why).at(m.src, m.slug));
                 Pass::Stays { why, newly }
             }
         };
@@ -556,7 +873,7 @@ pub fn pass(m: &Mover<'_>) -> Pass {
         let backup_kept = backup
             .as_deref()
             .is_some_and(|b| std::fs::symlink_metadata(b).is_ok());
-        let same = rec.fingerprint.is_none() || fingerprint(m.src) == rec.fingerprint;
+        let same = rec.fingerprint.is_none() || stat_print(m.src) == rec.fingerprint;
         if let (true, true, Some(backup)) = (backup_kept, same, backup) {
             return match remove_entry(m.src) {
                 Ok(()) => {
@@ -567,10 +884,14 @@ pub fn pass(m: &Mover<'_>) -> Pass {
                 Err(e) => {
                     debug!(who = m.who, path = %m.src.display(), error = %e, "the copied folder still cannot be removed");
                     // A removal that failed part-way took out only what the
-                    // backup holds: what is left is the new baseline.
-                    let mut now = rec.clone();
-                    now.fingerprint = fingerprint(m.src);
-                    note(m.db, m.src, &now);
+                    // backup holds: what is left is the new baseline (one
+                    // more stat walk, only when something was taken out).
+                    let now = stat_print(m.src);
+                    if now != rec.fingerprint {
+                        let mut h = rec.clone();
+                        h.fingerprint = now;
+                        note(m.db, m.src, &h);
+                    }
                     Pass::Stays {
                         why: rec.why,
                         newly: false,
@@ -579,22 +900,18 @@ pub fn pass(m: &Mover<'_>) -> Pass {
             };
         }
     }
-    clear(m.db, m.src);
-    warn!(who = m.who, path = %m.src.display(), "the folder Scenery could not move has changed or no longer holds a special file; it is handled as usual again");
+    if rec.marker.is_none() {
+        clear(m.db, m.src);
+        warn!(who = m.who, path = %m.src.display(), "the folder Scenery could not move has changed or no longer holds a special file; it is handled as usual again");
+    }
+    // A removal's record stays until its folder is moved or gone, so the
+    // completion is reported only then.
     Pass::Normal
 }
 
-/// A held record keeps the marker row an earlier record named.
-fn keep_marker(h: Hold, prior: &Option<Hold>) -> Hold {
-    match prior.as_ref().and_then(|p| p.marker.as_deref()) {
-        Some(mk) => h.with_marker(mk),
-        None => h,
-    }
-}
-
-/// Why a rename of `src` into the backups cannot work, known without trying
-/// (and so without journaling): the backups are on another drive. Windows
-/// only (a drive letter or share differs); `None` elsewhere.
+/// Why a rename of `src` into the backups cannot work, known without trying:
+/// the backups are on another drive. Windows only (a drive letter or share
+/// differs); `None` elsewhere.
 fn cannot_rename(src: &Path, journal: &RestoreJournal) -> Option<String> {
     #[cfg(windows)]
     {
@@ -621,28 +938,19 @@ fn cannot_rename(src: &Path, journal: &RestoreJournal) -> Option<String> {
 }
 
 /// Every hold an IT removal recorded with a kept marker row, looked at again
-/// (one [`pass`] each, under the skill-removal lock): moved whole or gone,
-/// the marker row goes and the record is cleared. Any other recorded hold
-/// whose folder is gone is cleared too (its owner's own pass handles the
-/// rest). Cheap with nothing recorded: one query.
+/// under the skill-removal lock:
+///
+/// - IT not told yet (the queue write failed): told now ([`tell_it`]).
+/// - The tool is installed and active again, or an install waits on the
+///   folder: never moved here (only a folder pending removal is).
+/// - Otherwise one [`pass`]: moved whole, removed or gone, the marker row
+///   goes and the record is cleared (with `skill_removal_completed` when IT
+///   was told).
+///
+/// Any other recorded hold whose folder is gone is cleared too. Cheap with
+/// nothing recorded: one query.
 pub fn revisit_all(db: &Path, journal: &RestoreJournal) {
-    let rows: Vec<(String, String)> = match open(db).and_then(|c| {
-        let mut st = c
-            .prepare("SELECT key, value FROM sync_state WHERE key LIKE 'reparse_held:%'")
-            .context("reparse hold: list")?;
-        let rows = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .context("reparse hold: list")?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
-    }) {
-        Ok(r) => r,
-        Err(e) => {
-            debug!(error = %e, "reparse hold: cannot list holds; retrying later");
-            return;
-        }
-    };
+    let rows = list(db);
     if rows.is_empty() {
         return;
     }
@@ -650,22 +958,24 @@ pub fn revisit_all(db: &Path, journal: &RestoreJournal) {
         Ok(Some(l)) => l,
         _ => return,
     };
-    for (key, value) in rows {
-        let Ok(hold) = serde_json::from_str::<Hold>(&value) else {
-            continue;
-        };
+    for (_, hold) in rows {
         let Some(path) = hold.path.as_deref().map(PathBuf::from) else {
             continue;
         };
+        let slug = hold.slug.clone().unwrap_or_default();
         let Some(marker) = hold.marker.clone() else {
-            if std::fs::symlink_metadata(&path).is_err() {
-                if let Ok(c) = open(db) {
-                    let _ = c.execute("DELETE FROM sync_state WHERE key = ?1", [&key]);
-                }
+            if std::fs::symlink_metadata(&path).is_err() && hold.waiting_install.is_none() {
+                clear(db, &path);
             }
             continue;
         };
-        let slug = hold.slug.clone().unwrap_or_default();
+        if let (false, Some(id)) = (hold.it_told, hold.skill_id.as_deref()) {
+            tell_it(db, &path, &slug, id);
+        }
+        if hold.waiting_install.is_some() || tool_active(db, &slug) {
+            debug!(path = %path.display(), "a held folder of an active tool is not moved");
+            continue;
+        }
         let m = Mover {
             db,
             journal,
@@ -683,6 +993,7 @@ pub fn revisit_all(db: &Path, journal: &RestoreJournal) {
                 // so nothing of it is ever copied here. A move that fails is
                 // recorded again and retried on the next pass.
                 match move_whole_into_backups(
+                    db,
                     journal,
                     &slug,
                     &path,
@@ -690,6 +1001,7 @@ pub fn revisit_all(db: &Path, journal: &RestoreJournal) {
                     serde_json::json!({}),
                 ) {
                     Ok(dest) => {
+                        clear(db, &path);
                         drop_marker(db, &marker);
                         warn!(path = %path.display(), backup = %dest.display(), "a skill folder Scenery removed is moved whole into Scenery's backups now");
                     }
@@ -712,6 +1024,22 @@ pub fn revisit_all(db: &Path, journal: &RestoreJournal) {
             }
         }
     }
+}
+
+/// The folder a held skill named `slug` was moved whole into, newest first
+/// (for a message that says where it went).
+pub fn held_backup_for(journal: &RestoreJournal, slug: &str) -> Option<PathBuf> {
+    journal
+        .read_all()
+        .ok()?
+        .into_iter()
+        .rev()
+        .filter(|e| {
+            e.slug.as_deref() == Some(slug)
+                && e.detail.get("reason").and_then(|v| v.as_str()) == Some(REASON_HELD)
+        })
+        .filter_map(|e| e.backup_path.map(PathBuf::from))
+        .find(|b| std::fs::symlink_metadata(b).is_ok())
 }
 
 fn drop_marker(db: &Path, marker: &str) {

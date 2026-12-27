@@ -266,6 +266,13 @@ pub fn write_audit_event_direct(db_path: &camino::Utf8Path, event: &AuditEvent) 
 
 fn write_audit_event_direct_inner(db_path: &camino::Utf8Path, event: &AuditEvent) -> Result<()> {
     let conn = Connection::open(db_path).context("failed to open state DB for audit")?;
+    insert_audit_event(&conn, event)
+}
+
+/// [`write_audit_event_direct`] through an open connection (or transaction),
+/// with the error returned: a caller that must know the event is queued (and
+/// record that in the same transaction) uses this.
+pub fn insert_audit_event(conn: &Connection, event: &AuditEvent) -> Result<()> {
     let payload_json =
         serde_json::to_string(&event.payload).context("failed to serialize audit event payload")?;
     let now = unix_now() as i64;
