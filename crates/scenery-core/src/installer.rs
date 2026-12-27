@@ -381,7 +381,10 @@ pub fn reactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
         target_version_dir
     } else {
         let mut entries: Vec<std::path::PathBuf> = fs::read_dir(&versions_dir)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter_map(|e| e.ok())
+            // A name `links::set_active` keeps beside a link is no version.
+            .filter(|e| !crate::links::is_side_name(&e.file_name()))
+            .map(|e| e.path())
             .filter(|p| p.is_dir())
             .collect();
         entries.sort();
@@ -722,6 +725,54 @@ mod tests {
             .expect("should query");
         assert_eq!(status, "active");
 
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
+    }
+
+    #[test]
+    fn reactivate_never_takes_a_side_name_for_a_version() {
+        let root = temp_root("reactivate-side");
+        let state = AppState::bootstrap_in(root.clone()).expect("state bootstrap should succeed");
+        let version = install_example_skill(&state);
+        deactivate_skill(&state, "contract-compare").expect("deactivate should succeed");
+        let versions = state.root_dir.join("skills/contract-compare/versions");
+        // The recorded version is gone; only what set_active leaves beside a
+        // link remains.
+        crate::fs_retry::remove_dir_all(versions.join(&version).as_std_path()).expect("remove");
+        fs::create_dir_all(versions.join(".9.9.9.scenery-replaced-1").join("x")).expect("side");
+
+        let err = reactivate_skill(&state, "contract-compare").expect_err("no version left");
+        assert!(err.to_string().contains("no version directories"), "{err}");
+        let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
+    }
+
+    #[test]
+    fn reinstall_moves_a_real_folder_at_active_aside() {
+        let root = temp_root("install-active-folder");
+        let state = AppState::bootstrap_in(root.clone()).expect("state bootstrap should succeed");
+        let version = install_example_skill(&state);
+        let install_root = state.root_dir.join("skills/contract-compare");
+        let active = install_root.join("active");
+        // A copy that followed links left a real folder where the link was.
+        crate::links::remove_link(active.as_std_path()).expect("unlink");
+        fs::create_dir(&active).expect("real folder");
+        fs::write(active.join("stale.txt"), "stale").expect("write");
+
+        install_example_skill(&state);
+
+        assert!(crate::links::points_at(
+            active.as_std_path(),
+            install_root.join("versions").join(&version).as_std_path()
+        ));
+        let aside: Vec<_> = fs::read_dir(&install_root)
+            .expect("list")
+            .filter_map(|e| e.ok())
+            .filter(|e| crate::links::is_side_name(&e.file_name()))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(
+            fs::read_to_string(aside[0].path().join("stale.txt")).expect("kept"),
+            "stale"
+        );
         let _ = crate::fs_retry::remove_dir_all(state.root_dir.as_std_path());
     }
 

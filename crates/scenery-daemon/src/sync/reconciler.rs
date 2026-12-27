@@ -4378,9 +4378,9 @@ fn deactivate_skill_blocking(state: &AppState, skill_id: &str) -> Result<()> {
         scenery_core::links::remove_link(active_dir.as_std_path())
             .with_context(|| format!("failed to remove active symlink for {skill_id}"))?;
     } else if active_dir.exists() {
-        std::fs::remove_file(&active_dir)
-            .or_else(|_| fs_retry::remove_dir_all(active_dir.as_std_path()))
-            .with_context(|| format!("failed to remove active symlink for {skill_id}"))?;
+        // A real folder or file there is moved aside, never deleted.
+        scenery_core::links::move_aside(active_dir.as_std_path())
+            .with_context(|| format!("failed to move {active_dir} aside for {skill_id}"))?;
     }
 
     let now = scenery_core::timefmt::now_rfc3339();

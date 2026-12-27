@@ -20,9 +20,17 @@ fn dir_link_round_trips() {
     create_dir_link(&target, &link).unwrap();
 
     assert!(is_link(&link));
+    // Unix: the target as given. Windows: the junction holds the resolved
+    // target (no 8.3 names, no links on the way).
+    #[cfg(unix)]
     assert_eq!(
         read_target(&link).unwrap(),
         crate::path_key::normalize(&target)
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        read_target(&link).unwrap(),
+        crate::path_key::canonical(&target).unwrap()
     );
     assert!(points_at(&link, &target));
     assert_eq!(
@@ -173,6 +181,33 @@ fn junction_past_max_path() {
     assert!(target.join("SKILL.md").exists());
 }
 
+#[cfg(windows)]
+thread_local! {
+    /// Makes `set_active`'s second rename fail on this thread.
+    pub(super) static FAIL_SECOND_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The names in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// The one `.active.scenery-replaced-*` entry in `dir`.
+fn replaced_in(dir: &Path) -> PathBuf {
+    let found: Vec<String> = names_in(dir)
+        .into_iter()
+        .filter(|n| n.starts_with(".active.scenery-replaced-"))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(is_side_name(std::ffi::OsStr::new(&found[0])));
+    dir.join(&found[0])
+}
+
 #[test]
 fn set_active_replaces_a_link_never_a_folder() {
     let t = tempfile::tempdir().unwrap();
@@ -188,19 +223,141 @@ fn set_active_replaces_a_link_never_a_folder() {
     assert!(points_at(&active, &v2));
     assert!(v1.exists(), "the old version folder stays");
     // Nothing is left beside it.
-    let names: Vec<_> = fs::read_dir(t.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(names_in(t.path()), ["active", "versions"]);
 
-    let real = t.path().join("real-active");
+    // A real folder at `active` is moved aside whole, never deleted.
+    let real = t.path().join("real");
     fs::create_dir(&real).unwrap();
-    fs::write(real.join("keep.txt"), b"keep").unwrap();
-    let err = set_active(&v2, &real).unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(classify(&real).unwrap(), Entry::Dir);
-    assert_eq!(fs::read(real.join("keep.txt")).unwrap(), b"keep");
+    let real_active = real.join("active");
+    fs::create_dir(&real_active).unwrap();
+    fs::write(real_active.join("keep.txt"), b"keep").unwrap();
+
+    set_active(&v2, &real_active).unwrap();
+
+    assert!(points_at(&real_active, &v2));
+    let aside = replaced_in(&real);
+    assert_eq!(classify(&aside).unwrap(), Entry::Dir);
+    assert_eq!(fs::read(aside.join("keep.txt")).unwrap(), b"keep");
+}
+
+#[test]
+fn set_active_moves_a_plain_file_aside() {
+    let t = tempfile::tempdir().unwrap();
+    let v2 = t.path().join("v2");
+    fs::create_dir(&v2).unwrap();
+    let active = t.path().join("active");
+    fs::write(&active, b"a file").unwrap();
+
+    set_active(&v2, &active).unwrap();
+
+    assert!(points_at(&active, &v2));
+    assert_eq!(fs::read(replaced_in(t.path())).unwrap(), b"a file");
+}
+
+#[test]
+fn set_active_adds_a_counter_when_the_side_name_is_taken() {
+    let t = tempfile::tempdir().unwrap();
+    let v2 = t.path().join("v2");
+    fs::create_dir(&v2).unwrap();
+    let active = t.path().join("active");
+    fs::create_dir(&active).unwrap();
+    fs::write(active.join("one.txt"), b"1").unwrap();
+    set_active(&v2, &active).unwrap();
+    // Again within the same second: the second one gets a counter.
+    remove_link(&active).unwrap();
+    fs::create_dir(&active).unwrap();
+    fs::write(active.join("two.txt"), b"2").unwrap();
+    set_active(&v2, &active).unwrap();
+
+    let aside: Vec<String> = names_in(t.path())
+        .into_iter()
+        .filter(|n| n.starts_with(".active.scenery-replaced-"))
+        .collect();
+    assert_eq!(aside.len(), 2, "{aside:?}");
+    let has = |f: &str| aside.iter().any(|n| t.path().join(n).join(f).exists());
+    assert!(has("one.txt") && has("two.txt"));
+}
+
+/// Windows: the folder is moved aside, the junction to a missing target
+/// fails, and the folder is moved back. Unix: the parent folder cannot be
+/// written, so the move aside fails and nothing is touched.
+#[test]
+fn set_active_leaves_the_folder_when_it_cannot_finish() {
+    let t = tempfile::tempdir().unwrap();
+    let active = t.path().join("active");
+    fs::create_dir(&active).unwrap();
+    fs::write(active.join("keep.txt"), b"keep").unwrap();
+    let target = t.path().join("missing");
+    #[cfg(unix)]
+    let _restore = {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            }
+        }
+        fs::set_permissions(t.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        Restore(t.path().to_path_buf())
+    };
+
+    let result = set_active(&target, &active);
+
+    assert!(result.is_err());
+    assert_eq!(classify(&active).unwrap(), Entry::Dir);
+    assert_eq!(fs::read(active.join("keep.txt")).unwrap(), b"keep");
+    #[cfg(windows)]
+    assert_eq!(names_in(t.path()), ["active"]);
+}
+
+#[test]
+fn side_names_are_recognised() {
+    for n in [
+        ".active.scenery-new",
+        ".active.scenery-old",
+        ".active.scenery-replaced-1767000000",
+        ".active.scenery-replaced-1767000000-2",
+        ".1.2.0.scenery-new",
+    ] {
+        assert!(is_side_name(std::ffi::OsStr::new(n)), "{n}");
+    }
+    for n in ["active", "1.2.0", ".scenery-managed.json", "SKILL.md"] {
+        assert!(!is_side_name(std::ffi::OsStr::new(n)), "{n}");
+    }
+}
+
+#[test]
+fn a_junction_points_only_at_a_resolved_local_drive() {
+    let w = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+    assert_eq!(
+        drive_rest(&w(r"\\?\C:\Users\x")),
+        Some(w(r"C:\Users\x").as_slice())
+    );
+    // What canonicalising a SUBST drive or a folder link to a share yields.
+    assert_eq!(drive_rest(&w(r"\\?\UNC\server\share\x")), None);
+    assert_eq!(drive_rest(&w(r"\\?\Volume{0b1c2d3e}\x")), None);
+    assert_eq!(drive_rest(&w(r"C:\x")), None);
+    assert_eq!(drive_rest(&w(r"\\server\share\x")), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn set_active_keeps_the_old_link_when_the_swap_fails() {
+    let t = tempfile::tempdir().unwrap();
+    let v1 = t.path().join("v1");
+    let v2 = t.path().join("v2");
+    fs::create_dir_all(&v1).unwrap();
+    fs::create_dir_all(&v2).unwrap();
+    let active = t.path().join("active");
+    set_active(&v1, &active).unwrap();
+
+    FAIL_SECOND_RENAME.with(|f| f.set(true));
+    let result = set_active(&v2, &active);
+    FAIL_SECOND_RENAME.with(|f| f.set(false));
+
+    assert!(result.is_err());
+    assert!(points_at(&active, &v1), "the old link is back");
+    assert_eq!(names_in(t.path()), ["active", "v1", "v2"]);
 }
 
 #[cfg(windows)]
@@ -245,6 +402,30 @@ fn mount_point_buffer_layout() {
     let long = vec![u16::from(b'a'); 9000];
     assert_eq!(
         mount_point_buffer(&long, &long).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+/// A special entry (Unix: a FIFO; Windows: an online-only file or another
+/// reparse point, the same `OtherReparse` branch) is never moved or replaced.
+#[cfg(unix)]
+#[test]
+fn set_active_never_moves_a_special_entry() {
+    let t = tempfile::tempdir().unwrap();
+    let v = t.path().join("v");
+    fs::create_dir(&v).unwrap();
+    let active = t.path().join("active");
+    let c = std::ffi::CString::new(active.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `c` is a NUL-terminated path alive for the call.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+
+    let err = set_active(&v, &active).unwrap_err();
+
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(classify(&active).unwrap(), Entry::OtherReparse { tag: 0 });
+    assert_eq!(names_in(t.path()), ["active", "v"]);
+    assert_eq!(
+        move_aside(&active).unwrap_err().kind(),
         io::ErrorKind::InvalidInput
     );
 }

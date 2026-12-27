@@ -1828,3 +1828,47 @@ fn an_installation_id_on_two_rows_still_uninstalls_the_right_folders() {
     );
     cleanup(&root);
 }
+
+/// A crash between `links::set_active`'s two renames (Windows) leaves no
+/// `active` and the two side links. The next snapshot reads the skill as not
+/// installed here and derives an Install, whose `install_layout` finds the
+/// version local and calls `flip_active_symlink` -> `set_active`, which
+/// clears the side links first (`links_tests::set_active_clears_side_links_a_crash_left`).
+#[test]
+fn snapshot_reinstalls_after_a_crash_between_the_active_renames() {
+    let root = temp_root("snapshot-active-crash");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    seed_skill_with_fs(&state, "crashed-skill", "1.0.0", true);
+    let conn = Connection::open(&state.db_path).unwrap();
+    seed_skill(&conn, "crashed-skill", "1.0.0", false);
+    let install_root = state.root_dir.join("skills").join("crashed-skill");
+    let version_dir = install_root.join("versions").join("1.0.0");
+    for side in [".active.scenery-old", ".active.scenery-new"] {
+        scenery_core::links::create_dir_link(
+            version_dir.as_std_path(),
+            install_root.join(side).as_std_path(),
+        )
+        .unwrap();
+    }
+
+    let installations = vec![InstallationRecord {
+        installation_id: install_id(),
+        skill_id: "crashed-skill".to_string(),
+        version: "1.0.0".to_string(),
+        state: "installed".to_string(),
+        source: None,
+        local_slug: None,
+        authorship: None,
+        branch_state: None,
+        base_version: None,
+        desired_at: None,
+    }];
+
+    let events = build_derived_events_blocking(installations, &state);
+
+    assert!(
+        matches!(events.as_slice(), [SyncEvent::Install { skill_id, .. }] if skill_id == "crashed-skill"),
+        "a missing active link must derive an install: {events:?}"
+    );
+    cleanup(&root);
+}

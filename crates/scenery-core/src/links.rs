@@ -161,7 +161,15 @@ pub fn points_at(link: &Path, target: &Path) -> bool {
 /// The versioned layout's `active` link (and the `--link` version dir). Same rules as create_dir_link;
 /// replaces an existing `active` link, never a real folder.
 ///
-/// Anything at `active` that is not a link: `InvalidInput`, untouched.
+/// A real folder or plain file at `active` (Scenery never makes one; a copy
+/// or restore that followed links can) is never deleted and never left in
+/// the way: it is moved aside to `.<name>.scenery-replaced-<unix seconds>`
+/// in the same folder (a counter is added when that name is taken), a
+/// warning names it, and the link is made. If the link then cannot be made
+/// the entry is moved back. Anything else there (an online-only file, a
+/// mounted volume or another reparse point) fails with `InvalidInput` and is
+/// never moved; so does a move aside that fails. Names of this form are
+/// [`is_side_name`] and are never read as a version or a skill.
 ///
 /// Unix: an existing link is unlinked, then the symlink is made (the
 /// sequence the runner has always used). Windows: the new junction is made
@@ -176,11 +184,21 @@ pub fn set_active(version_dir: &Path, active: &Path) -> io::Result<()> {
     let existing = classify(active)?;
     match existing {
         Entry::Missing | Entry::Link(_) => {}
-        _ => {
+        Entry::Dir | Entry::File => {
+            let aside = move_aside(active)?;
+            if let Err(e) = set_active(version_dir, active) {
+                if classify(active).ok() == Some(Entry::Missing) {
+                    let _ = crate::fs_retry::rename(&aside, active);
+                }
+                return Err(e);
+            }
+            return Ok(());
+        }
+        Entry::OtherReparse { .. } => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "{} is not a link, so Scenery did not replace it",
+                    "{} is a special entry (such as an online-only file), so Scenery did not replace it",
                     active.display()
                 ),
             ))
@@ -206,7 +224,7 @@ pub fn set_active(version_dir: &Path, active: &Path) -> io::Result<()> {
             let _ = remove_link(&new);
             return Err(e);
         }
-        if let Err(e) = crate::fs_retry::rename(&new, active) {
+        if let Err(e) = second_rename(&new, active) {
             // Put the old link back where it was.
             if crate::fs_retry::rename(&old, active).is_ok() {
                 let _ = remove_link(&new);
@@ -217,6 +235,84 @@ pub fn set_active(version_dir: &Path, active: &Path) -> io::Result<()> {
         let _ = remove_link(&old);
         Ok(())
     }
+}
+
+/// The marks of the names [`set_active`] puts beside a link: `.<name>` then
+/// one of these.
+const SIDE_NEW: &str = ".scenery-new";
+const SIDE_OLD: &str = ".scenery-old";
+const SIDE_REPLACED: &str = ".scenery-replaced-";
+
+/// A name [`set_active`] puts beside a link (`.<name>.scenery-new`,
+/// `.<name>.scenery-old`, `.<name>.scenery-replaced-<n>`): never a version,
+/// a skill or anything to upload. Every listing of a folder holding such a
+/// link skips these names through this one test.
+pub fn is_side_name(name: &std::ffi::OsStr) -> bool {
+    let n = name.to_string_lossy();
+    n.starts_with('.')
+        && (n.ends_with(SIDE_NEW) || n.ends_with(SIDE_OLD) || n.contains(SIDE_REPLACED))
+}
+
+/// Moves the real folder or file at `p` to `.<name>.scenery-replaced-<unix
+/// seconds>[-<n>]` beside it (through `fs_retry::rename`, with a warning
+/// naming both) and returns where it went. A name already taken gets the
+/// next counter; nothing is deleted or written over.
+///
+/// Only a plain folder or file is moved: anything else (missing, a link, an
+/// online-only file or another reparse point) is `InvalidInput`, untouched.
+pub fn move_aside(p: &Path) -> io::Result<PathBuf> {
+    if !matches!(classify(p)?, Entry::Dir | Entry::File) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} is not a plain folder or file, so Scenery did not move it",
+                p.display()
+            ),
+        ));
+    }
+    let name = p.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no name", p.display()),
+        )
+    })?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    for n in 0..1000u32 {
+        let mut side = std::ffi::OsString::from(".");
+        side.push(name);
+        side.push(format!("{SIDE_REPLACED}{secs}"));
+        if n > 0 {
+            side.push(format!("-{n}"));
+        }
+        let to = p.with_file_name(side);
+        if classify(&to)? != Entry::Missing {
+            continue;
+        }
+        crate::fs_retry::rename(p, &to)?;
+        tracing::warn!(
+            path = %p.display(),
+            moved_to = %to.display(),
+            "links: a real folder or file was where a link belongs; moved it aside"
+        );
+        return Ok(to);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("no free name beside {} to move it aside", p.display()),
+    ))
+}
+
+/// The rename that puts the new link in place; tests can make it fail.
+#[cfg(windows)]
+fn second_rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::FAIL_SECOND_RENAME.with(|f| f.get()) {
+        return Err(io::Error::other("second rename failed (test)"));
+    }
+    crate::fs_retry::rename(from, to)
 }
 
 /// `.<name>.scenery-new` and `.<name>.scenery-old` beside `active`.
@@ -234,7 +330,7 @@ fn side_names(active: &Path) -> io::Result<(PathBuf, PathBuf)> {
         n.push(suffix);
         active.with_file_name(n)
     };
-    Ok((side(".scenery-new"), side(".scenery-old")))
+    Ok((side(SIDE_NEW), side(SIDE_OLD)))
 }
 
 /// Removes a side link a crash left; anything else there stops the call.
@@ -248,6 +344,21 @@ fn clear_side_link(p: &Path) -> io::Result<()> {
             format!("{} is in the way and is not a link", p.display()),
         )),
     }
+}
+
+/// The `X:\...` part of a resolved `\\?\X:\...` path, as UTF-16; `None` for
+/// anything else (a share `\\?\UNC\...`, a volume, a relative path), which a
+/// junction must not point at.
+#[cfg(any(windows, test))]
+fn drive_rest(wide: &[u16]) -> Option<&[u16]> {
+    let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    wide.strip_prefix(prefix.as_slice()).filter(|r| {
+        r.len() >= 3
+            && r[0] < 0x80
+            && (r[0] as u8).is_ascii_alphabetic()
+            && r[1] == u16::from(b':')
+            && r[2] == u16::from(b'\\')
+    })
 }
 
 /// A `REPARSE_DATA_BUFFER` for `IO_REPARSE_TAG_MOUNT_POINT`: substitute name
@@ -320,20 +431,17 @@ mod win {
         } else {
             target.to_path_buf()
         };
-        let vt = crate::reparse::verbatim_path(&target)?;
+        // Resolved first (`GetFinalPathNameByHandleW`): a SUBST drive becomes
+        // the real drive, and a folder link on the way to a share becomes
+        // `\\?\UNC\...`, which the drive check below refuses. A junction
+        // never holds a per-session drive letter or a path through a link.
+        // A share named outright is refused before anything is opened.
+        let named = crate::reparse::verbatim_path(&target)?;
+        let named: Vec<u16> = named.as_os_str().encode_wide().collect();
+        super::drive_rest(&named).ok_or_else(not_local)?;
+        let vt = std::fs::canonicalize(&target)?;
         let wide: Vec<u16> = vt.as_os_str().encode_wide().collect();
-        let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
-        // `\\?\X:\...`: anything else (a share, a volume) is not a drive path.
-        let rest = wide
-            .strip_prefix(prefix.as_slice())
-            .filter(|r| {
-                r.len() >= 3
-                    && r[0] < 0x80
-                    && (r[0] as u8).is_ascii_alphabetic()
-                    && r[1] == u16::from(b':')
-                    && r[2] == u16::from(b'\\')
-            })
-            .ok_or_else(not_local)?;
+        let rest = super::drive_rest(&wide).ok_or_else(not_local)?;
         let root: Vec<u16> = rest[..3].iter().copied().chain(Some(0)).collect();
         // SAFETY: `root` is a NUL-terminated `X:\` alive for the call.
         let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
