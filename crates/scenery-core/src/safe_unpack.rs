@@ -105,21 +105,27 @@ fn precheck_github_tar(archive: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Create `dest/<comps[..n]>` directories one at a time, refusing any
-/// existing symlink on the way.
+/// Create `dest/<comps[..n]>` directories one at a time, top-down, each
+/// existing component classified ([`crate::reparse::classify`], never
+/// followed) before anything below it is created: a link (a symlink, on
+/// Windows a junction too) or any other non-folder on the way is refused.
+/// Once one component is missing everything below it is made new.
 fn ensure_dirs(dest: &Path, comps: &[std::ffi::OsString]) -> Result<PathBuf> {
+    use crate::reparse::Entry;
     let mut cur = dest.to_path_buf();
     for c in comps {
         cur.push(c);
-        match fs::symlink_metadata(&cur) {
-            Ok(m) if m.file_type().is_symlink() => {
-                anyhow::bail!("symlink in unpack path: {}", cur.display())
-            }
-            Ok(m) if m.is_dir() => {}
-            Ok(_) => anyhow::bail!("path component is not a directory: {}", cur.display()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&cur)
+        match crate::reparse::classify(&cur).context("failed to stat unpack path")? {
+            Entry::Link(_) => anyhow::bail!("symlink in unpack path: {}", cur.display()),
+            Entry::Dir => {}
+            Entry::Missing => fs::create_dir(&cur)
                 .with_context(|| format!("failed to create dir: {}", cur.display()))?,
-            Err(e) => return Err(e).context("failed to stat unpack path"),
+            #[cfg(windows)]
+            Entry::OtherReparse { .. } => anyhow::bail!(
+                "special entry in unpack path (such as an online-only folder), not a directory: {}",
+                cur.display()
+            ),
+            _ => anyhow::bail!("path component is not a directory: {}", cur.display()),
         }
     }
     Ok(cur)
@@ -161,14 +167,17 @@ fn write_file<R: Read>(
         .context("archive file entry has an empty path")?;
     let dir = ensure_dirs(dest, parents)?;
     let target = dir.join(name);
-    match fs::symlink_metadata(&target) {
-        Ok(m) if m.is_file() => fs::remove_file(&target).context("failed to replace file")?,
-        Ok(_) => anyhow::bail!(
+    // Classified, never followed: only a plain file is replaced; a link, an
+    // online-only file or any other entry is refused and left as it is.
+    match crate::reparse::classify(&target).context("failed to stat unpack target")? {
+        crate::reparse::Entry::File => {
+            crate::fs_retry::remove_file(&target).context("failed to replace file")?
+        }
+        crate::reparse::Entry::Missing => {}
+        _ => anyhow::bail!(
             "unpack target exists and is not a file: {}",
             target.display()
         ),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).context("failed to stat unpack target"),
     }
     let mut out = fs::OpenOptions::new()
         .write(true)

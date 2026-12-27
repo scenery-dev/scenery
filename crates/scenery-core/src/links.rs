@@ -27,21 +27,47 @@ use std::path::{Path, PathBuf};
 /// Debug builds: "1" makes create_dir_link fail with ERROR_PRIVILEGE_NOT_HELD (1314), so box tests reach Copy.
 pub const NO_DIR_LINKS_ENV: &str = "SCENERY_TEST_NO_DIR_LINKS";
 
+/// Debug builds: "1" makes [`create_file_link`] fail with
+/// ERROR_PRIVILEGE_NOT_HELD (1314), so an elevated box reaches the copy's
+/// fallback for a file link it cannot make.
+pub const NO_FILE_LINKS_ENV: &str = "SCENERY_TEST_NO_FILE_LINKS";
+
 /// `ERROR_PRIVILEGE_NOT_HELD`, what Windows answers a symlink made without
 /// the privilege; the test seam answers it too.
-const PRIVILEGE_NOT_HELD: i32 = 1314;
+pub const PRIVILEGE_NOT_HELD: i32 = 1314;
 
 /// Debug builds: whether [`NO_DIR_LINKS_ENV`] is "1". Release builds never
 /// read it.
 fn links_turned_off_for_test() -> bool {
+    turned_off_for_test(NO_DIR_LINKS_ENV)
+}
+
+/// Debug builds: whether the test variable `name` is "1"; the one reader of
+/// both test variables. Release builds never read it.
+fn turned_off_for_test(name: &str) -> bool {
     #[cfg(debug_assertions)]
     {
-        std::env::var_os(NO_DIR_LINKS_ENV).is_some_and(|v| v == "1")
+        std::env::var_os(name).is_some_and(|v| v == "1")
     }
     #[cfg(not(debug_assertions))]
     {
+        let _ = name;
         false
     }
+}
+
+/// Windows: a file symlink at `link` holding `target` exactly as given (a
+/// relative target stays relative), as a tree copy recreates one. Without
+/// the symlink privilege Windows answers ERROR_PRIVILEGE_NOT_HELD
+/// ([`PRIVILEGE_NOT_HELD`]); so does a debug build with
+/// [`NO_FILE_LINKS_ENV`] set to "1". Nothing at `link` is replaced.
+#[cfg(windows)]
+pub fn create_file_link(target: &Path, link: &Path) -> io::Result<()> {
+    if turned_off_for_test(NO_FILE_LINKS_ENV) {
+        return Err(io::Error::from_raw_os_error(PRIVILEGE_NOT_HELD));
+    }
+    #[allow(clippy::disallowed_methods)] // the one place that makes a file link
+    std::os::windows::fs::symlink_file(target, link)
 }
 
 /// Unix: a symlink. Windows: a junction to the absolute, normalised `target` (CreateDirectoryW, then

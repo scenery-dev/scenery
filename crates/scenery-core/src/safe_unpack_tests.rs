@@ -517,3 +517,66 @@ fn github_tarball_file_entry_with_an_empty_path_is_skipped() {
     assert_eq!(r.files, 1);
     assert_eq!(fs::read_to_string(dest.join("SKILL.md")).unwrap(), "hello");
 }
+
+#[cfg(windows)]
+#[test]
+fn unpack_refuses_a_junction_in_the_unpack_path() {
+    let (_d, root) = tmp();
+    let outside = root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let dest = root.join("out");
+    fs::create_dir(&dest).unwrap();
+    crate::links::create_dir_link(outside.as_std_path(), dest.join("sub").as_std_path()).unwrap();
+    let ar = tar_with(&root, |b| {
+        add_file(b, "SKILL.md", b"x");
+        add_file(b, "sub/x.md", b"pwn");
+    });
+    let err = unpack_cskill_archive(&ar, &dest).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("symlink in unpack path"),
+        "{err:#}"
+    );
+    assert_eq!(
+        fs::read_dir(&outside).unwrap().count(),
+        0,
+        "nothing written through it"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn unpack_refuses_a_file_target_that_is_a_junction() {
+    let (_d, root) = tmp();
+    let outside = root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep.md"), b"keep").unwrap();
+    let dest = root.join("out");
+    fs::create_dir(&dest).unwrap();
+    crate::links::create_dir_link(outside.as_std_path(), dest.join("x.md").as_std_path()).unwrap();
+    let ar = tar_with(&root, |b| {
+        add_file(b, "SKILL.md", b"x");
+        add_file(b, "x.md", b"pwn");
+    });
+    assert!(unpack_cskill_archive(&ar, &dest).is_err());
+    assert_eq!(fs::read(outside.join("keep.md")).unwrap(), b"keep");
+    assert!(crate::links::is_link(dest.join("x.md").as_std_path()));
+}
+
+#[cfg(windows)]
+#[test]
+fn unpack_refuses_names_windows_cannot_hold_before_writing() {
+    let (_d, root) = tmp();
+    for (i, bad) in ["aux.md", "notes.", "sub/CON"].iter().enumerate() {
+        let ar = tar_with(&root, |b| {
+            add_file(b, "SKILL.md", b"x");
+            add_raw_name(b, bad.as_bytes(), b"y");
+        });
+        let dest = root.join(format!("o{i}"));
+        let err = unpack_cskill_archive(&ar, &dest).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Windows cannot use"),
+            "{bad}: {err:#}"
+        );
+        assert_nothing_written(&dest);
+    }
+}

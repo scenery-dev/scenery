@@ -199,7 +199,107 @@ fn exec_bit(meta: &fs::Metadata) -> bool {
     }
 }
 
+/// What a tree walker must know beyond the standard library's file type, read
+/// without following anything.
+///
+/// Windows: the entry as [`crate::reparse::classify`] reports it. A walker
+/// acts on `Some(Entry::OtherReparse { .. })` (an online-only file, a
+/// volume mount point, any other non-link reparse point: listed, never
+/// opened) and `Some(Entry::Link(_))` (a junction or symlink: never
+/// followed); for anything else it goes on by the std file type.
+///
+/// Unix: `None`, so the walk decides from `symlink_metadata` exactly as it
+/// always has (no extra system call; a FIFO stays a skipped special file).
+///
+/// Tests: [`tests_seam::set_classifier`] stands in another answer, so the
+/// handling of an entry no test can make is tested on every platform.
+pub(crate) fn walk_kind(abs: &Path) -> std::io::Result<Option<crate::reparse::Entry>> {
+    #[cfg(test)]
+    if let Some(e) = tests_seam::classified(abs) {
+        return Ok(Some(e));
+    }
+    #[cfg(windows)]
+    {
+        crate::reparse::classify(abs).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = abs;
+        Ok(None)
+    }
+}
+
+/// How a link's target is hashed and listed: Unix, the link text exactly as
+/// read (unchanged, so no Unix tree hash moves). Windows, the target as
+/// [`crate::links::read_target`] gives it (a junction's `X:\...` without the
+/// `\\?\` or `\??\` prefix; a symlink's text, relative kept relative) with
+/// every `\` turned into `/`.
+pub(crate) fn link_text(abs: &Path) -> std::io::Result<String> {
+    #[cfg(windows)]
+    {
+        Ok(crate::links::read_target(abs)?
+            .to_string_lossy()
+            .replace('\\', "/"))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(fs::read_link(abs)?.to_string_lossy().to_string())
+    }
+}
+
+/// The text hashed for a non-link reparse point in place of its content
+/// (which is never opened): `reparse:<tag, 8 lower-case hex digits>`.
+pub(crate) fn reparse_text(tag: u32) -> String {
+    format!("reparse:{tag:08x}")
+}
+
+/// Test seam: a classifier that answers for chosen paths, and a record of
+/// every file the hashing walk opened.
+#[cfg(test)]
+pub(crate) mod tests_seam {
+    use crate::reparse::Entry;
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    type Classifier = Box<dyn Fn(&Path) -> Option<Entry>>;
+
+    thread_local! {
+        static CLASSIFIER: RefCell<Option<Classifier>> = const { RefCell::new(None) };
+        static OPENED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Stand `f` in for the platform's classification on this thread (until
+    /// the guard drops); `None` from it means "as the platform says".
+    pub(crate) fn set_classifier(f: impl Fn(&Path) -> Option<Entry> + 'static) -> Guard {
+        CLASSIFIER.with(|c| *c.borrow_mut() = Some(Box::new(f)));
+        OPENED.with(|o| o.borrow_mut().clear());
+        Guard
+    }
+
+    pub(crate) struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            CLASSIFIER.with(|c| *c.borrow_mut() = None);
+        }
+    }
+
+    pub(super) fn classified(p: &Path) -> Option<Entry> {
+        CLASSIFIER.with(|c| c.borrow().as_ref().and_then(|f| f(p)))
+    }
+
+    pub(super) fn note_open(p: &Path) {
+        OPENED.with(|o| o.borrow_mut().push(p.to_path_buf()));
+    }
+
+    /// Every file opened for hashing on this thread since the seam was set.
+    pub(crate) fn opened() -> Vec<PathBuf> {
+        OPENED.with(|o| o.borrow().clone())
+    }
+}
+
 fn sha256_file(path: &Path) -> Result<String> {
+    #[cfg(test)]
+    tests_seam::note_open(path);
     let mut f = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut h = Sha256::new();
     let mut buf = [0u8; 16 * 1024];
@@ -258,7 +358,23 @@ fn walk(
             continue;
         }
 
-        if ft.is_dir() {
+        // Windows: a non-link reparse point (an online-only file and so on)
+        // is listed with the links and hashed by its tag, never opened, so
+        // auto-manage, hand-over and upload hold the skill as they hold a
+        // linked one.
+        let kind = walk_kind(&abs).with_context(|| format!("classify {}", abs.display()))?;
+        if let Some(crate::reparse::Entry::OtherReparse { tag }) = kind {
+            track_mtime(out, &meta);
+            *files += 1;
+            out.files += 1;
+            out.symlinks.push(rel_str.clone());
+            entries.push(format!("r\0{rel_str}\0{}", reparse_text(tag)));
+            continue;
+        }
+        // A link (a junction too) is never walked, whatever std calls it.
+        let is_link = ft.is_symlink() || matches!(kind, Some(crate::reparse::Entry::Link(_)));
+
+        if ft.is_dir() && !is_link {
             // `.git`, other dot-directories and `node_modules` are dropped
             // from uploads: not hashed, not walked, reported.
             if !full && is_dropped_dir_name(&name_str) {
@@ -278,14 +394,11 @@ fn walk(
                 files,
                 bytes,
             )?;
-        } else if ft.is_symlink() {
+        } else if is_link {
             track_mtime(out, &meta);
             *files += 1;
             out.files += 1;
-            let target = fs::read_link(&abs)
-                .with_context(|| format!("read link {}", abs.display()))?
-                .to_string_lossy()
-                .to_string();
+            let target = link_text(&abs).with_context(|| format!("read link {}", abs.display()))?;
             out.symlinks.push(rel_str.clone());
             entries.push(format!("l\0{rel_str}\0{target}"));
         } else if ft.is_file() {
@@ -471,6 +584,11 @@ fn scan_dir(root: &Path, rel: &Path, depth: usize, hits: &mut Vec<String>) -> Re
         let Ok(meta) = fs::symlink_metadata(&abs) else {
             continue;
         };
+        // Windows: a link or a non-link reparse point is never read.
+        match walk_kind(&abs) {
+            Ok(None) | Ok(Some(crate::reparse::Entry::Dir | crate::reparse::Entry::File)) => {}
+            _ => continue,
+        }
         let ft = meta.file_type();
         if ft.is_dir() {
             if is_dropped_dir_name(&name_str) {
@@ -566,6 +684,93 @@ mod tests {
         std::fs::remove_file(tmp.path().join("etc-link")).unwrap();
         std::os::unix::fs::symlink("/usr", tmp.path().join("etc-link")).unwrap();
         assert_ne!(s.tree_hash, survey(tmp.path()).unwrap().tree_hash);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn survey_lists_a_junction_and_never_walks_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.md"), "outside").unwrap();
+        let d = tmp.path().join("skill");
+        skill(&d);
+        let before = survey(&d).unwrap();
+        crate::links::create_dir_link(&outside, &d.join("docs")).unwrap();
+        let s = survey(&d).unwrap();
+        assert_eq!(s.symlinks, vec!["docs"]);
+        // SKILL.md, references/x.md and the junction itself; nothing behind it.
+        assert_eq!(s.files, before.files + 1);
+        assert_eq!(s.bytes, before.bytes);
+        assert!(scan_secrets(&d).unwrap().is_empty());
+        // The hash names the junction by its target, `/`-separated.
+        let target = crate::links::read_target(&d.join("docs"))
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert!(
+            !target.contains('\\') && target.ends_with("/outside"),
+            "{target}"
+        );
+    }
+
+    #[test]
+    fn other_reparse_is_listed_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        skill(tmp.path());
+        fs::write(tmp.path().join("cloud.md"), "online-only bytes").unwrap();
+        let cloud = tmp.path().join("cloud.md");
+        let tag = crate::reparse::TAG_CLOUD;
+        let probe = cloud.clone();
+        let _seam = tests_seam::set_classifier(move |p| {
+            (p == probe).then_some(crate::reparse::Entry::OtherReparse { tag })
+        });
+        let s = survey(tmp.path()).unwrap();
+        assert_eq!(s.symlinks, vec!["cloud.md"]);
+        assert_eq!(s.files, 3, "SKILL.md, references/x.md and cloud.md");
+        assert_eq!(
+            s.bytes,
+            (fs::metadata(tmp.path().join("SKILL.md")).unwrap().len() + 3)
+        );
+        let opened = tests_seam::opened();
+        assert!(
+            opened.iter().any(|p| p.ends_with("SKILL.md")),
+            "the counter sees opens: {opened:?}"
+        );
+        assert_eq!(
+            opened.iter().filter(|p| **p == cloud).count(),
+            0,
+            "the reparse point was opened"
+        );
+        // Hashed as (rel, "reparse:<tag>"): the same tree with the same entry
+        // string gives the same hash, its content does not count.
+        let mut want: Vec<String> = vec![
+            "d\0references".into(),
+            format!(
+                "f\0{}\0{}\0{}",
+                Path::new("references").join("x.md").to_string_lossy(),
+                0,
+                sha256_file(&tmp.path().join("references/x.md")).unwrap()
+            ),
+            format!(
+                "f\0SKILL.md\0{}\0{}",
+                u8::from(exec_bit(
+                    &fs::metadata(tmp.path().join("SKILL.md")).unwrap()
+                )),
+                sha256_file(&tmp.path().join("SKILL.md")).unwrap()
+            ),
+            format!("r\0cloud.md\0reparse:{tag:08x}"),
+        ];
+        want.sort();
+        let mut h = Sha256::new();
+        for e in &want {
+            h.update(e.as_bytes());
+            h.update(b"\n");
+        }
+        assert_eq!(s.tree_hash, hex::encode(h.finalize()));
+        fs::write(&cloud, format!("token ghp_{}", "a".repeat(36))).unwrap();
+        assert_eq!(survey(tmp.path()).unwrap().tree_hash, s.tree_hash);
+        assert!(scan_secrets(tmp.path()).unwrap().is_empty(), "never read");
     }
 
     #[test]

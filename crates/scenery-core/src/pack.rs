@@ -193,6 +193,36 @@ fn pack_walk<W: std::io::Write>(
         let meta = std::fs::symlink_metadata(&abs)
             .with_context(|| format!("failed to stat {}", abs.display()))?;
         let ft = meta.file_type();
+        let kind = crate::skill_tree::walk_kind(&abs)
+            .with_context(|| format!("failed to classify {}", abs.display()))?;
+
+        // Windows: a non-link reparse point (an online-only file and so on)
+        // is never opened, so the skill cannot be packed whole: held, as an
+        // escaping link holds it.
+        if let Some(crate::reparse::Entry::OtherReparse { tag }) = kind {
+            return Err(refuse(
+                &abs,
+                format!(
+                    "contains a special file that is not a link, such as an online-only file ({})",
+                    crate::skill_tree::reparse_text(tag)
+                ),
+            ));
+        }
+        // Windows: a junction always holds an absolute path on this computer
+        // (the user's folder name included), so it is never uploaded, inside
+        // the skill or not.
+        if let Some(crate::reparse::Entry::Link(crate::reparse::LinkKind::Junction)) = kind {
+            let inside = crate::path_key::canonical(&abs)
+                .is_ok_and(|resolved| crate::path_key::starts_with(&resolved, root));
+            let reason = if state.refuse_links {
+                "contains a symbolic link (a folder link)".to_string()
+            } else if inside {
+                "contains a folder link, which holds an absolute path on this computer".to_string()
+            } else {
+                "folder link points outside the skill".to_string()
+            };
+            return Err(refuse(&abs, reason));
+        }
 
         if ft.is_symlink() {
             let target = std::fs::read_link(&abs)
@@ -310,6 +340,19 @@ fn collect_tree_files_inner(
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
+        // Windows: a link (a junction too) or a non-link reparse point is
+        // never read or entered.
+        match crate::skill_tree::walk_kind(&path) {
+            Ok(None) | Ok(Some(crate::reparse::Entry::Dir | crate::reparse::Entry::File)) => {}
+            Ok(Some(crate::reparse::Entry::Link(_))) => {
+                debug!(path = %path.display(), "skill tree: skipping link");
+                continue;
+            }
+            _ => {
+                warn!(path = %path.display(), "skill tree: skipping special file");
+                continue;
+            }
+        }
         let ft = meta.file_type();
         if ft.is_file() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -617,6 +660,105 @@ mod tests {
         let mut tar = tar::Builder::new(Vec::new());
         let err = append_skill_tree(&mut tar, &d).unwrap_err();
         assert!(err.downcast_ref::<PackRefused>().is_some());
+    }
+
+    /// `skill/docs`, a junction to `<tmp>/outside` holding a credentials file.
+    #[cfg(windows)]
+    fn skill_with_escaping_junction(tmp: &Path) -> std::path::PathBuf {
+        let outside = tmp.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("credentials"), "AKIAFAKE").unwrap();
+        let d = tmp.join("skill");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("SKILL.md"), "x").unwrap();
+        crate::links::create_dir_link(&outside, &d.join("docs")).unwrap();
+        d
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pack_refuses_a_junction_that_points_outside_the_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = skill_with_escaping_junction(tmp.path());
+        let err = pack_dir_to_tar_gz(&d).unwrap_err();
+        let refused = err.downcast_ref::<PackRefused>().expect("PackRefused");
+        assert!(refused.path.ends_with("docs"), "{}", refused.path.display());
+        assert!(refused.reason.contains("outside"), "{}", refused.reason);
+        let err = pack_dir_to_tar_gz_no_links(&d).unwrap_err();
+        assert!(err.downcast_ref::<PackRefused>().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pack_refuses_a_junction_that_stays_inside_the_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("skill");
+        fs::create_dir_all(d.join("real")).unwrap();
+        fs::write(d.join("SKILL.md"), "x").unwrap();
+        crate::links::create_dir_link(&d.join("real"), &d.join("alias")).unwrap();
+        let err = pack_dir_to_tar_gz(&d).unwrap_err();
+        let refused = err.downcast_ref::<PackRefused>().expect("PackRefused");
+        assert!(refused.path.ends_with("alias"));
+        assert!(
+            refused.reason.contains("absolute path"),
+            "{}",
+            refused.reason
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn append_skill_tree_refuses_an_escaping_junction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = skill_with_escaping_junction(tmp.path());
+        let mut tar = tar::Builder::new(Vec::new());
+        let err = append_skill_tree(&mut tar, &d).unwrap_err();
+        assert!(err.downcast_ref::<PackRefused>().is_some());
+        let raw = tar.into_inner().unwrap();
+        let mut ar = tar::Archive::new(&raw[..]);
+        let names: Vec<String> = ar
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.starts_with("docs")),
+            "nothing under docs/ is packed: {names:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn collect_never_enters_a_junction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = skill_with_escaping_junction(tmp.path());
+        fs::write(d.join("notes.md"), "n").unwrap();
+        let rels: Vec<String> = collect_tree_files(&d).into_iter().map(|f| f.rel).collect();
+        assert_eq!(rels, vec!["notes.md"]);
+    }
+
+    #[test]
+    fn pack_and_collect_never_read_a_non_link_reparse_point() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("skill");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("SKILL.md"), "x").unwrap();
+        fs::write(d.join("cloud.md"), "online-only").unwrap();
+        let probe = d.join("cloud.md");
+        let _seam = crate::skill_tree::tests_seam::set_classifier(move |p| {
+            (p.file_name() == probe.file_name()).then_some(crate::reparse::Entry::OtherReparse {
+                tag: crate::reparse::TAG_CLOUD,
+            })
+        });
+        let err = pack_dir_to_tar_gz(&d).unwrap_err();
+        let refused = err.downcast_ref::<PackRefused>().expect("PackRefused");
+        assert!(refused.path.ends_with("cloud.md"));
+        assert!(
+            refused.reason.contains("reparse:9000001a"),
+            "{}",
+            refused.reason
+        );
+        assert!(collect_tree_files(&d).is_empty(), "cloud.md is not read");
     }
 
     #[test]

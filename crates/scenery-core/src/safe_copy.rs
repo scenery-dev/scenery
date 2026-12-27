@@ -16,6 +16,29 @@
 //! - File count, total bytes and depth are capped ([`CopyLimits`]); exceeding
 //!   a cap is an error, so a backup that could not be completed is never
 //!   mistaken for a full one.
+//!
+//! Windows (decided through [`crate::reparse::classify`], never followed):
+//! - A junction is copied as a junction to the same target (its absolute
+//!   `X:\...` path, as an absolute Unix symlink keeps its text), and a folder
+//!   symlink is made as a junction to the same target (a relative target is
+//!   resolved against the copy's folder, so it points inside the copy as the
+//!   Unix copy's relative link does). Links are made after every file and
+//!   folder is copied, so a relative target exists by then. A folder link
+//!   that cannot be made (a target on another computer, a missing target) is
+//!   left out and recorded as `dir_link_not_possible`, never copied deep.
+//! - A file symlink is made as a file symlink with the same text. Without the
+//!   symlink privilege (ERROR_PRIVILEGE_NOT_HELD) it is copied as its
+//!   target's content when the target resolves to a plain file inside the
+//!   copied tree, otherwise left out and recorded as
+//!   `file_link_needs_privilege`.
+//! - Any other reparse point (an online-only file, a volume mount point and
+//!   so on) is never opened: left out and recorded as
+//!   `not_a_link_reparse_point`.
+//! - Nothing is written through a link at the destination.
+//!
+//! Everything left out on Windows is in [`CopyStats::skipped`] as
+//! `"<relative / path> (<reason>)"` and logged at warn with those relative
+//! paths only.
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -53,7 +76,20 @@ pub struct CopyStats {
     pub symlinks: usize,
     /// FIFOs, sockets and devices that were left out.
     pub skipped_special: Vec<PathBuf>,
+    /// Windows: entries left out, each `"<relative / path> (<reason>)"`
+    /// (reasons [`SKIP_FILE_LINK_NEEDS_PRIVILEGE`],
+    /// [`SKIP_NOT_A_LINK_REPARSE_POINT`], [`SKIP_DIR_LINK_NOT_POSSIBLE`]).
+    /// Always empty on macOS and Linux.
+    pub skipped: Vec<String>,
 }
+
+/// A file symlink Windows would not make (no symlink privilege) whose target
+/// is not a plain file inside the copied tree.
+pub const SKIP_FILE_LINK_NEEDS_PRIVILEGE: &str = "file_link_needs_privilege";
+/// A reparse point that is not a link: never opened, so never copied.
+pub const SKIP_NOT_A_LINK_REPARSE_POINT: &str = "not_a_link_reparse_point";
+/// A junction or folder symlink whose copy could not be made as a junction.
+pub const SKIP_DIR_LINK_NOT_POSSIBLE: &str = "dir_link_not_possible";
 
 /// A short token that is unique across processes and calls: nanoseconds, pid
 /// and a process-wide counter. Used for staging dirs and backup dir names so
@@ -79,102 +115,173 @@ pub fn copy_tree(src: &Path, dest: &Path) -> Result<CopyStats> {
 
 /// [`copy_tree`] with explicit caps.
 pub fn copy_tree_with(src: &Path, dest: &Path, limits: &CopyLimits) -> Result<CopyStats> {
-    let mut stats = CopyStats::default();
+    let mut c = Copier {
+        #[cfg(windows)]
+        root: src,
+        limits,
+        stats: CopyStats::default(),
+        #[cfg(windows)]
+        root_is_dir: false,
+        #[cfg(windows)]
+        links: Vec::new(),
+    };
+    #[cfg(windows)]
+    {
+        use crate::reparse::Entry;
+        match crate::reparse::classify(src).with_context(|| format!("stat {}", src.display()))? {
+            Entry::OtherReparse { .. } => bail!(
+                "refusing to copy {}: not a regular file, directory or symlink",
+                src.display()
+            ),
+            Entry::Link(kind) => {
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)
+                        .with_context(|| format!("creating {}", parent.display()))?;
+                }
+                c.defer_link(src, dest, kind)?;
+                c.make_links()?;
+                return Ok(c.finish());
+            }
+            _ => {}
+        }
+    }
     let meta = fs::symlink_metadata(src).with_context(|| format!("stat {}", src.display()))?;
     let ft = meta.file_type();
     if ft.is_dir() {
-        copy_dir(src, dest, limits, 0, &mut stats)?;
+        #[cfg(windows)]
+        {
+            c.root_is_dir = true;
+        }
+        c.copy_dir(src, dest, 0)?;
     } else if ft.is_symlink() || ft.is_file() {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
-        copy_leaf(src, dest, &meta, limits, &mut stats)?;
+        c.copy_leaf(src, dest, &meta)?;
     } else {
         bail!(
             "refusing to copy {}: not a regular file, directory or symlink",
             src.display()
         );
     }
-    Ok(stats)
+    #[cfg(windows)]
+    c.make_links()?;
+    Ok(c.finish())
 }
 
-fn copy_dir(
-    src: &Path,
-    dest: &Path,
-    limits: &CopyLimits,
-    depth: usize,
-    stats: &mut CopyStats,
-) -> Result<()> {
-    if depth > limits.max_depth {
-        bail!(
-            "refusing to copy {}: directory nesting deeper than {}",
-            src.display(),
-            limits.max_depth
-        );
-    }
-    fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
-    for entry in fs::read_dir(src).with_context(|| format!("reading {}", src.display()))? {
-        let entry = entry.with_context(|| format!("reading entry in {}", src.display()))?;
-        let from = entry.path();
-        let to = dest.join(entry.file_name());
-        let meta =
-            fs::symlink_metadata(&from).with_context(|| format!("stat {}", from.display()))?;
-        if meta.file_type().is_dir() {
-            copy_dir(&from, &to, limits, depth + 1, stats)?;
-        } else {
-            copy_leaf(&from, &to, &meta, limits, stats)?;
+/// One copy in progress.
+struct Copier<'a> {
+    /// Windows: what `copy_tree` was asked to copy; entries are named
+    /// relative to it.
+    #[cfg(windows)]
+    root: &'a Path,
+    limits: &'a CopyLimits,
+    stats: CopyStats,
+    /// Windows: `root` is a folder, so a link target can be inside it.
+    #[cfg(windows)]
+    root_is_dir: bool,
+    /// Windows: links found, made once every file and folder is in place.
+    #[cfg(windows)]
+    links: Vec<(PathBuf, PathBuf, crate::reparse::LinkKind)>,
+}
+
+impl Copier<'_> {
+    fn finish(self) -> CopyStats {
+        if !self.stats.skipped.is_empty() {
+            tracing::warn!(
+                skipped = ?self.stats.skipped,
+                "safe_copy: some entries were left out of the copy"
+            );
         }
+        self.stats
     }
-    Ok(())
-}
 
-fn copy_leaf(
-    from: &Path,
-    to: &Path,
-    meta: &fs::Metadata,
-    limits: &CopyLimits,
-    stats: &mut CopyStats,
-) -> Result<()> {
-    let ft = meta.file_type();
-    if !ft.is_symlink() && !ft.is_file() {
-        tracing::warn!(path = %from.display(), "safe_copy: skipping special file (FIFO/socket/device)");
-        stats.skipped_special.push(from.to_path_buf());
-        return Ok(());
-    }
-    if stats.files + stats.symlinks + 1 > limits.max_files {
-        bail!(
-            "refusing to copy {}: more than {} files",
-            from.display(),
-            limits.max_files
-        );
-    }
-    if ft.is_symlink() {
-        let target = fs::read_link(from).with_context(|| format!("readlink {}", from.display()))?;
-        replace_with_symlink(&target, to)?;
-        stats.symlinks += 1;
-        return Ok(());
-    }
-    if stats.bytes.saturating_add(meta.len()) > limits.max_bytes {
-        bail!(
-            "refusing to copy {}: more than {} bytes",
-            from.display(),
-            limits.max_bytes
-        );
-    }
-    // `to` may already be a symlink (merge into an existing tree): `fs::copy`
-    // would write THROUGH it.
-    if let Ok(existing) = fs::symlink_metadata(to) {
-        if existing.file_type().is_symlink() {
-            fs::remove_file(to).with_context(|| format!("removing {}", to.display()))?;
+    fn copy_dir(&mut self, src: &Path, dest: &Path, depth: usize) -> Result<()> {
+        if depth > self.limits.max_depth {
+            bail!(
+                "refusing to copy {}: directory nesting deeper than {}",
+                src.display(),
+                self.limits.max_depth
+            );
         }
+        #[cfg(windows)]
+        refuse_link_at(dest)?;
+        fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
+        for entry in fs::read_dir(src).with_context(|| format!("reading {}", src.display()))? {
+            let entry = entry.with_context(|| format!("reading entry in {}", src.display()))?;
+            let from = entry.path();
+            let to = dest.join(entry.file_name());
+            #[cfg(windows)]
+            if self.windows_entry(&from, &to)? {
+                continue;
+            }
+            let meta =
+                fs::symlink_metadata(&from).with_context(|| format!("stat {}", from.display()))?;
+            if meta.file_type().is_dir() {
+                self.copy_dir(&from, &to, depth + 1)?;
+            } else {
+                self.copy_leaf(&from, &to, &meta)?;
+            }
+        }
+        Ok(())
     }
-    fs::copy(from, to)
-        .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
-    stats.files += 1;
-    stats.bytes += meta.len();
-    Ok(())
+
+    fn copy_leaf(&mut self, from: &Path, to: &Path, meta: &fs::Metadata) -> Result<()> {
+        let limits = self.limits;
+        let ft = meta.file_type();
+        #[cfg(windows)]
+        if ft.is_symlink() {
+            // Classified as a link a moment ago in `windows_entry`, or a
+            // single-entry copy: made with the other links at the end.
+            return self.defer_link(from, to, crate::reparse::LinkKind::Symlink);
+        }
+        let stats = &mut self.stats;
+        if !ft.is_symlink() && !ft.is_file() {
+            tracing::warn!(path = %from.display(), "safe_copy: skipping special file (FIFO/socket/device)");
+            stats.skipped_special.push(from.to_path_buf());
+            return Ok(());
+        }
+        if stats.files + stats.symlinks + 1 > limits.max_files {
+            bail!(
+                "refusing to copy {}: more than {} files",
+                from.display(),
+                limits.max_files
+            );
+        }
+        #[cfg(not(windows))]
+        if ft.is_symlink() {
+            let target =
+                fs::read_link(from).with_context(|| format!("readlink {}", from.display()))?;
+            replace_with_symlink(&target, to)?;
+            stats.symlinks += 1;
+            return Ok(());
+        }
+        if stats.bytes.saturating_add(meta.len()) > limits.max_bytes {
+            bail!(
+                "refusing to copy {}: more than {} bytes",
+                from.display(),
+                limits.max_bytes
+            );
+        }
+        // `to` may already be a symlink (merge into an existing tree): `fs::copy`
+        // would write THROUGH it.
+        #[cfg(not(windows))]
+        if let Ok(existing) = fs::symlink_metadata(to) {
+            if existing.file_type().is_symlink() {
+                fs::remove_file(to).with_context(|| format!("removing {}", to.display()))?;
+            }
+        }
+        #[cfg(windows)]
+        clear_link_at(to)?;
+        fs::copy(from, to)
+            .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+        stats.files += 1;
+        stats.bytes += meta.len();
+        Ok(())
+    }
 }
 
+#[cfg(not(windows))]
 fn replace_with_symlink(target: &Path, link: &Path) -> Result<()> {
     if let Ok(existing) = fs::symlink_metadata(link) {
         if existing.file_type().is_dir() {
@@ -199,17 +306,181 @@ fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-#[allow(clippy::disallowed_methods)] // see the Unix twin
-fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
-    let resolved = link.parent().map(|p| p.join(target));
-    let is_dir = resolved
-        .as_deref()
-        .and_then(|p| fs::metadata(p).ok())
-        .is_some_and(|m| m.is_dir());
-    if is_dir {
-        std::os::windows::fs::symlink_dir(target, link)
-    } else {
-        std::os::windows::fs::symlink_file(target, link)
+impl Copier<'_> {
+    /// `from` relative to what is being copied, `/`-separated (the name
+    /// alone for a single entry), for [`CopyStats::skipped`].
+    fn rel(&self, from: &Path) -> String {
+        let rel = from
+            .strip_prefix(self.root)
+            .ok()
+            .filter(|r| !r.as_os_str().is_empty())
+            .or_else(|| from.file_name().map(Path::new))
+            .unwrap_or(from);
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    fn skip(&mut self, from: &Path, reason: &str) {
+        let entry = format!("{} ({reason})", self.rel(from));
+        tracing::warn!(entry = %entry, "safe_copy: left out of the copy");
+        self.stats.skipped.push(entry);
+    }
+
+    /// A link or a non-link reparse point at `from`: handled here (true).
+    /// Anything else is copied by the std file type (false).
+    fn windows_entry(&mut self, from: &Path, to: &Path) -> Result<bool> {
+        use crate::reparse::Entry;
+        // Through skill_tree's seam, so a test can stand in an entry no test
+        // can make; outside tests it is `reparse::classify`.
+        let kind = crate::skill_tree::walk_kind(from)
+            .with_context(|| format!("stat {}", from.display()))?;
+        match kind.unwrap_or(Entry::File) {
+            Entry::OtherReparse { .. } => {
+                self.skip(from, SKIP_NOT_A_LINK_REPARSE_POINT);
+                Ok(true)
+            }
+            Entry::Link(kind) => {
+                self.defer_link(from, to, kind)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn defer_link(&mut self, from: &Path, to: &Path, kind: crate::reparse::LinkKind) -> Result<()> {
+        let pending = self.links.len();
+        if self.stats.files + self.stats.symlinks + pending + 1 > self.limits.max_files {
+            bail!(
+                "refusing to copy {}: more than {} files",
+                from.display(),
+                self.limits.max_files
+            );
+        }
+        self.links
+            .push((from.to_path_buf(), to.to_path_buf(), kind));
+        Ok(())
+    }
+
+    /// Makes every link found, now that the files and folders they may point
+    /// at are copied (see the module doc).
+    fn make_links(&mut self) -> Result<()> {
+        use crate::reparse::LinkKind;
+        use std::os::windows::fs::FileTypeExt;
+        for (from, to, kind) in std::mem::take(&mut self.links) {
+            let dir_link = match kind {
+                LinkKind::Junction => true,
+                LinkKind::Symlink => fs::symlink_metadata(&from)
+                    .with_context(|| format!("stat {}", from.display()))?
+                    .file_type()
+                    .is_symlink_dir(),
+            };
+            clear_link_at(&to)?;
+            if let Ok(crate::reparse::Entry::Dir) = crate::reparse::classify(&to) {
+                bail!(
+                    "cannot create symlink {}: a directory is in the way",
+                    to.display()
+                );
+            }
+            if dir_link {
+                let target = crate::links::read_target(&from)
+                    .with_context(|| format!("readlink {}", from.display()))?;
+                match crate::links::create_dir_link(&target, &to) {
+                    Ok(()) => self.stats.symlinks += 1,
+                    Err(e) => {
+                        tracing::debug!(error = %e, "safe_copy: folder link not made");
+                        self.skip(&from, SKIP_DIR_LINK_NOT_POSSIBLE);
+                    }
+                }
+                continue;
+            }
+            let target =
+                fs::read_link(&from).with_context(|| format!("readlink {}", from.display()))?;
+            if crate::reparse::classify(&to)? == crate::reparse::Entry::File {
+                crate::fs_retry::remove_file(&to)
+                    .with_context(|| format!("removing {}", to.display()))?;
+            }
+            match crate::links::create_file_link(&target, &to) {
+                Ok(()) => self.stats.symlinks += 1,
+                Err(e) if e.raw_os_error() == Some(crate::links::PRIVILEGE_NOT_HELD) => {
+                    match self.inside_file(&from, &target) {
+                        Some(real) => self.copy_target_content(&real, &to)?,
+                        None => self.skip(&from, SKIP_FILE_LINK_NEEDS_PRIVILEGE),
+                    }
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| {
+                        format!("symlink {} -> {}", to.display(), target.display())
+                    })
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The plain file a file link at `from` (text `target`) resolves to,
+    /// when that file is inside the copied folder; `None` otherwise (a
+    /// single-entry copy has no inside).
+    fn inside_file(&self, from: &Path, target: &Path) -> Option<PathBuf> {
+        if !self.root_is_dir {
+            return None;
+        }
+        let root = crate::path_key::canonical(self.root).ok()?;
+        let resolved = from.parent()?.join(target);
+        let real = crate::path_key::canonical(&resolved).ok()?;
+        let inside = crate::path_key::starts_with(&real, &root)
+            && crate::reparse::classify(&real).ok()? == crate::reparse::Entry::File;
+        inside.then_some(real)
+    }
+
+    fn copy_target_content(&mut self, real: &Path, to: &Path) -> Result<()> {
+        let len = fs::metadata(real)
+            .with_context(|| format!("stat {}", real.display()))?
+            .len();
+        if self.stats.bytes.saturating_add(len) > self.limits.max_bytes {
+            bail!(
+                "refusing to copy {}: more than {} bytes",
+                real.display(),
+                self.limits.max_bytes
+            );
+        }
+        fs::copy(real, to)
+            .with_context(|| format!("copying {} to {}", real.display(), to.display()))?;
+        self.stats.files += 1;
+        self.stats.bytes += len;
+        Ok(())
+    }
+}
+
+/// Windows: a link or another reparse point at `dest` is never copied into.
+#[cfg(windows)]
+fn refuse_link_at(dest: &Path) -> Result<()> {
+    use crate::reparse::Entry;
+    match crate::reparse::classify(dest).with_context(|| format!("stat {}", dest.display()))? {
+        Entry::Link(_) | Entry::OtherReparse { .. } => bail!(
+            "refusing to copy into {}: it is a link or a special entry, and nothing is written through one",
+            dest.display()
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Windows: a link at `to` (merge into an existing tree) is removed as a
+/// link so nothing is written through it; a non-link reparse point there is
+/// never touched and stops the copy.
+#[cfg(windows)]
+fn clear_link_at(to: &Path) -> Result<()> {
+    use crate::reparse::Entry;
+    match crate::reparse::classify(to).with_context(|| format!("stat {}", to.display()))? {
+        Entry::Link(_) => {
+            crate::links::remove_link(to).with_context(|| format!("removing {}", to.display()))
+        }
+        Entry::OtherReparse { .. } => bail!(
+            "refusing to copy over {}: it is a special entry (such as an online-only file)",
+            to.display()
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -289,7 +560,21 @@ fn hash_dir(
         let meta = fs::symlink_metadata(&abs).with_context(|| format!("stat {}", abs.display()))?;
         let ft = meta.file_type();
         let rel_bytes = rel_child.to_string_lossy();
-        if ft.is_dir() {
+        // Windows: a non-link reparse point is hashed by its tag and never
+        // opened; a junction is a link, never walked.
+        let kind = crate::skill_tree::walk_kind(&abs)
+            .with_context(|| format!("classify {}", abs.display()))?;
+        if let Some(crate::reparse::Entry::OtherReparse { tag }) = kind {
+            *files += 1;
+            hasher.update(b"r\0");
+            hasher.update(rel_bytes.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(crate::skill_tree::reparse_text(tag).as_bytes());
+            hasher.update(b"\0");
+            continue;
+        }
+        let is_link = ft.is_symlink() || matches!(kind, Some(crate::reparse::Entry::Link(_)));
+        if ft.is_dir() && !is_link {
             hasher.update(b"d\0");
             hasher.update(rel_bytes.as_bytes());
             hasher.update(b"\0");
@@ -304,13 +589,13 @@ fn hash_dir(
                 hasher,
                 skip_noise,
             )?;
-        } else if ft.is_symlink() {
+        } else if is_link {
             *files += 1;
-            let target = fs::read_link(&abs)?;
+            let target = crate::skill_tree::link_text(&abs)?;
             hasher.update(b"l\0");
             hasher.update(rel_bytes.as_bytes());
             hasher.update(b"\0");
-            hasher.update(target.to_string_lossy().as_bytes());
+            hasher.update(target.as_bytes());
             hasher.update(b"\0");
         } else if ft.is_file() {
             *files += 1;
@@ -389,6 +674,201 @@ mod tests {
         assert_eq!(stats.skipped_special.len(), 1);
         assert!(dest.join("SKILL.md").exists());
         assert!(!dest.join("pipe").exists());
+    }
+
+    /// Sets a test variable for the guard's life, under the crate's env lock.
+    #[cfg(windows)]
+    struct EnvSet(
+        &'static str,
+        #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+    );
+    #[cfg(windows)]
+    impl EnvSet {
+        fn new(name: &'static str) -> Self {
+            let lock = crate::home::TEST_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::env::set_var(name, "1");
+            Self(name, lock)
+        }
+    }
+    #[cfg(windows)]
+    impl Drop for EnvSet {
+        fn drop(&mut self) {
+            std::env::remove_var(self.0);
+        }
+    }
+
+    /// A file symlink made with the raw call (the box is elevated).
+    #[cfg(windows)]
+    #[allow(clippy::disallowed_methods)]
+    fn file_symlink(target: &str, link: &Path) {
+        std::os::windows::fs::symlink_file(target, link).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_keeps_a_junction_as_a_junction() {
+        use crate::reparse::{classify, Entry, LinkKind};
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.md"), "outside").unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("SKILL.md"), "x").unwrap();
+        crate::links::create_dir_link(&outside, &src.join("docs")).unwrap();
+
+        let dest = tmp.path().join("dest");
+        let stats = copy_tree(&src, &dest).unwrap();
+        assert_eq!(
+            classify(&dest.join("docs")).unwrap(),
+            Entry::Link(LinkKind::Junction)
+        );
+        assert_eq!(
+            crate::links::read_target(&dest.join("docs")).unwrap(),
+            crate::links::read_target(&src.join("docs")).unwrap()
+        );
+        assert_eq!((stats.files, stats.symlinks), (1, 1));
+        assert!(stats.skipped.is_empty(), "{:?}", stats.skipped);
+        assert_eq!(
+            fs::read_dir(&outside).unwrap().count(),
+            1,
+            "outside untouched"
+        );
+        // The copy holds the link, never a copy of what it points at.
+        let mut names: Vec<_> = fs::read_dir(&dest)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["SKILL.md", "docs"]);
+        // Fingerprints see the link, not the files behind it.
+        assert_eq!(
+            tree_fingerprint(&src, &[]).unwrap(),
+            tree_fingerprint(&dest, &[]).unwrap()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_makes_a_folder_symlink_as_a_junction_inside_the_copy() {
+        use crate::reparse::{classify, Entry, LinkKind};
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("real")).unwrap();
+        fs::write(src.join("real/a.md"), "a").unwrap();
+        #[allow(clippy::disallowed_methods)]
+        std::os::windows::fs::symlink_dir("real", src.join("alias")).unwrap();
+        let dest = tmp.path().join("dest");
+        let stats = copy_tree(&src, &dest).unwrap();
+        assert_eq!(
+            classify(&dest.join("alias")).unwrap(),
+            Entry::Link(LinkKind::Junction)
+        );
+        assert!(crate::links::points_at(
+            &dest.join("alias"),
+            &dest.join("real")
+        ));
+        assert!(stats.skipped.is_empty(), "{:?}", stats.skipped);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unmakeable_file_link_inside_the_tree_is_copied_as_content() {
+        let _env = EnvSet::new(crate::links::NO_FILE_LINKS_ENV);
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("real.md"), "real bytes").unwrap();
+        file_symlink("real.md", &src.join("alias.md"));
+        let dest = tmp.path().join("dest");
+        let stats = copy_tree(&src, &dest).unwrap();
+        assert_eq!(
+            crate::reparse::classify(&dest.join("alias.md")).unwrap(),
+            crate::reparse::Entry::File
+        );
+        assert_eq!(fs::read(dest.join("alias.md")).unwrap(), b"real bytes");
+        assert!(stats.skipped.is_empty(), "{:?}", stats.skipped);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unmakeable_file_link_outside_the_tree_is_skipped_and_recorded() {
+        let _env = EnvSet::new(crate::links::NO_FILE_LINKS_ENV);
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("outside.md"), "outside").unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("SKILL.md"), "x").unwrap();
+        file_symlink(r"..\outside.md", &src.join("alias.md"));
+        let dest = tmp.path().join("dest");
+        let stats = copy_tree(&src, &dest).unwrap();
+        assert_eq!(stats.skipped, vec!["alias.md (file_link_needs_privilege)"]);
+        assert_eq!(
+            crate::reparse::classify(&dest.join("alias.md")).unwrap(),
+            crate::reparse::Entry::Missing
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_non_link_reparse_point_is_skipped_recorded_and_never_opened() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("SKILL.md"), "x").unwrap();
+        fs::write(src.join("sub/cloud.md"), "online-only").unwrap();
+        let _seam = crate::skill_tree::tests_seam::set_classifier(|p| {
+            p.ends_with("cloud.md")
+                .then_some(crate::reparse::Entry::OtherReparse {
+                    tag: crate::reparse::TAG_CLOUD,
+                })
+        });
+        let dest = tmp.path().join("dest");
+        let stats = copy_tree(&src, &dest).unwrap();
+        assert_eq!(
+            stats.skipped,
+            vec!["sub/cloud.md (not_a_link_reparse_point)"]
+        );
+        assert!(!dest.join("sub/cloud.md").exists());
+        assert!(dest.join("SKILL.md").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_to_a_missing_target_is_skipped_not_copied_deep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone");
+        fs::create_dir_all(&gone).unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        crate::links::create_dir_link(&gone, &src.join("docs")).unwrap();
+        crate::fs_retry::remove_dir(&gone).unwrap();
+        let dest = tmp.path().join("dest");
+        let stats = copy_tree(&src, &dest).unwrap();
+        assert_eq!(stats.skipped, vec!["docs (dir_link_not_possible)"]);
+        assert_eq!(
+            crate::reparse::classify(&dest.join("docs")).unwrap(),
+            crate::reparse::Entry::Missing
+        );
+    }
+
+    #[test]
+    fn fingerprint_hashes_a_non_link_reparse_point_by_tag_without_reading_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("d");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("cloud.md"), "one").unwrap();
+        let _seam = crate::skill_tree::tests_seam::set_classifier(|p| {
+            p.ends_with("cloud.md")
+                .then_some(crate::reparse::Entry::OtherReparse {
+                    tag: crate::reparse::TAG_CLOUD,
+                })
+        });
+        let a = tree_fingerprint(&d, &[]).unwrap();
+        fs::write(d.join("cloud.md"), "two").unwrap();
+        assert_eq!(a, tree_fingerprint(&d, &[]).unwrap(), "content never read");
     }
 
     #[test]
