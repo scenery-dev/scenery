@@ -135,6 +135,43 @@ impl std::fmt::Display for HeldFolderAtPath {
 
 impl std::error::Error for HeldFolderAtPath {}
 
+/// [`HeldFolderAtPath`] when `dir` holds a special entry (an online-only
+/// file or another reparse point that is not a link). A tree that cannot be
+/// read through is refused too, as an ordinary error: nothing is known to be
+/// online-only there, so the install's usual failure is reported.
+fn refuse_special_entry(dir: &Path) -> Result<()> {
+    match super::reparse_hold::held_entry(dir) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(anyhow::Error::new(HeldFolderAtPath {
+            path: dir.to_path_buf(),
+        })),
+        Err(e) => Err(anyhow::Error::new(e).context(format!(
+            "pusher: {} could not be read through, so nothing is written into it",
+            dir.display()
+        ))),
+    }
+}
+
+/// A removal still owed at the skill's path was being finished and the
+/// skill-removal lock stayed busy: nothing was written, and the install
+/// fails so that its ordinary retry runs.
+#[derive(Debug, Clone)]
+pub struct RemovalBusy {
+    pub path: PathBuf,
+}
+
+impl std::fmt::Display for RemovalBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "pusher: a removal at {} is being finished; nothing was written, the install is retried",
+            self.path.display()
+        )
+    }
+}
+
+impl std::error::Error for RemovalBusy {}
+
 /// A write or delete aimed at a directory whose marker row is `local_managed`:
 /// free mode owns it until the hand-over to sync, so the paid paths (catalog
 /// install, revoke, heal, user uninstall) leave it exactly as it is.
@@ -653,34 +690,63 @@ impl ManagedPathsPusher {
         }
     }
 
-    /// [`HeldFolderAtPath`] when the folder at `skill_dir` holds a special
-    /// entry such as an online-only file, whoever put it there: a push never
-    /// writes into such a folder (one classify pass on Windows, nothing
-    /// elsewhere).
+    /// Refuses a push of `slug` when a client folder it would write holds a
+    /// special entry such as an online-only file, whoever put it there: the
+    /// canonical folder, and Scenery's own copy at a client's link path (a
+    /// folder there that is not Scenery's is never written, so it is not
+    /// looked at further). [`HeldFolderAtPath`] for such an entry; a folder
+    /// that cannot be read through is an ordinary error. One classify pass
+    /// per folder on Windows, nothing elsewhere.
     ///
-    /// A removal still owed at this path (its hold is recorded, one indexed
-    /// read) is finished by `reparse_hold::revisit_all` under the
-    /// skill-removal lock. The push then takes that lock too, for the whole
-    /// write (returned; `locked`: the caller already holds it), so the two
-    /// take turns: the old folder is either removed before the write starts
-    /// or, the install's row being active before any push, left alone after.
-    fn held_folder_gate(&self, skill_dir: &Path, locked: bool) -> Result<Option<fs::File>> {
+    /// The install calls this before it makes anything active
+    /// (`reconciler::install_verified_version`), so a refusal leaves the
+    /// device as it was; the push calls it again as a backstop.
+    pub(crate) fn refuse_held_client_folders(&self, slug: &str) -> Result<()> {
+        if reconciler_disabled() {
+            return Ok(());
+        }
+        let skill_dir = resolve_skills_dir()?.join(slug);
+        refuse_special_entry(&skill_dir)?;
+        let links = [
+            resolve_claude_link_dir().ok(),
+            antigravity_skills_link_dir(),
+        ];
+        for link in links.into_iter().flatten().map(|d| d.join(slug)) {
+            if let Err(e) = refuse_special_entry(&link) {
+                if self.owns_link_copy(&skill_dir, &link) {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The push's own gate: [`Self::refuse_held_client_folders`], and the
+    /// turn-taking with a removal still owed at this path. Such a removal
+    /// (its hold is recorded, one indexed read) is finished by
+    /// `reparse_hold::revisit_all` under the skill-removal lock. The push
+    /// then takes that lock too, for the whole write (returned; `locked`:
+    /// the caller already holds it), so the two take turns: the old folder
+    /// is either removed before the write starts or, the install's row being
+    /// active before any push, left alone after. A lock that stays busy is
+    /// [`RemovalBusy`]: the install fails and its ordinary retry runs.
+    fn held_folder_gate(
+        &self,
+        slug: &str,
+        skill_dir: &Path,
+        locked: bool,
+    ) -> Result<Option<fs::File>> {
         let db = self.db_path.as_std_path();
         let owed = super::reparse_hold::recorded(db, skill_dir).is_some_and(|h| h.marker.is_some());
         let lock = match owed && !locked {
-            true => Some(self.wait_removal_lock().with_context(|| {
-                format!(
-                    "pusher: a removal at {} is being finished; the skill is pushed on a later sync",
-                    skill_dir.display()
-                )
+            true => Some(self.wait_removal_lock().map_err(|_| {
+                anyhow::Error::new(RemovalBusy {
+                    path: skill_dir.to_path_buf(),
+                })
             })?),
             false => None,
         };
-        if super::reparse_hold::held_reason(skill_dir).is_some() {
-            return Err(anyhow::Error::new(HeldFolderAtPath {
-                path: skill_dir.to_path_buf(),
-            }));
-        }
+        self.refuse_held_client_folders(slug)?;
         Ok(lock)
     }
 
@@ -738,7 +804,7 @@ impl ManagedPathsPusher {
         let free_mode_lock = self.free_mode_gate(slug, &skill_dir, put_back)?;
         // A folder that holds an online-only file is never written into, and
         // a removal still owed at this path never runs during the write.
-        let _removal_lock = self.held_folder_gate(&skill_dir, free_mode_lock.is_some())?;
+        let _removal_lock = self.held_folder_gate(slug, &skill_dir, free_mode_lock.is_some())?;
         let mut conversion: Option<super::conversion::Conversion> = None;
         // Ownership is the state DB's call (a row at this exact path), never
         // the `.scenery-managed.json` file: any skill author can ship one.
@@ -2078,6 +2144,14 @@ impl ManagedPathsPusher {
 /// resolves that when this pass calls it. This subsumes the retired
 /// `reclaim_active_skills` pass (see the note above).
 ///
+/// It keys on the LOCAL state only: an `installed_skills` row with
+/// `current_status = 'active'` whose canonical folder is absent, pushed from
+/// `<install_root>/active/` (the version that row has active). So it is never
+/// an install path of its own: a refused install makes nothing active
+/// (`reconciler::install_verified_version` refuses before the layout), a
+/// deactivated or purged tool has no active row, and a revoked one is
+/// skipped here as well. The push itself applies every push refusal.
+///
 /// Only acts on missing paths: existing real dirs are left to F2/drift. Reads
 /// SKILL.md plus sibling files from `<install_root>/active/`. Per-skill
 /// failures are logged at WARN and do not abort the pass. Returns the number
@@ -2096,11 +2170,23 @@ pub fn push_missing_active_skills(state: &AppState, pusher: &ManagedPathsPusher)
     let skills_dir = resolve_skills_dir()?;
     let mut healed: usize = 0;
 
-    for (skill_id, install_root, _active_version) in active {
+    for (skill_id, install_root, active_version) in active {
         let target = skills_dir.join(&skill_id);
         // Skip anything that already exists on disk (real dir or symlink) —
         // those are owned by F2/reclaim/drift, not this heal pass.
         if target.exists() || target.is_symlink() {
+            continue;
+        }
+        // Never an install path for a revoked tool whose teardown has not
+        // run yet (the row is still active). Fail closed, as every install
+        // does: an unreadable cache counts as revoked.
+        let registry_id = state
+            .registry_name_for_local(&skill_id)
+            .unwrap_or_else(|| skill_id.clone());
+        if scenery_core::revocation::is_revoked(state, "skill", &registry_id, Some(&active_version))
+            .unwrap_or(true)
+        {
+            tracing::warn!(skill_id = %skill_id, "heal: the skill is revoked (or that could not be read); not re-pushed");
             continue;
         }
         let active_dir = Path::new(&install_root).join("active");

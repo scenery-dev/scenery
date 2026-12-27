@@ -895,6 +895,11 @@ fn push_missing_active_skills_repushes_only_absent() {
         CREATE TABLE installed_skills (
             skill_id TEXT PRIMARY KEY, active_version TEXT NOT NULL,
             install_root TEXT NOT NULL, channel TEXT, current_status TEXT
+        );
+        CREATE TABLE artifact_revocations (
+            artifact_type TEXT NOT NULL, artifact_key TEXT NOT NULL,
+            version TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (artifact_type, artifact_key, version)
         );",
     )
     .unwrap();

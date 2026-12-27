@@ -2999,6 +2999,18 @@ pub(crate) fn held_folder_status_body() -> serde_json::Value {
     serde_json::json!({ "state": "error", "error_message": HELD_FOLDER_INSTALL_ERROR_TEXT })
 }
 
+/// Body of the `error` PATCH of a failed skill install, chosen by the error's
+/// type on every attempt: the fixed sentence for a held folder
+/// (`pusher::HeldFolderAtPath`), the ordinary body for anything else.
+pub(crate) fn install_error_body(e: &anyhow::Error) -> serde_json::Value {
+    if e.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>()
+        .is_some()
+    {
+        return held_folder_status_body();
+    }
+    installation_status_body("error", Some(&e.to_string()))
+}
+
 /// Body of every installation status PATCH (skill, MCP and plugin): the state
 /// always, plus `error_message` when given. On Windows the error text is
 /// replaced by [`WINDOWS_INSTALL_ERROR_TEXT`] and the real text is logged here;
@@ -3263,7 +3275,7 @@ async fn handle_install(
                     error = %e,
                     "reconciler: install refused, the folder at its path holds an online-only file; not retried"
                 );
-                report_install_held(installation_id, registry_url, state).await;
+                report_install_error(installation_id, &e, registry_url, state).await;
                 decrement_pending_inc_errors(stats);
                 return false;
             }
@@ -3297,14 +3309,7 @@ async fn handle_install(
                 "reconciler: install failed — retrying in {RETRY_DELAY_SECS}s"
             );
             // Report error to backend.
-            report_installation_status(
-                installation_id,
-                "error",
-                Some(&e.to_string()),
-                registry_url,
-                state,
-            )
-            .await;
+            report_install_error(installation_id, &e, registry_url, state).await;
 
             // Wait then retry once.
             tokio::time::sleep(Duration::from_secs(RETRY_DELAY_SECS)).await;
@@ -3330,14 +3335,10 @@ async fn handle_install(
                         error = %retry_err,
                         "reconciler: install retry failed — leaving in error state"
                     );
-                    report_installation_status(
-                        installation_id,
-                        "error",
-                        Some(&retry_err.to_string()),
-                        registry_url,
-                        state,
-                    )
-                    .await;
+                    // By error type on this attempt too: a folder that
+                    // came to hold an online-only file meanwhile gets the
+                    // fixed sentence.
+                    report_install_error(installation_id, &retry_err, registry_url, state).await;
                     decrement_pending_inc_errors(stats);
                     false
                 }
@@ -3519,6 +3520,18 @@ pub(crate) async fn install_verified_version(
             version, "reconciler: install skipped, the local branch of this version is intact"
         );
         return Ok(());
+    }
+
+    // A client folder the push would write holds an online-only file (the
+    // user put it there; no removal is involved): refused HERE, before the
+    // layout makes anything active, so the device stays exactly as it was
+    // (the version installed before, if any, is still the active one) and
+    // the backend's `error` matches it. After the two skips above, so a
+    // folder with an edit that is not uploaded keeps its skip.
+    // Inline, like `held_folder_gate` above: one classify pass on Windows,
+    // nothing elsewhere.
+    if let Some(p) = pusher {
+        p.refuse_held_client_folders(skill_id)?;
     }
 
     install_layout(
@@ -3900,9 +3913,11 @@ fn push_skill_to_claude(
         }),
         Err(e)
             if e.downcast_ref::<crate::managed_paths::pusher::FreeModeBusy>()
-                .is_some() =>
+                .is_some()
+                || e.downcast_ref::<crate::managed_paths::pusher::RemovalBusy>()
+                    .is_some() =>
         {
-            warn!(skill_id, error = %e, "reconciler: free-mode record busy; the install is retried");
+            warn!(skill_id, error = %e, "reconciler: the skill's folder is busy; the install is retried");
             return Err(e);
         }
         Err(e) => {
@@ -5426,23 +5441,20 @@ async fn patch_state(
     patch_body(url, installation_id, status, body, registry_url, state).await;
 }
 
-/// Report a skill install refused by a held folder: state `error` (the
-/// ordinary failed-install path) with [`HELD_FOLDER_INSTALL_ERROR_TEXT`].
-async fn report_install_held(installation_id: Uuid, registry_url: &str, state: &Arc<AppState>) {
+/// Report a failed skill install: state `error` with [`install_error_body`].
+async fn report_install_error(
+    installation_id: Uuid,
+    e: &anyhow::Error,
+    registry_url: &str,
+    state: &Arc<AppState>,
+) {
     let url = format!(
         "{}/api/installations/{}",
         registry_url.trim_end_matches('/'),
         installation_id
     );
-    patch_body(
-        url,
-        installation_id,
-        "error",
-        held_folder_status_body(),
-        registry_url,
-        state,
-    )
-    .await;
+    let body = install_error_body(e);
+    patch_body(url, installation_id, "error", body, registry_url, state).await;
 }
 
 /// PATCH `body` to an installation-status endpoint (see [`patch_state`]).

@@ -733,3 +733,295 @@ async fn an_install_onto_a_held_folder_fails_with_its_own_outcome_before_any_oth
     );
     assert_eq!(std::fs::read(f.dir.join("SKILL.md")).unwrap(), b"original");
 }
+
+// ── A held client folder refuses the install before anything is active ────
+
+/// Versions 1.0.0 and 2.0.0 of `name` are in Scenery's own store, 1.0.0
+/// active when `active`. A second handle on the same data folder.
+async fn stored_versions(f: &Fixture, name: &str, active: bool) -> Arc<AppState> {
+    let root = f.state.root_dir.join("skills").join(name);
+    for v in ["1.0.0", "2.0.0"] {
+        let dir = root.join("versions").join(v);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("version {v}")).unwrap();
+    }
+    let state = Arc::new(AppState::bootstrap_in(f.state.root_dir.clone()).unwrap());
+    if active {
+        flip_active_symlink(Arc::clone(&state), name.into(), "1.0.0".into())
+            .await
+            .unwrap();
+    }
+    state
+}
+
+fn active_version(state: &AppState, name: &str) -> Option<String> {
+    std::fs::read_to_string(
+        state
+            .root_dir
+            .join("skills")
+            .join(name)
+            .join("active")
+            .join("SKILL.md"),
+    )
+    .ok()
+}
+
+fn active_rows(state: &AppState, name: &str) -> Vec<String> {
+    let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+    let mut st = conn
+        .prepare("SELECT active_version FROM installed_skills WHERE skill_id = ?1 AND current_status = 'active'")
+        .unwrap();
+    st.query_map([name], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|v| v.unwrap())
+        .collect()
+}
+
+/// The backend sees `error` with the fixed sentence, and never `installed`.
+async fn refusal_only_server(id: Uuid) -> (mockito::ServerGuard, mockito::Mock, mockito::Mock) {
+    let mut server = mockito::Server::new_async().await;
+    let path = format!("/api/installations/{id}");
+    let refused = server
+        .mock("PATCH", path.as_str())
+        .match_body(mockito::Matcher::Json(held_folder_status_body()))
+        .with_status(200)
+        .with_body("{}")
+        .expect(1)
+        .create_async()
+        .await;
+    let installed = server
+        .mock("PATCH", path.as_str())
+        .match_body(mockito::Matcher::PartialJson(
+            serde_json::json!({ "state": "installed" }),
+        ))
+        .with_status(200)
+        .with_body("{}")
+        .expect(0)
+        .create_async()
+        .await;
+    (server, refused, installed)
+}
+
+/// The user put an online-only file into an installed tool's folder (no
+/// removal, no hold recorded), then IT publishes an update. Returns the
+/// state handle after the refused update.
+async fn refused_update(f: &Fixture) -> Arc<AppState> {
+    let state = stored_versions(f, "x", true).await;
+    let id = Uuid::new_v4();
+    let (server, refused, installed) = refusal_only_server(id).await;
+    let stats = Arc::new(Mutex::new(ReconcilerStats::default()));
+    let pusher = ManagedPathsPusher::new(&state);
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    let changed = handle_install(
+        id,
+        "x",
+        "2.0.0",
+        None,
+        &state,
+        &server.url(),
+        &stats,
+        Some(&pusher),
+    )
+    .await;
+    assert!(!changed);
+    refused.assert_async().await;
+    installed.assert_async().await;
+    state
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_update_refused_for_a_held_folder_leaves_the_old_version_active() {
+    let f = fixture();
+    let state = refused_update(&f).await;
+    assert_eq!(active_rows(&state, "x"), ["1.0.0"], "the row is unchanged");
+    assert_eq!(
+        active_version(&state, "x").as_deref(),
+        Some("version 1.0.0"),
+        "the new version was not made active"
+    );
+    assert_eq!(std::fs::read(f.dir.join("SKILL.md")).unwrap(), b"original");
+    assert!(reparse_hold::recorded(state.db_path.as_std_path(), &f.dir).is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_first_install_refused_for_a_held_folder_makes_nothing_active() {
+    let f = fixture();
+    // The user's own folder `y`, holding an online-only file; Scenery has
+    // never installed `y`.
+    let dir = f.home.join(".agents").join("skills").join("y");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cloud.txt"), b"in the cloud").unwrap();
+    let state = stored_versions(&f, "y", false).await;
+    let id = Uuid::new_v4();
+    let (server, refused, installed) = refusal_only_server(id).await;
+    let stats = Arc::new(Mutex::new(ReconcilerStats::default()));
+    let pusher = ManagedPathsPusher::new(&state);
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    assert!(
+        !handle_install(
+            id,
+            "y",
+            "1.0.0",
+            None,
+            &state,
+            &server.url(),
+            &stats,
+            Some(&pusher)
+        )
+        .await
+    );
+    refused.assert_async().await;
+    installed.assert_async().await;
+    assert!(active_rows(&state, "y").is_empty(), "nothing active");
+    assert_eq!(active_version(&state, "y"), None, "no version made active");
+    assert!(!dir.join("SKILL.md").exists(), "nothing written");
+}
+
+/// After the refused update the user deletes the folder, as the sentence
+/// says, and the daemon starts again: the self-heal puts back the version
+/// that is still installed, never the refused one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restart_after_a_refused_update_heals_the_old_version_only() {
+    let f = fixture();
+    let state = refused_update(&f).await;
+    std::fs::remove_dir_all(&f.dir).unwrap();
+    let pusher = ManagedPathsPusher::new(&state);
+    let healed = crate::managed_paths::pusher::push_missing_active_skills(&state, &pusher).unwrap();
+    assert_eq!(healed, 1);
+    assert_eq!(
+        std::fs::read_to_string(f.dir.join("SKILL.md")).unwrap(),
+        "version 1.0.0"
+    );
+    assert_eq!(active_rows(&state, "x"), ["1.0.0"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_restart_never_heals_a_tool_purged_after_a_refused_update() {
+    let f = fixture();
+    let state = refused_update(&f).await;
+    purge(&state);
+    let _ = std::fs::remove_dir_all(&f.dir);
+    let pusher = ManagedPathsPusher::new(&state);
+    assert_eq!(
+        crate::managed_paths::pusher::push_missing_active_skills(&state, &pusher).unwrap(),
+        0
+    );
+    assert!(std::fs::symlink_metadata(&f.dir).is_err());
+}
+
+/// The self-heal checks the revocation cache itself: a revoked tool whose
+/// row is still active (its teardown has not run yet) is not pushed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restart_never_heals_a_tool_revoked_after_a_refused_update() {
+    let f = fixture();
+    let state = refused_update(&f).await;
+    scenery_core::revocation::upsert_revocation(&state, "skill", "x", None).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+    let pusher = ManagedPathsPusher::new(&state);
+    assert_eq!(
+        crate::managed_paths::pusher::push_missing_active_skills(&state, &pusher).unwrap(),
+        0
+    );
+    assert!(std::fs::symlink_metadata(&f.dir).is_err());
+}
+
+/// The backstop: a push that meets an online-only file (it appeared after
+/// the install's own check) writes nothing and fails the install.
+#[tokio::test(flavor = "current_thread")]
+async fn a_push_time_refusal_fails_the_install_and_writes_nothing() {
+    let f = fixture();
+    let state = stored_versions(&f, "x", true).await;
+    let pusher = ManagedPathsPusher::new(&state);
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    let err = push_skill_to_claude(Some(&pusher), "x", Some("inst-x"), &state).unwrap_err();
+    assert!(
+        err.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>()
+            .is_some(),
+        "{err:#}"
+    );
+    assert_eq!(std::fs::read(f.dir.join("SKILL.md")).unwrap(), b"original");
+}
+
+/// A removal still owed at the path is being finished (its lock is busy):
+/// the push fails as busy, an error the install passes on so that its
+/// ordinary retry runs, never a push failure that nothing retries.
+#[test]
+fn a_push_that_meets_a_busy_removal_fails_the_install_for_its_retry() {
+    let f = fixture();
+    held_after(&f, revoke);
+    let _lock =
+        crate::managed_paths::marker::lock_skill_removal(f.state.db_path.as_std_path()).unwrap();
+    let state = Arc::new(AppState::bootstrap_in(f.state.root_dir.clone()).unwrap());
+    let active = state.root_dir.join("skills").join("x").join("active");
+    std::fs::create_dir_all(&active).unwrap();
+    std::fs::write(active.join("SKILL.md"), b"new version").unwrap();
+    let pusher = ManagedPathsPusher::new(&state);
+    let err = push_skill_to_claude(Some(&pusher), "x", Some("inst-x"), &state).unwrap_err();
+    assert!(
+        err.downcast_ref::<crate::managed_paths::pusher::RemovalBusy>()
+            .is_some(),
+        "{err:#}"
+    );
+    assert_eq!(install_error_body(&err)["state"], "error");
+    assert_ne!(
+        install_error_body(&err)["error_message"],
+        HELD_FOLDER_INSTALL_ERROR_TEXT
+    );
+    assert_eq!(std::fs::read(f.dir.join("SKILL.md")).unwrap(), b"original");
+}
+
+/// A folder that cannot be read through is refused, but not with the
+/// online-only sentence: nothing is known to be online-only there.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_refused_as_an_ordinary_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    let closed = f.dir.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _seam = seam::set(scenery_core::reparse::classify, true);
+    let err = ManagedPathsPusher::new(&f.state)
+        .refuse_held_client_folders("x")
+        .unwrap_err();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        err.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>()
+            .is_none(),
+        "{err:#}"
+    );
+    assert_ne!(
+        install_error_body(&err)["error_message"],
+        HELD_FOLDER_INSTALL_ERROR_TEXT
+    );
+}
+
+/// The body is chosen by the error's type, on the first attempt and on the
+/// retry alike.
+#[test]
+fn a_failed_install_s_report_is_chosen_by_the_error_s_type() {
+    let held = anyhow::Error::new(crate::managed_paths::pusher::HeldFolderAtPath {
+        path: std::path::PathBuf::from("x"),
+    });
+    assert_eq!(install_error_body(&held), held_folder_status_body());
+    let other = anyhow::anyhow!("download failed");
+    assert_eq!(install_error_body(&other)["state"], "error");
+    assert_ne!(
+        install_error_body(&other)["error_message"],
+        HELD_FOLDER_INSTALL_ERROR_TEXT
+    );
+}
+
+/// A folder at a client's link path that is not Scenery's is never written
+/// by a push, so an online-only file in it does not refuse the install.
+#[test]
+fn a_user_s_folder_at_a_client_s_link_path_does_not_refuse_the_install() {
+    let f = fixture();
+    std::fs::remove_file(f.dir.join("cloud.txt")).unwrap();
+    let link = f.home.join(".claude").join("skills").join("x");
+    std::fs::create_dir_all(&link).unwrap();
+    std::fs::write(link.join("cloud.txt"), b"in the cloud").unwrap();
+    let pusher = ManagedPathsPusher::new(&f.state);
+    let _seam = seam::set(seam::cloud_txt_is_online_only, true);
+    pusher.refuse_held_client_folders("x").unwrap();
+}

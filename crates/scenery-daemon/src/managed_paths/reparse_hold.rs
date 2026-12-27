@@ -23,6 +23,11 @@
 //!   make another backup, and does not log the same failure again: a warning
 //!   is written once per change of state ([`note`] answers whether it
 //!   changed).
+//! - A folder whose content could not be read when its `copied` hold was
+//!   recorded stays in place for good (state `unreadable`; ruled, 20.11: an
+//!   unknown content is never taken for unchanged, so it is never deleted).
+//!   The tool is off and the user sees its folder still there, with the
+//!   kept backup; deleting the folder by hand ends the hold.
 //!
 //! On macOS and Linux nothing here ever finds a held entry (a FIFO or socket
 //! is no reason to hold a tree there), so nothing changes for them; tests
