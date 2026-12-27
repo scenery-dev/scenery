@@ -208,20 +208,23 @@ fn pack_walk<W: std::io::Write>(
                 ),
             ));
         }
-        // Windows: a junction always holds an absolute path on this computer
-        // (the user's folder name included), so it is never uploaded, inside
-        // the skill or not.
-        if let Some(crate::reparse::Entry::Link(crate::reparse::LinkKind::Junction)) = kind {
-            let inside = crate::path_key::canonical(&abs)
-                .is_ok_and(|resolved| crate::path_key::starts_with(&resolved, root));
-            let reason = if state.refuse_links {
-                "contains a symbolic link (a folder link)".to_string()
-            } else if inside {
-                "contains a folder link, which holds an absolute path on this computer".to_string()
-            } else {
-                "folder link points outside the skill".to_string()
-            };
-            return Err(refuse(&abs, reason));
+        // Windows: no link is ever packed, whatever its kind or target. A
+        // junction always holds an absolute path on this computer, and a
+        // symlink may (the user's folder name included); the archive must not
+        // carry one. The reason names the relative path only.
+        #[cfg(windows)]
+        if ft.is_symlink() || matches!(kind, Some(crate::reparse::Entry::Link(_))) {
+            let rel_text = child_rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            return Err(refuse(
+                &abs,
+                format!(
+                    "{rel_text} is a link; a link cannot be packed on Windows, so replace it with a real file or folder"
+                ),
+            ));
         }
 
         if ft.is_symlink() {
@@ -683,7 +686,11 @@ mod tests {
         let err = pack_dir_to_tar_gz(&d).unwrap_err();
         let refused = err.downcast_ref::<PackRefused>().expect("PackRefused");
         assert!(refused.path.ends_with("docs"), "{}", refused.path.display());
-        assert!(refused.reason.contains("outside"), "{}", refused.reason);
+        assert!(
+            refused.reason.starts_with("docs is a link") && refused.reason.contains("on Windows"),
+            "{}",
+            refused.reason
+        );
         let err = pack_dir_to_tar_gz_no_links(&d).unwrap_err();
         assert!(err.downcast_ref::<PackRefused>().is_some());
     }
@@ -700,7 +707,7 @@ mod tests {
         let refused = err.downcast_ref::<PackRefused>().expect("PackRefused");
         assert!(refused.path.ends_with("alias"));
         assert!(
-            refused.reason.contains("absolute path"),
+            refused.reason.starts_with("alias is a link") && refused.reason.contains("on Windows"),
             "{}",
             refused.reason
         );
@@ -725,6 +732,101 @@ mod tests {
             !names.iter().any(|n| n.starts_with("docs")),
             "nothing under docs/ is packed: {names:?}"
         );
+    }
+
+    /// `skill/real.md` and `skill/docs/guide.md`, a file symlink to it with
+    /// the target text `target(skill)`.
+    #[cfg(windows)]
+    fn skill_with_file_link(
+        tmp: &Path,
+        target: impl Fn(&Path) -> std::path::PathBuf,
+    ) -> std::path::PathBuf {
+        let d = tmp.join("skill");
+        fs::create_dir_all(d.join("docs")).unwrap();
+        fs::write(d.join("SKILL.md"), "x").unwrap();
+        fs::write(d.join("real.md"), "real").unwrap();
+        crate::links::create_file_link(&target(&d), &d.join("docs").join("guide.md")).unwrap();
+        d
+    }
+
+    #[cfg(windows)]
+    fn assert_refused_as_a_windows_link(err: &anyhow::Error) {
+        let refused = err.downcast_ref::<PackRefused>().expect("PackRefused");
+        assert!(
+            refused.path.ends_with("guide.md"),
+            "{}",
+            refused.path.display()
+        );
+        assert!(
+            refused.reason.contains("docs/guide.md"),
+            "{}",
+            refused.reason
+        );
+        assert!(
+            refused.reason.contains("cannot be packed on Windows"),
+            "{}",
+            refused.reason
+        );
+        assert!(!refused.reason.contains(":\\"), "{}", refused.reason);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pack_refuses_a_file_link_with_an_absolute_target_inside_the_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = skill_with_file_link(tmp.path(), |d| d.join("real.md"));
+        assert_refused_as_a_windows_link(&pack_dir_to_tar_gz(&d).unwrap_err());
+        let mut tar = tar::Builder::new(Vec::new());
+        assert_refused_as_a_windows_link(&append_skill_tree(&mut tar, &d).unwrap_err());
+        assert_refused_as_a_windows_link(&pack_dir_to_tar_gz_no_links(&d).unwrap_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pack_refuses_a_file_link_with_a_relative_target_inside_the_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = skill_with_file_link(tmp.path(), |_| std::path::PathBuf::from(r"..\real.md"));
+        assert_refused_as_a_windows_link(&pack_dir_to_tar_gz(&d).unwrap_err());
+        let mut tar = tar::Builder::new(Vec::new());
+        assert_refused_as_a_windows_link(&append_skill_tree(&mut tar, &d).unwrap_err());
+    }
+
+    /// No member's name or link name carries the machine's path: neither the
+    /// folder the skill sits in nor a drive letter.
+    #[test]
+    fn an_archive_without_links_names_nothing_of_this_machine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("skill");
+        fs::create_dir_all(d.join("prompts/deep")).unwrap();
+        fs::write(d.join("SKILL.md"), "x").unwrap();
+        fs::write(d.join("prompts/a.md"), "a").unwrap();
+        fs::write(d.join("prompts/deep/b.md"), "b").unwrap();
+        let gz = pack_dir_to_tar_gz(&d).unwrap();
+        let tmp_text = tmp.path().to_string_lossy().replace('\\', "/");
+        let canon = crate::path_key::canonical(tmp.path())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(&gz[..]));
+        let mut seen = 0;
+        for e in ar.entries().unwrap() {
+            let e = e.unwrap();
+            let mut texts = vec![e.path().unwrap().to_string_lossy().replace('\\', "/")];
+            if let Some(l) = e.link_name().unwrap() {
+                texts.push(l.to_string_lossy().replace('\\', "/"));
+            }
+            for t in texts {
+                seen += 1;
+                assert!(!t.contains(&tmp_text) && !t.contains(&canon), "{t}");
+                let b = t.as_bytes();
+                assert!(
+                    !(b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'),
+                    "a drive letter: {t}"
+                );
+                assert!(!t.starts_with('/') && !t.contains("//"), "{t}");
+            }
+        }
+        assert!(seen >= 4, "{seen}");
     }
 
     #[cfg(windows)]

@@ -283,7 +283,7 @@ pub(crate) mod tests_seam {
         }
     }
 
-    pub(super) fn classified(p: &Path) -> Option<Entry> {
+    pub(crate) fn classified(p: &Path) -> Option<Entry> {
         CLASSIFIER.with(|c| c.borrow().as_ref().and_then(|f| f(p)))
     }
 

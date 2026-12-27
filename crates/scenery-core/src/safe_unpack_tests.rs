@@ -580,3 +580,50 @@ fn unpack_refuses_names_windows_cannot_hold_before_writing() {
         assert_nothing_written(&dest);
     }
 }
+
+/// An existing folder under the destination that is a non-link reparse
+/// point (through the classifier seam: no test can make an online-only
+/// folder) is refused before anything is written below it.
+#[test]
+fn unpack_refuses_a_non_link_reparse_point_in_the_unpack_path() {
+    let (_d, root) = tmp();
+    let dest = root.join("out");
+    fs::create_dir_all(dest.join("sub")).unwrap();
+    let probe = dest.join("sub");
+    let _seam = crate::skill_tree::tests_seam::set_classifier(move |p| {
+        (p == probe.as_std_path()).then_some(crate::reparse::Entry::OtherReparse {
+            tag: crate::reparse::TAG_CLOUD,
+        })
+    });
+    let ar = tar_with(&root, |b| {
+        add_file(b, "SKILL.md", b"x"); // no single wrapper folder to strip
+        add_file(b, "sub/x.md", b"y");
+        add_file(b, "sub/deeper/z.md", b"z");
+    });
+    let err = unpack_cskill_archive(&ar, &dest).unwrap_err();
+    assert!(format!("{err:#}").contains("not a directory"), "{err:#}");
+    assert_eq!(fs::read_dir(dest.join("sub")).unwrap().count(), 0);
+}
+
+/// The destination itself classified as a non-link reparse point: refused,
+/// nothing created in it.
+#[test]
+fn unpack_refuses_a_destination_that_is_a_non_link_reparse_point() {
+    let (_d, root) = tmp();
+    let dest = root.join("out");
+    fs::create_dir_all(&dest).unwrap();
+    let probe = dest.clone();
+    let _seam = crate::skill_tree::tests_seam::set_classifier(move |p| {
+        (p == probe.as_std_path()).then_some(crate::reparse::Entry::OtherReparse {
+            tag: crate::reparse::TAG_CLOUD,
+        })
+    });
+    let ar = tar_with(&root, |b| add_file(b, "SKILL.md", b"x"));
+    let err = unpack_cskill_archive(&ar, &dest).unwrap_err();
+    assert!(format!("{err:#}").contains("special entry"), "{err:#}");
+    assert_nothing_written(&dest);
+    let gh = gh_tar(&root, |b| add_file(b, "repo-sha/SKILL.md", b"x"));
+    let err = unpack_github_tarball(gh.as_std_path(), dest.as_std_path()).unwrap_err();
+    assert!(matches!(err, RepoUnpackError::Unsafe(_)), "{err}");
+    assert_nothing_written(&dest);
+}

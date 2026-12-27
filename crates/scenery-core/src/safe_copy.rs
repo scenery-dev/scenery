@@ -23,7 +23,10 @@
 //!   symlink is made as a junction to the same target (a relative target is
 //!   resolved against the copy's folder, so it points inside the copy as the
 //!   Unix copy's relative link does). Links are made after every file and
-//!   folder is copied, so a relative target exists by then. A folder link
+//!   folder is copied, so a relative target exists by then. A junction whose
+//!   target is inside the source still points into the source, so it
+//!   dangles once the source is gone (a link is never followed or written
+//!   through, so nothing is lost but the link). A folder link
 //!   that cannot be made (a target on another computer, a missing target) is
 //!   left out and recorded as `dir_link_not_possible`, never copied deep.
 //! - A file symlink is made as a file symlink with the same text. Without the
@@ -404,9 +407,16 @@ impl Copier<'_> {
             match crate::links::create_file_link(&target, &to) {
                 Ok(()) => self.stats.symlinks += 1,
                 Err(e) if e.raw_os_error() == Some(crate::links::PRIVILEGE_NOT_HELD) => {
-                    match self.inside_file(&from, &target) {
-                        Some(real) => self.copy_target_content(&real, &to)?,
-                        None => self.skip(&from, SKIP_FILE_LINK_NEEDS_PRIVILEGE),
+                    match self.inside_target(&from, &target) {
+                        Some((real, crate::reparse::Entry::File)) => {
+                            self.copy_target_content(&real, &to)?
+                        }
+                        // An online-only file (or any other non-link reparse
+                        // point) inside the tree is never opened.
+                        Some((_, crate::reparse::Entry::OtherReparse { .. })) => {
+                            self.skip(&from, SKIP_NOT_A_LINK_REPARSE_POINT)
+                        }
+                        _ => self.skip(&from, SKIP_FILE_LINK_NEEDS_PRIVILEGE),
                     }
                 }
                 Err(e) => {
@@ -419,19 +429,26 @@ impl Copier<'_> {
         Ok(())
     }
 
-    /// The plain file a file link at `from` (text `target`) resolves to,
-    /// when that file is inside the copied folder; `None` otherwise (a
-    /// single-entry copy has no inside).
-    fn inside_file(&self, from: &Path, target: &Path) -> Option<PathBuf> {
+    /// What a file link at `from` (text `target`) resolves to, with its
+    /// classification, when that is inside the copied folder; `None`
+    /// otherwise (a single-entry copy has no inside). Classified through
+    /// skill_tree's seam, so a test can stand in an online-only target.
+    fn inside_target(
+        &self,
+        from: &Path,
+        target: &Path,
+    ) -> Option<(PathBuf, crate::reparse::Entry)> {
         if !self.root_is_dir {
             return None;
         }
         let root = crate::path_key::canonical(self.root).ok()?;
         let resolved = from.parent()?.join(target);
         let real = crate::path_key::canonical(&resolved).ok()?;
-        let inside = crate::path_key::starts_with(&real, &root)
-            && crate::reparse::classify(&real).ok()? == crate::reparse::Entry::File;
-        inside.then_some(real)
+        if !crate::path_key::starts_with(&real, &root) {
+            return None;
+        }
+        let kind = crate::skill_tree::walk_kind(&real).ok()??;
+        Some((real, kind))
     }
 
     fn copy_target_content(&mut self, real: &Path, to: &Path) -> Result<()> {
@@ -790,6 +807,34 @@ mod tests {
         );
         assert_eq!(fs::read(dest.join("alias.md")).unwrap(), b"real bytes");
         assert!(stats.skipped.is_empty(), "{:?}", stats.skipped);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unmakeable_file_link_to_an_online_only_file_inside_is_skipped_unread() {
+        let _env = EnvSet::new(crate::links::NO_FILE_LINKS_ENV);
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("real.md"), "online-only").unwrap();
+        file_symlink("real.md", &src.join("alias.md"));
+        let _seam = crate::skill_tree::tests_seam::set_classifier(|p| {
+            p.ends_with("real.md")
+                .then_some(crate::reparse::Entry::OtherReparse {
+                    tag: crate::reparse::TAG_CLOUD,
+                })
+        });
+        let dest = tmp.path().join("dest");
+        let mut skipped = copy_tree(&src, &dest).unwrap().skipped;
+        skipped.sort();
+        assert_eq!(
+            skipped,
+            vec![
+                "alias.md (not_a_link_reparse_point)",
+                "real.md (not_a_link_reparse_point)"
+            ]
+        );
+        assert!(!dest.join("alias.md").exists() && !dest.join("real.md").exists());
     }
 
     #[cfg(windows)]

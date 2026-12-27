@@ -46,6 +46,7 @@ pub fn unpack_cskill_archive(archive_path: &Utf8Path, dest: &Utf8Path) -> Result
         f.read_exact(&mut magic)
             .with_context(|| format!("archive too small to detect format: {archive_path}"))?;
     }
+    check_dest_root(dest.as_std_path())?;
     fs::create_dir_all(dest).with_context(|| format!("failed to create unpack dir: {dest}"))?;
     if magic == [0x1f, 0x8b] {
         unpack_tar_gz(archive_path, dest)
@@ -105,6 +106,41 @@ fn precheck_github_tar(archive: &Path) -> Result<()> {
     Ok(())
 }
 
+/// [`crate::reparse::classify`], through skill_tree's `cfg(test)` classifier
+/// seam so a test can stand in an entry no test can make.
+fn classify(p: &Path) -> std::io::Result<crate::reparse::Entry> {
+    #[cfg(test)]
+    if let Some(e) = crate::skill_tree::tests_seam::classified(p) {
+        return Ok(e);
+    }
+    crate::reparse::classify(p)
+}
+
+/// The unpack folder itself, before it is made or written into: a non-link
+/// reparse point (an online-only folder and so on) is refused everywhere;
+/// on Windows a link (a junction) is refused too, so nothing is unpacked
+/// through one. On macOS and Linux this makes no system call outside tests
+/// (a FIFO there already fails `create_dir_all`), so the Unix unpack is
+/// unchanged.
+fn check_dest_root(dest: &Path) -> Result<()> {
+    use crate::reparse::Entry;
+    #[cfg(not(any(windows, test)))]
+    {
+        let _ = dest;
+        return Ok(());
+    }
+    #[cfg_attr(not(any(windows, test)), allow(unreachable_code))]
+    match classify(dest).context("failed to stat unpack dir")? {
+        Entry::OtherReparse { .. } => anyhow::bail!(
+            "the unpack folder is a special entry (such as an online-only folder), not a directory: {}",
+            dest.display()
+        ),
+        #[cfg(windows)]
+        Entry::Link(_) => anyhow::bail!("symlink in unpack path: {}", dest.display()),
+        _ => Ok(()),
+    }
+}
+
 /// Create `dest/<comps[..n]>` directories one at a time, top-down, each
 /// existing component classified ([`crate::reparse::classify`], never
 /// followed) before anything below it is created: a link (a symlink, on
@@ -115,7 +151,7 @@ fn ensure_dirs(dest: &Path, comps: &[std::ffi::OsString]) -> Result<PathBuf> {
     let mut cur = dest.to_path_buf();
     for c in comps {
         cur.push(c);
-        match crate::reparse::classify(&cur).context("failed to stat unpack path")? {
+        match classify(&cur).context("failed to stat unpack path")? {
             Entry::Link(_) => anyhow::bail!("symlink in unpack path: {}", cur.display()),
             Entry::Dir => {}
             Entry::Missing => fs::create_dir(&cur)
@@ -169,7 +205,7 @@ fn write_file<R: Read>(
     let target = dir.join(name);
     // Classified, never followed: only a plain file is replaced; a link, an
     // online-only file or any other entry is refused and left as it is.
-    match crate::reparse::classify(&target).context("failed to stat unpack target")? {
+    match classify(&target).context("failed to stat unpack target")? {
         crate::reparse::Entry::File => {
             crate::fs_retry::remove_file(&target).context("failed to replace file")?
         }
@@ -376,6 +412,7 @@ pub fn unpack_github_tarball(archive: &Path, dest: &Path) -> Result<RepoUnpack, 
     precheck_github_tar(archive).map_err(|e| RepoUnpackError::Unsafe(format!("{e:#}")))?;
     let file = fs::File::open(archive).map_err(|e| io(&e))?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    check_dest_root(dest).map_err(|e| RepoUnpackError::Unsafe(format!("{e:#}")))?;
     fs::create_dir_all(dest).map_err(|e| io(&e))?;
     let mut out = RepoUnpack::default();
     let mut budget = Budget::default();
