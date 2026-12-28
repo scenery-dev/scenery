@@ -4505,14 +4505,20 @@ mod tests {
         for p in caller_paths {
             rest = rest.replace(&p.replace('\\', "/"), "");
         }
+        let mut checked = false;
         for var in ["HOME", "USERPROFILE"] {
             if let Ok(h) = std::env::var(var) {
                 let h = h.replace('\\', "/");
-                if h.len() > 3 {
+                if !h.is_empty() {
+                    checked = true;
                     assert!(!rest.contains(&h), "answer names the home folder: {answer}");
                 }
             }
         }
+        assert!(
+            checked,
+            "no HOME or USERPROFILE to check the answer against"
+        );
     }
 
     /// The plugin tools run on every platform: output lands only under

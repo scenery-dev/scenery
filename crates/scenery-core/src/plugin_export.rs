@@ -4,6 +4,24 @@ use scenery_manifest::PluginPackage;
 use std::{fs, io::Write as IoWrite};
 use zip::{write::SimpleFileOptions, ZipWriter};
 
+/// Refuse text that is not ONE plain folder name before it becomes a path
+/// component of an export: no separator, `.` or `..`, drive letter or `:`,
+/// control character, and nothing Windows would reject (device names,
+/// trailing dot or space), on every platform so an export made on a Mac is
+/// usable on Windows. `what` names the field; the text is the plugin's own.
+fn require_plain_name(what: &str, text: &str) -> Result<()> {
+    let plain = !text.is_empty()
+        && text != "."
+        && text != ".."
+        && !text.contains(['/', '\\', ':'])
+        && !text.chars().any(|c| c.is_control())
+        && crate::win_names::check_component(text).is_ok();
+    if !plain {
+        bail!("refusing to export: the {what} {text:?} is not a single plain folder name");
+    }
+    Ok(())
+}
+
 /// Export a Scenery plugin to the Claude Code plugin format.
 ///
 /// Creates `{output_dir}/{manifest.id}/` containing:
@@ -15,6 +33,26 @@ use zip::{write::SimpleFileOptions, ZipWriter};
 pub fn export_claude_code(plugin_dir: &Utf8Path, output_dir: &Utf8Path) -> Result<Utf8PathBuf> {
     let pkg = PluginPackage::load_from_dir(plugin_dir)
         .with_context(|| format!("failed to load plugin from {plugin_dir}"))?;
+
+    require_plain_name("plugin id", &pkg.manifest.id)?;
+    // Everything that becomes a name under `dest` is checked before the
+    // first write, so a refusal leaves nothing behind.
+    for cmd in &pkg.manifest.commands {
+        let file_name = plugin_dir
+            .join(&cmd.path)
+            .file_name()
+            .map(str::to_owned)
+            .with_context(|| format!("command path has no file name: {}", cmd.path))?;
+        require_plain_name("command file name", &file_name)?;
+    }
+    for skill_ref in &pkg.manifest.skills {
+        if let Some(p) = &skill_ref.path {
+            let skill_dir = plugin_dir.join(p);
+            let skill_pkg = scenery_manifest::SkillPackage::load_from_dir(&skill_dir)
+                .with_context(|| format!("failed to load skill from {skill_dir}"))?;
+            require_plain_name("skill id", &skill_pkg.manifest.id)?;
+        }
+    }
 
     let dest = output_dir.join(&pkg.manifest.id);
     let claude_plugin_dir = dest.join(".claude-plugin");
@@ -148,6 +186,9 @@ pub fn export_claude_code(plugin_dir: &Utf8Path, output_dir: &Utf8Path) -> Resul
 pub fn export_mcpb(plugin_dir: &Utf8Path, output_dir: &Utf8Path) -> Result<Utf8PathBuf> {
     let pkg = PluginPackage::load_from_dir(plugin_dir)
         .with_context(|| format!("failed to load plugin from {plugin_dir}"))?;
+
+    require_plain_name("plugin id", &pkg.manifest.id)?;
+    require_plain_name("plugin version", &pkg.manifest.version.to_string())?;
 
     match pkg.manifest.mcp_servers.len() {
         0 => bail!("mcpb format requires exactly one MCP server, but this plugin has none"),
@@ -469,5 +510,50 @@ mod tests {
     fn build_mcp_server_entry_handles_none() {
         let entry = build_mcp_server_entry(None);
         assert_eq!(entry["command"], "");
+    }
+
+    /// A plugin id or version that is not one plain folder name is refused
+    /// before anything is written, in both formats.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn export_refuses_an_id_that_is_not_one_plain_folder_name() {
+        for (n, bad) in [
+            "../x", "..\\x", "/x", "C:\\x", "a/b", "con", "x.", "..", ".",
+        ]
+        .iter()
+        .enumerate()
+        {
+            for format in ["claude-code", "mcpb"] {
+                let parent = unique_temp_dir(&format!("badid-{n}-{format}"));
+                let plugin_dir = parent.join("src");
+                let output_dir = parent.join("out");
+                fs::create_dir_all(&plugin_dir).unwrap();
+                fs::create_dir_all(&output_dir).unwrap();
+                let manifest = serde_json::json!({
+                    "schema_version": "1.0", "id": bad, "name": "Bad", "version": "1.0.0",
+                    "publisher": "p",
+                    "mcp_servers": [{"name": "s", "package_source": "npx -y @t/s"}],
+                });
+                fs::write(plugin_dir.join("plugin.json"), manifest.to_string()).unwrap();
+                let r = if format == "mcpb" {
+                    export_mcpb(&plugin_dir, &output_dir)
+                } else {
+                    export_claude_code(&plugin_dir, &output_dir)
+                };
+                let e = r.expect_err(&format!("{format} accepted id {bad:?}"));
+                assert!(
+                    e.to_string().contains("single plain folder name"),
+                    "{format} {bad:?}: {e}"
+                );
+                assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0, "{bad:?}");
+                let siblings: Vec<_> = fs::read_dir(&parent)
+                    .unwrap()
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                assert_eq!(siblings.len(), 2, "{format} {bad:?} wrote {siblings:?}");
+                let _ = fs::remove_dir_all(&parent);
+            }
+        }
     }
 }
