@@ -799,15 +799,11 @@ fn annotate_with_upgrade(
     result
 }
 
-/// Built-in tools that edit an AI client's config file or a plugin folder.
-/// Windows holds them until the Clients plan; the skill and authoring tools
-/// only write in a skills root or Scenery's own data folder and run.
-const CLIENT_CONFIG_TOOLS: [&str; 4] = [
-    "scenery_mcp_install",
-    "scenery_mcp_uninstall",
-    "scenery_plugin_export",
-    "scenery_plugin_import",
-];
+/// Built-in tools that edit an AI client's config file. Windows holds them
+/// until the Clients plan; the skill, authoring and plugin import/export
+/// tools only write in a skills root, Scenery's data folder or the caller's
+/// `output_dir`, and run.
+const CLIENT_CONFIG_TOOLS: [&str; 2] = ["scenery_mcp_install", "scenery_mcp_uninstall"];
 
 #[allow(clippy::too_many_arguments)]
 fn handle_tool_call_inner(
@@ -4484,72 +4480,48 @@ mod tests {
         let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
     }
 
-    /// Windows: calls `name` once with `output_dir` set to an empty temp
-    /// folder and once with it omitted (the default is the working
-    /// directory, which the test never changes), and asserts both answer the
-    /// not-ready error and write nothing into either folder.
-    #[cfg(windows)]
-    fn assert_held_and_writes_nothing(name: &str, label: &str, args: serde_json::Value) {
-        let root = temp_root(label);
-        let out = root.join("out");
-        fs::create_dir_all(&out).unwrap();
-        let state = AppState::bootstrap_in(root.join("state")).unwrap();
-        let policy = scenery_core::policy::MockPolicyClient::new();
-        let cwd = std::env::current_dir().unwrap();
-        let listing = |dir: &std::path::Path| -> Vec<std::ffi::OsString> {
-            let mut v: Vec<_> = fs::read_dir(dir)
-                .unwrap()
-                .flatten()
-                .map(|e| e.file_name())
-                .collect();
-            v.sort();
-            v
-        };
-        let cwd_before = listing(&cwd);
-        let mut with_out = args.clone();
-        with_out["output_dir"] = serde_json::json!(out.as_str());
-        for call in [with_out, args] {
-            let result = handle_tool_call(
-                name,
-                &call,
-                &state,
-                &policy,
-                None,
-                &None,
-                &empty_cache(),
-                None,
-                None,
-            );
-            assert_eq!(
-                result.is_error,
-                Some(true),
-                "{name}: {}",
-                result.content[0].text
-            );
-            assert!(
-                result.content[0]
-                    .text
-                    .contains(scenery_core::platform::WINDOWS_NOT_READY),
-                "{name}: {}",
-                result.content[0].text
-            );
-            assert!(
-                listing(out.as_std_path()).is_empty(),
-                "{name} wrote into output_dir"
-            );
-            assert_eq!(
-                listing(&cwd),
-                cwd_before,
-                "{name} wrote into the working directory"
-            );
+    /// Every file under `dir`, relative, with `/` separators, sorted.
+    fn files_under(dir: &std::path::Path) -> Vec<String> {
+        fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(base, &p, out);
+                } else {
+                    let rel = p.strip_prefix(base).unwrap();
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
         }
-        let _ = fs::remove_dir_all(&root);
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
     }
 
-    #[cfg(windows)]
+    /// The answer carries no home folder beyond the paths the caller passed.
+    fn assert_no_home_path(answer: &str, caller_paths: &[&str]) {
+        let mut rest = answer.replace('\\', "/");
+        for p in caller_paths {
+            rest = rest.replace(&p.replace('\\', "/"), "");
+        }
+        for var in ["HOME", "USERPROFILE"] {
+            if let Ok(h) = std::env::var(var) {
+                let h = h.replace('\\', "/");
+                if h.len() > 3 {
+                    assert!(!rest.contains(&h), "answer names the home folder: {answer}");
+                }
+            }
+        }
+    }
+
+    /// The plugin tools run on every platform: output lands only under
+    /// `output_dir`, the source folder is not changed, and the answer names
+    /// no home path of its own.
     #[test]
-    fn plugin_export_tool_is_held_on_windows_and_writes_nothing() {
-        let plugin = temp_root("pe-held-src");
+    fn plugin_export_and_import_tools_write_only_under_output_dir() {
+        let root = temp_root("plugin-tools-run");
+        let plugin = root.join("src-plugin");
         let skill = plugin.join("skills").join("my-skill");
         fs::create_dir_all(&skill).unwrap();
         fs::write(
@@ -4559,23 +4531,101 @@ mod tests {
         .unwrap();
         fs::write(
             plugin.join("plugin.json"),
-            r#"{"schema_version": "1.0", "id": "held-export", "name": "Held Export",
+            r#"{"schema_version": "1.0", "id": "run-export", "name": "Run Export",
                 "version": "0.1.0", "publisher": "test-publisher",
                 "description": "A test plugin", "category": "testing", "tags": ["test"],
+                "mcp_servers": [{"name": "my-server", "package_source": "npx -y @test/mcp-server"}],
                 "skills": [{"path": "./skills/my-skill"}]}"#,
         )
         .unwrap();
-        assert_held_and_writes_nothing(
-            "scenery_plugin_export",
-            "pe-held",
-            serde_json::json!({"path": plugin.as_str(), "format": "claude-code"}),
-        );
-        let _ = fs::remove_dir_all(&plugin);
+        let src_before = files_under(plugin.as_std_path());
+        let state = AppState::bootstrap_in(root.join("state")).unwrap();
+        let policy = scenery_core::policy::MockPolicyClient::new();
+        let call = |name: &str, args: serde_json::Value| {
+            handle_tool_call(
+                name,
+                &args,
+                &state,
+                &policy,
+                None,
+                &None,
+                &empty_cache(),
+                None,
+                None,
+            )
+        };
+
+        // Export, both formats, each into its own folder.
+        let mut outs = Vec::new();
+        for format in ["claude-code", "mcpb"] {
+            let out = root.join(format!("out-{format}"));
+            fs::create_dir_all(&out).unwrap();
+            let r = call(
+                "scenery_plugin_export",
+                serde_json::json!({"path": plugin.as_str(), "format": format, "output_dir": out.as_str()}),
+            );
+            let text = r.content[0].text.clone();
+            assert_ne!(r.is_error, Some(true), "{format}: {text}");
+            assert!(
+                !text.contains(scenery_core::platform::WINDOWS_NOT_READY),
+                "{format}: {text}"
+            );
+            assert_no_home_path(&text, &[plugin.as_str(), out.as_str()]);
+            let written = files_under(out.as_std_path());
+            assert!(!written.is_empty(), "{format} wrote nothing");
+            for f in &written {
+                assert!(
+                    !f.starts_with('/') && !f.contains(':') && !f.contains(".."),
+                    "{format}: odd entry {f}"
+                );
+            }
+            outs.push((format, out, written));
+        }
+        assert_eq!(files_under(plugin.as_std_path()), src_before);
+
+        let mcpb = fs::read_dir(&outs[1].1)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "mcpb"))
+            .expect("an .mcpb file");
+
+        // Import both products back, each into a fresh folder.
+        let claude_dir = outs[0].1.join("run-export");
+        let mut sources = vec![claude_dir.clone()];
+        if !claude_dir.join(".claude-plugin").exists() {
+            // Export names its folder itself; take the one folder it made.
+            let only = fs::read_dir(&outs[0].1)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.is_dir())
+                .expect("an exported plugin folder");
+            sources = vec![camino::Utf8PathBuf::from_path_buf(only).unwrap()];
+        }
+        sources.push(camino::Utf8PathBuf::from_path_buf(mcpb).unwrap());
+        for (i, src) in sources.iter().enumerate() {
+            let imp = root.join(format!("imp-{i}"));
+            fs::create_dir_all(&imp).unwrap();
+            let before = files_under(src.as_std_path().parent().unwrap());
+            let r = call(
+                "scenery_plugin_import",
+                serde_json::json!({"path": src.as_str(), "output_dir": imp.as_str()}),
+            );
+            let text = r.content[0].text.clone();
+            assert_ne!(r.is_error, Some(true), "{src}: {text}");
+            assert!(
+                !text.contains(scenery_core::platform::WINDOWS_NOT_READY),
+                "{text}"
+            );
+            assert_no_home_path(&text, &[src.as_str(), imp.as_str()]);
+            let written = files_under(imp.as_std_path());
+            assert!(!written.is_empty(), "import {i} wrote nothing");
+            assert_eq!(files_under(src.as_std_path().parent().unwrap()), before);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
-    /// Windows: the skill tools run (they answer their own argument error
-    /// for an empty call, never the hold) and the MCP install tools stay
-    /// held with the not-ready text.
     #[cfg(windows)]
     #[test]
     fn skill_tools_run_and_mcp_tools_stay_held() {
@@ -4601,6 +4651,8 @@ mod tests {
             "scenery_update",
             "scenery_author",
             "scenery_author_confirm",
+            "scenery_plugin_export",
+            "scenery_plugin_import",
         ] {
             let r = call(name, serde_json::json!({}));
             assert_eq!(r.is_error, Some(true), "{name}");
@@ -4623,48 +4675,6 @@ mod tests {
                 r.content[0].text
             );
         }
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// Windows: the plugin import tool writes a folder at a caller-chosen
-    /// path, so it is held with the other client file tools and writes
-    /// nothing into its `output_dir`.
-    #[cfg(windows)]
-    #[test]
-    fn plugin_import_tool_is_held_on_windows_and_writes_nothing() {
-        let root = temp_root("pi-held");
-        let plugin = root.join("plugin");
-        fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
-        fs::write(
-            plugin.join(".claude-plugin").join("plugin.json"),
-            r#"{"name": "held-plugin", "version": "1.0.0"}"#,
-        )
-        .unwrap();
-        let out = root.join("out");
-        fs::create_dir_all(&out).unwrap();
-        let state = AppState::bootstrap_in(root.join("state")).unwrap();
-        let policy = scenery_core::policy::MockPolicyClient::new();
-        let result = handle_tool_call(
-            "scenery_plugin_import",
-            &serde_json::json!({"path": plugin.as_str(), "output_dir": out.as_str()}),
-            &state,
-            &policy,
-            None,
-            &None,
-            &empty_cache(),
-            None,
-            None,
-        );
-        assert_eq!(result.is_error, Some(true), "{}", result.content[0].text);
-        assert!(
-            result.content[0]
-                .text
-                .contains(scenery_core::platform::WINDOWS_NOT_READY),
-            "{}",
-            result.content[0].text
-        );
-        let written: Vec<_> = fs::read_dir(&out).unwrap().flatten().collect();
-        assert!(written.is_empty(), "wrote {written:?}");
         let _ = fs::remove_dir_all(&root);
     }
 
