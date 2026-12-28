@@ -10,29 +10,44 @@
 //! code paths the live event uses.
 #![allow(clippy::unwrap_used)]
 
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use uuid::Uuid;
-
 use scenery_core::state::AppState;
-use scenery_mcp::aggregator::BackendRegistry;
 
-use super::{dispatch_event, skill_lock, SkillLockMap};
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 use crate::managed_paths::ENV_MUTEX;
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
+use scenery_mcp::aggregator::BackendRegistry;
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
+use super::{dispatch_event, skill_lock, SkillLockMap};
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 use crate::sync::sse_client::{PluginInstallationRecord, PluginSkillRef, SyncEvent};
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
+use uuid::Uuid;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /// Guard that points `$HOME` at a fresh temp dir for the duration of the test,
 /// restoring the previous value on drop. Serialized via `ENV_MUTEX` since
 /// `$HOME` is process-global — same pattern as `plugin_marketplace_tests.rs`.
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 struct FakeHome {
     _tmp: tempfile::TempDir,
     home_override: Option<scenery_core::home::HomeOverride>,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 impl FakeHome {
     fn new() -> Self {
         let guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -50,16 +65,22 @@ impl FakeHome {
     }
 }
 
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 impl Drop for FakeHome {
     fn drop(&mut self) {
         drop(self.home_override.take());
     }
 }
 
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 fn install_id() -> Uuid {
     Uuid::new_v4()
 }
 
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 fn make_record(slug: &str, iid: Uuid, state: &str) -> PluginInstallationRecord {
     PluginInstallationRecord {
         installation_id: iid,
@@ -81,6 +102,8 @@ fn make_record(slug: &str, iid: Uuid, state: &str) -> PluginInstallationRecord {
 /// which also downloads skill content) so tests can control local state
 /// precisely. Mirrors the wire shape `plugin_marketplace::upsert_installed_
 /// plugins` writes.
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 fn seed_installed_plugins(home: &std::path::Path, entries: &[(&str, &str)]) {
     let path = home.join(".claude/plugins/installed_plugins.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -123,6 +146,8 @@ fn seed_installed_plugins(home: &std::path::Path, entries: &[(&str, &str)]) {
     .unwrap();
 }
 
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 fn read_installed_plugins(home: &std::path::Path) -> serde_json::Value {
     let path = home.join(".claude/plugins/installed_plugins.json");
     serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
