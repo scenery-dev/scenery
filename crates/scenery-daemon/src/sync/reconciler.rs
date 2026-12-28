@@ -3570,6 +3570,7 @@ pub(crate) async fn install_verified_version(
         );
         tokio::task::spawn_blocking(move || {
             let _seam = seam.enter();
+            p.refuse_owed_under_another_spelling(&id)?;
             p.refuse_held_client_folders(&id)?;
             p.refuse_case_collisions(&id, Some(&inst))
         })

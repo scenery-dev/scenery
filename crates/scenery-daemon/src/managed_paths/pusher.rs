@@ -1283,9 +1283,33 @@ impl ManagedPathsPusher {
             })?),
             false => None,
         };
+        self.refuse_owed_under_another_spelling(slug)?;
         self.refuse_held_client_folders(slug)?;
         self.refuse_case_collisions(slug, installation_id)?;
         Ok(lock)
+    }
+
+    /// [`HeldFolderAtPath`] while an IT removal is still owed at the folder
+    /// `~/.agents/skills/<slug>` opens under another spelling (a hold with
+    /// its marker kept, recorded as `myskill` while this install is
+    /// `MySkill`, on a volume that ignores case). The install then fails
+    /// with the held-folder text, nothing written, until
+    /// `reparse_hold::revisit_all` finishes that removal; the next install
+    /// command then makes a fresh folder. The exact spelling is the gate's
+    /// own turn-taking with the removal lock ([`Self::held_folder_gate`]).
+    /// Read-only; also run before the layout.
+    pub(crate) fn refuse_owed_under_another_spelling(&self, slug: &str) -> Result<()> {
+        if reconciler_disabled() {
+            return Ok(());
+        }
+        let dir = resolve_skills_dir()?.join(slug);
+        if let Some((at, _)) =
+            super::reparse_hold::owed_under_another_spelling(self.db_path.as_std_path(), &dir)
+        {
+            warn!(slug, path = %at.display(), "pusher: an earlier removal is still owed at this folder under another spelling; not installed");
+            return Err(anyhow::Error::new(HeldFolderAtPath { path: at }));
+        }
+        Ok(())
     }
 
     /// The skill-removal lock, waiting up to [`GATE_WAIT`] on the calling
@@ -2721,10 +2745,12 @@ impl ManagedPathsPusher {
 /// It keys on the LOCAL state only: an `installed_skills` row with
 /// `current_status = 'active'` whose canonical folder is absent, pushed from
 /// `<install_root>/active/` (the version that row has active). So it is never
-/// an install path of its own: a refused install makes nothing active
-/// (`reconciler::install_verified_version` refuses before the layout, and
-/// puts the previous active version back when the push refuses after it),
-/// a deactivated tool's row is no longer active, and a revoked one is
+/// an install path of its own: an install refused before the layout makes
+/// nothing active (`reconciler::install_verified_version`); one the push's
+/// backstop refuses after the layout keeps the new version active with its
+/// row, and this pass then pushes it like any active skill, through the same
+/// refusals (nothing is put back); a deactivated tool's row is no longer
+/// active, and a revoked one is
 /// skipped here as well. A purge is not covered: when it cannot delete the
 /// skill's folder in the data folder it keeps the skill's rows, still
 /// active, so this pass pushes that tool back into every client at the next

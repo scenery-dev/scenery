@@ -442,8 +442,8 @@ fn a_rename_onto_an_existing_row_leaves_one_row() {
     )
     .unwrap();
     // Unix keys rows by their text, so there are two rows now. Windows keys
-    // them by place (`path_row_key`): the insert replaced the one row, and
-    // the rest must still hold.
+    // them by place (`path_row_key`): the insert finds the one row and is
+    // ignored, so only the plain move is shown there.
     assert_eq!(marker_rows(&f.state), if cfg!(windows) { 1 } else { 2 });
     pusher
         .push_skill("MySkill", Some("inst-1"), b"v2", &[])
@@ -462,4 +462,93 @@ fn a_rename_onto_an_existing_row_leaves_one_row() {
     let out = pusher.remove_skill_for_revoke("MySkill").unwrap();
     assert!(out.removed && out.left_in_place.is_none(), "{out:?}");
     assert!(names(&f.agents).is_empty());
+}
+
+fn audit_count(state: &AppState, event: &str) -> i64 {
+    rusqlite::Connection::open(&state.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE event_type = ?1",
+            [event],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// An IT removal left `myskill` held (its marker kept, IT told). The
+/// online-only file is gone again and the same skill is installed under the
+/// new spelling `MySkill`. On a volume that ignores case both spellings open
+/// that one folder, so the install is refused while the old removal is owed
+/// (the held-folder refusal), and nothing is moved or reported completed.
+#[test]
+fn a_hold_under_the_old_spelling_refuses_the_install() {
+    let f = fixture();
+    let pusher = ManagedPathsPusher::new(&f.state);
+    pusher
+        .push_skill("myskill", Some("inst-1"), b"v1", &[])
+        .unwrap();
+    let old = f.agents.join("myskill");
+    if !f.agents.join("MySkill").exists() {
+        // A case-sensitive volume: the two spellings are two folders.
+        return;
+    }
+    let db = f.state.db_path.as_std_path();
+    let hold = super::super::reparse_hold::Hold::held("an online-only file")
+        .at(&old, "myskill")
+        .with_marker(&old.to_string_lossy());
+    super::super::reparse_hold::note(db, &old, &hold);
+    super::super::reparse_hold::tell_it(db, &old, "myskill", "myskill");
+    let err = pusher
+        .push_skill("MySkill", Some("inst-1"), b"v2", &[])
+        .unwrap_err();
+    assert!(err.downcast_ref::<HeldFolderAtPath>().is_some(), "{err:#}");
+    assert_eq!(names(&f.agents), ["myskill"], "not moved");
+    assert_eq!(std::fs::read(old.join("SKILL.md")).unwrap(), b"v1");
+    assert_eq!(audit_count(&f.state, "skill_removal_completed"), 0);
+}
+
+/// `revisit_all` meets that hold while the skill is active under the other
+/// spelling of the same folder: it leaves the folder alone, and the removal
+/// counts as finished by the install, as for the same spelling (the hold is
+/// cleared, so the skill's later pushes are not refused).
+#[test]
+fn revisit_never_moves_a_folder_active_under_another_spelling() {
+    let f = fixture();
+    let pusher = ManagedPathsPusher::new(&f.state);
+    pusher
+        .push_skill("MySkill", Some("inst-1"), b"v1", &[])
+        .unwrap();
+    let old = f.agents.join("myskill");
+    if !old.exists() {
+        // A case-sensitive volume: nothing to show here.
+        return;
+    }
+    let conn = rusqlite::Connection::open(&f.state.db_path).unwrap();
+    conn.execute(
+        "INSERT INTO installed_skills(skill_id, active_version, install_root, channel, current_status) \
+         VALUES ('MySkill','1.0.0',?1,'stable','active')",
+        [f.state.root_dir.join("skills").join("MySkill").to_string()],
+    )
+    .unwrap();
+    let db = f.state.db_path.as_std_path();
+    let hold = super::super::reparse_hold::Hold::held("an online-only file")
+        .at(&old, "myskill")
+        .with_marker(&old.to_string_lossy());
+    super::super::reparse_hold::note(db, &old, &hold);
+    super::super::reparse_hold::tell_it(db, &old, "myskill", "myskill");
+    super::super::reparse_hold::revisit_all(&f.state);
+    assert_eq!(names(&f.agents), ["MySkill"], "not moved");
+    assert_eq!(
+        std::fs::read(f.agents.join("MySkill").join("SKILL.md")).unwrap(),
+        b"v1"
+    );
+    assert_eq!(marker_rows(&f.state), 1, "the active row stays");
+    assert!(super::super::reparse_hold::recorded(db, &old).is_none());
+    pusher
+        .push_skill("MySkill", Some("inst-1"), b"v2", &[])
+        .unwrap();
+    assert_eq!(
+        std::fs::read(f.agents.join("MySkill").join("SKILL.md")).unwrap(),
+        b"v2"
+    );
 }

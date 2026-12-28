@@ -644,6 +644,69 @@ pub fn recorded(db: &Path, path: &Path) -> Option<Hold> {
     read(&open(db).ok()?, path)
 }
 
+/// Do `a` and `b` name the same folder on this volume? The same place by
+/// `path_key` (Windows: case-insensitive), or, on a volume that ignores
+/// case (default macOS), two names in one folder that differ only in
+/// capital letters and resolve to the same folder. Read-only.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    use scenery_core::path_key;
+    if path_key::same_place(a, b) {
+        return true;
+    }
+    let (Some(pa), Some(pb), Some(na), Some(nb)) =
+        (a.parent(), b.parent(), a.file_name(), b.file_name())
+    else {
+        return false;
+    };
+    path_key::same_place(pa, pb)
+        && na.to_string_lossy().to_lowercase() == nb.to_string_lossy().to_lowercase()
+        && matches!(
+            (path_key::canonical(a), path_key::canonical(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
+
+/// A hold an IT removal recorded, with its marker row kept, for a folder
+/// that is `path` on this volume under another spelling ([`same_folder`]):
+/// its recorded path and the hold. The exact spelling is [`recorded`]'s.
+/// Read-only; a read error reads as none.
+pub fn owed_under_another_spelling(db: &Path, path: &Path) -> Option<(PathBuf, Hold)> {
+    list(db).into_iter().find_map(|(_, h)| {
+        let at = PathBuf::from(h.path.as_deref()?);
+        (h.marker.is_some()
+            && scenery_core::path_key::stored(&at) != scenery_core::path_key::stored(path)
+            && same_folder(&at, path))
+        .then_some((at, h))
+    })
+}
+
+/// Whether an ACTIVE skill owns the folder at `path` under another
+/// spelling: a skill marker row for the same folder ([`same_folder`]) whose
+/// slug [`tool_active`] reads as active. `None`: it cannot be read (the
+/// caller then moves nothing).
+fn active_under_another_spelling(db: &Path, path: &Path) -> Option<bool> {
+    let conn = open(db).ok()?;
+    let mut st = conn
+        .prepare("SELECT path, slug FROM managed_path_markers WHERE kind = 'skill'")
+        .ok()?;
+    let rows: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .ok()?
+        .collect::<rusqlite::Result<_>>()
+        .ok()?;
+    let mut active = false;
+    for (p, slug) in rows {
+        let at = Path::new(&p);
+        if scenery_core::path_key::stored(at) == scenery_core::path_key::stored(path)
+            || !same_folder(at, path)
+        {
+            continue;
+        }
+        active |= tool_active(db, &slug)?;
+    }
+    Some(active)
+}
+
 /// Whether `path` is a folder an IT removal left in place with its marker
 /// row kept ([`revisit_all`] looks after it; nothing else hashes, uploads or
 /// moves it). Reads through `conn`; a read error reads as no.
@@ -1123,7 +1186,14 @@ pub fn revisit_all(state: &scenery_core::state::AppState) {
         if let (false, Some(id)) = (hold.it_told, hold.skill_id.as_deref()) {
             tell_it(db, &path, &slug, id);
         }
-        match tool_active(db, &slug) {
+        // The same folder may be an active skill's under another spelling
+        // (its name changed only in capital letters and it was installed
+        // again): that is the active tool's, never moved.
+        let active = match tool_active(db, &slug) {
+            Some(false) if there => active_under_another_spelling(db, &path),
+            other => other,
+        };
+        match active {
             // Unknown: never move or remove what may be in use.
             None => continue,
             Some(true) => {
