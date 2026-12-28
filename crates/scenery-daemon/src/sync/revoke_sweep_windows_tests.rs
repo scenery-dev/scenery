@@ -178,7 +178,7 @@ fn a_junction_swapped_to_an_identical_tree_is_seen() {
 /// (`links::create_dir_link`) to the real copy in `~/.agents/skills`: over an
 /// untouched home the digest holds (the junction is not a refused link and
 /// not an unreadable entry, so the sweep stays efficient), and an edit inside
-/// the real copy is seen.
+/// the real copy is seen through the junction, hashed once.
 #[test]
 fn scenerys_own_junctions_keep_the_digest_steady() {
     let home = TempHome::new();
@@ -203,7 +203,29 @@ fn scenerys_own_junctions_keep_the_digest_steady() {
     assert!(unseen.is_empty(), "{unseen:?}");
     std::thread::sleep(Duration::from_millis(50));
     std::fs::write(&md, "---\nname: x\n---\nedited\n").unwrap();
-    assert_ne!(digests(root), d1, "an edit in the real copy is seen");
+    let d2 = digests(root);
+    assert_ne!(d2, d1, "an edit in the real copy is seen");
+    // In each root's own digest. The junction itself did not change, so the
+    // Claude Code root changes only because the walk follows it (a walk that
+    // skipped it would keep that root steady). The copy is hashed once per
+    // walk (`Walk::visited`, the duplicate guard): the Claude Code root is
+    // walked first and reaches it through the junction, so the copy's own
+    // root does not hash it a second time and stays steady.
+    let of = |d: &[(String, String)], root: &Path| {
+        // The watched list joins `.claude/skills` with a forward slash.
+        let key = root.display().to_string();
+        d.iter()
+            .find(|(k, _)| k.replace('/', "\\") == key)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("{key} is not watched: {d:?}"))
+    };
+    let agents = home.path().join(".agents").join("skills");
+    assert_ne!(
+        of(&d2, &claude),
+        of(&d1, &claude),
+        "followed through the junction"
+    );
+    assert_eq!(of(&d2, &agents), of(&d1, &agents), "hashed once, not twice");
 }
 
 fn entry(key: &str) -> RevocationEntry {

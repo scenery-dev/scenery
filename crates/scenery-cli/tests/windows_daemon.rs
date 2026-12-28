@@ -322,8 +322,9 @@ fn unrestrictable_data_folder_is_fatal_and_creates_nothing() {
 type Seen = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
 /// A mock backend for a signed-in daemon. `snapshot` answers the SSE stream
-/// and the snapshot route; each `(skill_id, version, tar.gz)` in `artifacts`
-/// is served unsigned (metadata, then download; the daemon takes it with
+/// and the snapshot route, and `live` (raw SSE text) follows the snapshot
+/// on the stream; each `(skill_id, version, tar.gz)` in `artifacts` is
+/// served unsigned (metadata, then download; the daemon takes it with
 /// `SCENERY_INSECURE_UNSIGNED=1`); everything else answers `{}`.
 struct Backend {
     server: mockito::ServerGuard,
@@ -333,11 +334,18 @@ struct Backend {
 
 impl Backend {
     fn new(snapshot: &serde_json::Value, artifacts: &[(&str, &str, Vec<u8>)]) -> Backend {
+        Backend::with_live(snapshot, artifacts, "")
+    }
+
+    fn with_live(
+        snapshot: &serde_json::Value,
+        artifacts: &[(&str, &str, Vec<u8>)],
+        live: &str,
+    ) -> Backend {
         use sha2::{Digest, Sha256};
         let mut server = mockito::Server::new();
         let url = server.url();
         let snapshot = snapshot.to_string();
-        // path -> (body, is the download)
         let mut files: std::collections::HashMap<String, Vec<u8>> = Default::default();
         for (id, version, tgz) in artifacts {
             let dl = format!("/dl/{id}-{version}.cskill");
@@ -359,10 +367,11 @@ impl Backend {
         // each records the request and answers by path.
         let mut mocks = Vec::new();
         for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
-            let (record, snap, files) = (
+            let (record, snap, files, live) = (
                 std::sync::Arc::clone(&seen),
                 snapshot.clone(),
                 std::sync::Arc::clone(&files),
+                live.to_string(),
             );
             mocks.push(
                 server
@@ -384,7 +393,7 @@ impl Backend {
                         } else if path.starts_with("/api/devices/register") {
                             br#"{"device_id":"win-test-device"}"#.to_vec()
                         } else if path.starts_with("/api/sync/events") {
-                            format!("event: snapshot\ndata: {snap}\n\n").into_bytes()
+                            format!("event: snapshot\ndata: {snap}\n\n{live}").into_bytes()
                         } else if path.starts_with("/api/sync/snapshot") {
                             snap.clone().into_bytes()
                         } else {
@@ -438,10 +447,33 @@ fn skill_installation() -> serde_json::Value {
     })
 }
 
-/// The modification time of each AI-client entry in a profile folder (none
-/// when it is missing), to show a real profile was not touched.
-fn client_paths(home: &Path) -> Vec<(&'static str, Option<Option<std::time::SystemTime>>)> {
-    [
+/// What one profile path looks like: its modification time, `None` when
+/// it is missing.
+type Stamp = Option<Option<std::time::SystemTime>>;
+
+/// What a profile holds where these tests could write: each AI-client entry
+/// at the top, the two skills folders, and the test skill's folder in each
+/// with everything inside it (links listed, never followed), each with its
+/// modification time. Read only.
+fn profile_state(home: &Path) -> Vec<(String, Stamp)> {
+    fn stamp(p: &Path) -> Stamp {
+        p.symlink_metadata().ok().map(|m| m.modified().ok())
+    }
+    fn tree(dir: &Path, out: &mut Vec<(String, Stamp)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            out.push((p.display().to_string(), stamp(&p)));
+            let is_dir = p.symlink_metadata().is_ok_and(|m| m.file_type().is_dir());
+            if is_dir && out.len() < 10_000 {
+                tree(&p, out);
+            }
+        }
+    }
+    let mut out: Vec<(String, Stamp)> = [
         ".claude",
         ".claude.json",
         ".agents",
@@ -450,23 +482,95 @@ fn client_paths(home: &Path) -> Vec<(&'static str, Option<Option<std::time::Syst
         ".gemini",
     ]
     .into_iter()
-    .map(|p| {
-        (
-            p,
-            home.join(p)
-                .symlink_metadata()
-                .ok()
-                .map(|m| m.modified().ok()),
-        )
-    })
-    .collect()
+    .map(|p| (p.to_string(), stamp(&home.join(p))))
+    .collect();
+    for root in [
+        home.join(".agents").join("skills"),
+        home.join(".claude").join("skills"),
+    ] {
+        out.push((root.display().to_string(), stamp(&root)));
+        let skill = root.join(SKILL_ID);
+        out.push((skill.display().to_string(), stamp(&skill)));
+        // A link here (a junction) is listed above, not followed.
+        if skill
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_dir())
+        {
+            tree(&skill, &mut out);
+        }
+    }
+    out
+}
+
+/// The first request that carries `home` unmasked. Matched by the folder's
+/// own name (a unique `.tmpXXXXXX`), which reads the same with either
+/// separator, a `\\?\` prefix or the doubled backslashes of a JSON body.
+fn carries_home<'a>(requests: &'a [String], home: &Path) -> Option<&'a String> {
+    let name = home.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.len() >= 6, "a temp folder name unique enough: {name}");
+    requests.iter().find(|r| r.contains(&name))
+}
+
+/// The upload check can fail: a JSON body that carries the home (its
+/// backslashes doubled, as every JSON encoder writes them) is caught, which
+/// a match on the raw path text never does.
+#[test]
+fn the_upload_check_sees_a_home_in_a_json_body() {
+    let home = tempfile::tempdir().unwrap();
+    let body = serde_json::json!({"path": home.path().join("x").display().to_string()});
+    let request = format!("POST /api/runner/discoveries {body}");
+    assert!(
+        !request.contains(&home.path().display().to_string()),
+        "the raw path text is not in a JSON body: {request}"
+    );
+    assert_eq!(
+        carries_home(std::slice::from_ref(&request), home.path()),
+        Some(&request)
+    );
+    let clean = r#"POST /api/x {"path":"~\\.claude"}"#.to_string();
+    assert_eq!(carries_home(&[clean], home.path()), None);
+}
+
+/// The profile check can fail at the depth the daemon writes: a rewrite two
+/// levels inside an existing skill folder, and a skill folder made inside an
+/// existing skills folder. Temp folders only.
+#[test]
+fn the_profile_check_sees_a_write_inside_an_existing_skills_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let skill = home.path().join(".claude").join("skills").join(SKILL_ID);
+    std::fs::create_dir_all(skill.join("scripts")).unwrap();
+    std::fs::write(skill.join("scripts").join("run.ps1"), "a").unwrap();
+    std::fs::create_dir_all(home.path().join(".agents").join("skills")).unwrap();
+    let before = profile_state(home.path());
+    assert_eq!(profile_state(home.path()), before, "steady when untouched");
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(skill.join("scripts").join("run.ps1"), "b").unwrap();
+    assert_ne!(
+        profile_state(home.path()),
+        before,
+        "a rewrite two levels in"
+    );
+    let before = profile_state(home.path());
+    std::fs::create_dir_all(home.path().join(".agents").join("skills").join(SKILL_ID)).unwrap();
+    assert_ne!(profile_state(home.path()), before, "a new skill folder");
 }
 
 /// A signed-in daemon (PAT) in `h`'s data folder with `home` as its home
 /// folder (`SCENERY_TEST_HOME`, debug builds only), against `backend`, with
 /// unsigned artifacts allowed. The PAT goes in the child's environment only.
 fn start_signed_in<'a>(h: &'a Harness, home: &Path, backend: &Backend) -> DaemonGuard<'a> {
+    start_signed_in_with(h, home, backend, &[])
+}
+
+/// [`start_signed_in`] with extra environment for the child (a log filter).
+fn start_signed_in_with<'a>(
+    h: &'a Harness,
+    home: &Path,
+    backend: &Backend,
+    env: &[(&str, &str)],
+) -> DaemonGuard<'a> {
     let mut cmd = h.command(&["daemon", "run", "--foreground"]);
+    cmd.envs(env.iter().copied());
     cmd.env_remove("SCENERY_DISABLE_FILESYSTEM_RECONCILER")
         .env("SCENERY_REGISTRY_URL", backend.server.url())
         .env("SCENERY_TOKEN", "scn_pat_windows_test")
@@ -531,27 +635,36 @@ fn signed_in_daemon_delivers_a_skill_and_holds_mcp() {
     let h = Harness::new();
     let home = tempfile::tempdir().unwrap();
     let real_home = dirs_home();
-    let real_before = client_paths(&real_home);
+    let real_before = profile_state(&real_home);
 
     let mcp_install_id = "650e8400-e29b-41d4-a716-446655440000";
+    let mcp = serde_json::json!({
+        "installation_id": mcp_install_id,
+        "mcp_server_id": "750e8400-e29b-41d4-a716-446655440000",
+        "mcp_server_name": "Win Test Server",
+        "package_source": "npm:@example/win-test-mcp",
+        "version_pin": null,
+        "server_config": {"command": "npx", "args": ["-y", "@example/win-test-mcp"]},
+        "auth_type": "none",
+        "gateway_server_id": null,
+        "state": "desired"
+    });
     let snapshot = serde_json::json!({
         "installations": [skill_installation()],
-        "mcp_installations": [{
-            "installation_id": mcp_install_id,
-            "mcp_server_id": "750e8400-e29b-41d4-a716-446655440000",
-            "mcp_server_name": "Win Test Server",
-            "package_source": "npm:@example/win-test-mcp",
-            "version_pin": null,
-            "server_config": {"command": "npx", "args": ["-y", "@example/win-test-mcp"]},
-            "auth_type": "none",
-            "gateway_server_id": null,
-            "state": "desired"
-        }],
+        "mcp_installations": [mcp],
         "plugin_installations": [],
         "revocations": []
     });
-    let backend = Backend::new(&snapshot, &[(SKILL_ID, "1.0.0", skill_artifact())]);
-    let mut d = start_signed_in(&h, home.path(), &backend);
+    // The same server as a live event too: the reconciler logs its hold of a
+    // live MCP event by name (a snapshot's MCP work is skipped silently).
+    let live = format!("event: install_mcp\ndata: {mcp}\n\n");
+    let backend = Backend::with_live(&snapshot, &[(SKILL_ID, "1.0.0", skill_artifact())], &live);
+    let mut d = start_signed_in_with(
+        &h,
+        home.path(),
+        &backend,
+        &[("RUST_LOG", "info,scenery_daemon::sync::reconciler=debug")],
+    );
 
     let (real, link) = skill_places(home.path());
     wait_until(
@@ -584,7 +697,21 @@ fn signed_in_daemon_delivers_a_skill_and_holds_mcp() {
     );
     assert!(real.join("scripts").join("run.ps1").is_file());
     assert!(real.join(".scenery-managed.json").is_file(), "the sidecar");
-    // The MCP server: no client config written, nothing recorded or reported.
+    // The MCP server is held by the client config gate, whether or not this
+    // machine has `npx`: the hold's own line names the live MCP event, and
+    // nothing was sent for it. Any run of the MCP install handler reports
+    // `installing` (`PATCH /api/mcp-installations/<id>`) before it starts
+    // anything, so no such request means the handler never ran.
+    let held_mcp: Vec<_> = log
+        .lines()
+        .filter(|l| {
+            l.contains("reconciler: held on Windows") && l.contains("event=\"install_mcp\"")
+        })
+        .collect();
+    assert!(
+        !held_mcp.is_empty(),
+        "the MCP hold was not logged; log: {log}"
+    );
     assert!(!home.path().join(".claude.json").exists());
     for r in &requests {
         assert!(
@@ -606,22 +733,25 @@ fn signed_in_daemon_delivers_a_skill_and_holds_mcp() {
         )
         .unwrap();
     assert_eq!(skills, 1);
-    let held: Vec<_> = log
+    // The gate's warning, once per process (it is logged for any event the
+    // reconciler sees, so it shows the gate is closed, not why MCP was held).
+    let warned: Vec<_> = log
         .lines()
         .filter(|l| {
             l.contains(scenery_core::platform::WINDOWS_NOT_READY)
                 && l.contains("entry_point=\"reconciler (MCP and plugin events)\"")
         })
         .collect();
-    assert_eq!(held.len(), 1, "the config hold, once: {held:?}\nlog: {log}");
-    assert!(held[0].contains("WARN"), "{}", held[0]);
-    // No uploaded string carries the test home unmasked.
-    let home_text = home.path().display().to_string();
-    for r in &requests {
-        assert!(!r.contains(&home_text), "unmasked home in {r}");
-    }
     assert_eq!(
-        client_paths(&real_home),
+        warned.len(),
+        1,
+        "the gate's warning, once: {warned:?}\nlog: {log}"
+    );
+    assert!(warned[0].contains("WARN"), "{}", warned[0]);
+    // No uploaded string carries the test home unmasked.
+    assert_eq!(carries_home(&requests, home.path()), None, "unmasked home");
+    assert_eq!(
+        profile_state(&real_home),
         real_before,
         "the real profile changed"
     );
@@ -642,7 +772,7 @@ fn a_revoke_recorded_while_the_gate_was_closed_is_applied_when_it_opens() {
     let h = Harness::new();
     let home = tempfile::tempdir().unwrap();
     let real_home = dirs_home();
-    let real_before = client_paths(&real_home);
+    let real_before = profile_state(&real_home);
     let (real, link) = skill_places(home.path());
 
     // The skill as an earlier run left it.
@@ -714,7 +844,7 @@ fn a_revoke_recorded_while_the_gate_was_closed_is_applied_when_it_opens() {
     );
     // Applied: a later pass over the unchanged home has nothing due. The
     // teardown itself changed the home, so that is the pass after the next.
-    let settled = "due=0 new_sweep=\"no\"";
+    let settled = "entries=1 due=0 new_sweep=\"no\"";
     wait_until(
         &mut d,
         &backend,
@@ -730,7 +860,9 @@ fn a_revoke_recorded_while_the_gate_was_closed_is_applied_when_it_opens() {
     assert_eq!(d.stop(), Some(0), "log: {}", h.log());
 
     let log = h.log();
-    let log = log.get(log_before..).unwrap_or_default();
+    let log = log
+        .get(log_before..)
+        .expect("the log still holds the first run's text at its start");
     assert!(
         real.symlink_metadata().is_err() && link.symlink_metadata().is_err(),
         "put back after the revoke"
@@ -768,7 +900,7 @@ fn a_revoke_recorded_while_the_gate_was_closed_is_applied_when_it_opens() {
         backend.requests()
     );
     assert_eq!(
-        client_paths(&real_home),
+        profile_state(&real_home),
         real_before,
         "the real profile changed"
     );
