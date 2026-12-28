@@ -116,21 +116,9 @@ pub(crate) struct LocalEnv {
 }
 
 pub async fn run(args: LocalArgs) -> Result<i32> {
-    // Windows: every command that writes skill, plugin or client folders is
-    // refused before anything is read or created; `archive` and `compare`
-    // are read-only.
-    let writes = match &args.command {
-        LocalCommand::Manage(_) => Some("local manage"),
-        LocalCommand::Disable(_) => Some("local disable"),
-        LocalCommand::Enable(_) => Some("local enable"),
-        LocalCommand::Remove(_) => Some("local remove"),
-        LocalCommand::Restore(_) => Some("local restore"),
-        LocalCommand::RestoreOne(_) => Some("local restore-one"),
-        LocalCommand::Archive(_) | LocalCommand::Compare(_) => None,
-    };
-    if let Some(command) = writes {
-        scenery_core::platform::require_client_files_ready(command)?;
-    }
+    // Windows never offers free mode: every subcommand, read-only ones
+    // included, is refused before anything is read or created.
+    scenery_core::platform::not_offered_on_windows("local")?;
     let home = scenery_core::home::home_dir().context("could not resolve the home directory")?;
     let root = AppState::resolve_root_dir()?;
     let presence = crate::install::presence::detect(root.as_std_path(), &home);

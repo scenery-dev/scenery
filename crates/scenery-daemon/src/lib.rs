@@ -3389,14 +3389,15 @@ fn flush_ratings_and_scan(
 /// stream to detect shadow MCP installations that bypass governance, and an
 /// unchanged machine must not re-send the same events every tick.
 ///
-/// Windows: held until client files work. Nothing is read, buffered or
-/// recorded as reported, so no row is kept with a path masked before Windows
-/// masking is done.
+/// Windows: held until path masking (Files plan). The scan only reads client
+/// configs, but each event carries the config path, so nothing is read,
+/// buffered or recorded as reported, and no row is kept with a path masked
+/// before Windows masking is done.
 fn scan_unmanaged_servers(state: &AppState) {
     use scenery_core::audit::AuditEvent;
     use scenery_mcp::setup::detect_unmanaged_servers;
 
-    if scenery_core::platform::require_client_files_ready("unmanaged MCP server scan").is_err() {
+    if scenery_core::platform::require_path_masking_ready("unmanaged MCP server scan").is_err() {
         return;
     }
     let unmanaged = match rusqlite::Connection::open(&state.db_path) {

@@ -170,16 +170,14 @@ pub fn require_path_masking_ready(_what: &str) -> anyhow::Result<()> {
 
 /// Whether `e` is (or wraps) a platform hold: the [`WINDOWS_NOT_READY`] text
 /// of [`require_path_masking_ready`] or [`require_package_ready`], or a
-/// [`PlatformNotReady`] from [`require_client_files_ready`] or
-/// [`require_client_config_ready`]. A caller logs it as "held, retried later"
+/// [`PlatformNotReady`] from [`require_client_config_ready`]. A caller logs it as "held, retried later"
 /// instead of as a failure.
 pub fn is_platform_hold(e: &anyhow::Error) -> bool {
     e.chain()
         .any(|c| c.is::<PlatformNotReady>() || c.to_string() == WINDOWS_NOT_READY)
 }
 
-/// The hold [`require_client_files_ready`] and [`require_client_config_ready`]
-/// return on Windows. Displays as [`WINDOWS_NOT_READY`].
+/// The hold [`require_client_config_ready`] returns on Windows. Displays as [`WINDOWS_NOT_READY`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatformNotReady;
 
@@ -191,47 +189,17 @@ impl std::fmt::Display for PlatformNotReady {
 
 impl std::error::Error for PlatformNotReady {}
 
-/// `Err(PlatformNotReady)` on Windows until the Files and Clients plans land;
-/// `Ok(())` elsewhere.
-///
-/// Gates every daemon entry point that works on files outside Scenery's own
-/// data folder (AI-client folders and configs: skill, MCP and plugin
-/// install, removal, repair, migration, drift and discovery scans) or sends
-/// what such work produces. A held entry point does nothing and records
-/// nothing as done, so its work is still pending when the gate opens. `what`
-/// names the entry point; the first hold of each `what` in a process is
-/// logged at `warn`, later ones at `debug`, so a periodic caller does not
-/// warn every tick.
-#[cfg(windows)]
-pub fn require_client_files_ready(what: &'static str) -> Result<(), PlatformNotReady> {
-    if first_client_files_hold(what) {
-        tracing::warn!(
-            entry_point = what,
-            "{WINDOWS_NOT_READY}: client file work is held (Files and Clients plans)"
-        );
-    } else {
-        tracing::debug!(entry_point = what, "client file work held");
-    }
-    Err(PlatformNotReady)
-}
-
-/// `Ok(())`: every platform but Windows does its client file work.
-#[cfg(not(windows))]
-pub fn require_client_files_ready(_what: &'static str) -> Result<(), PlatformNotReady> {
-    Ok(())
-}
-
 /// `Err(PlatformNotReady)` on Windows until the Clients plan; `Ok(())`
 /// elsewhere.
 ///
 /// Holds every write of a client config file (`~/.claude.json` and every
 /// other MCP config, Claude Code's `settings.json` and plugin files), the MCP
 /// and plugin events, and the legacy `uninstall_claude_skills` clean-up. A
-/// held step does nothing and records nothing as done. Same warn-once rule as
-/// [`require_client_files_ready`].
+/// held step does nothing and records nothing as done. A hold of each `what` is
+/// logged at `warn` once per process, later ones at `debug`.
 #[cfg(windows)]
 pub fn require_client_config_ready(what: &'static str) -> Result<(), PlatformNotReady> {
-    if first_client_files_hold(what) {
+    if first_config_hold(what) {
         tracing::warn!(
             entry_point = what,
             "{WINDOWS_NOT_READY}: client config work is held (Clients plan)"
@@ -281,7 +249,7 @@ pub fn not_offered_on_windows(_command: &str) -> anyhow::Result<()> {
 
 /// True the first time `what` is held in this process.
 #[cfg(windows)]
-fn first_client_files_hold(what: &'static str) -> bool {
+fn first_config_hold(what: &'static str) -> bool {
     use std::collections::BTreeSet;
     use std::sync::{Mutex, OnceLock};
     static HELD: OnceLock<Mutex<BTreeSet<&'static str>>> = OnceLock::new();
@@ -351,7 +319,6 @@ mod tests {
         assert!(!is_system_account());
         assert!(!is_elevated());
         assert!(require_path_masking_ready("audit").is_ok());
-        assert_eq!(require_client_files_ready("drift scanner"), Ok(()));
         assert_eq!(
             require_client_config_ready("start-up MCP entry push"),
             Ok(())
@@ -385,13 +352,13 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_holds_client_file_work_and_warns_once_per_entry_point() {
+    fn windows_warns_once_per_entry_point() {
         assert_eq!(
-            require_client_files_ready("test entry point"),
+            require_client_config_ready("test entry point"),
             Err(PlatformNotReady)
         );
-        assert!(!first_client_files_hold("test entry point"));
-        assert!(first_client_files_hold("another test entry point"));
+        assert!(!first_config_hold("test entry point"));
+        assert!(first_config_hold("another test entry point"));
         let e = anyhow::Error::new(PlatformNotReady);
         assert!(is_platform_hold(&e));
         assert_eq!(PlatformNotReady.to_string(), WINDOWS_NOT_READY);

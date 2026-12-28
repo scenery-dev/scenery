@@ -976,11 +976,11 @@ fn main() {
     }
 }
 
-/// Refuses, before anything is created or changed, a command that works on
-/// AI-client files in this process (outside the daemon's own gate):
-/// `WINDOWS_NOT_READY` on Windows, `Ok` elsewhere.
-fn require_client_files_ready(command: &'static str) -> Result<()> {
-    scenery_core::platform::require_client_files_ready(command)?;
+/// Refuses, before anything is created or changed, a command that edits an
+/// AI-client config file in this process: `WINDOWS_NOT_READY` on Windows
+/// until the Clients plan, `Ok` elsewhere.
+fn require_client_config_ready(command: &'static str) -> Result<()> {
+    scenery_core::platform::require_client_config_ready(command)?;
     Ok(())
 }
 
@@ -988,7 +988,7 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Scan(args) => {
             // Runnerless scan is not part of the Windows runner.
-            scenery_core::platform::require_unix_for_now("scan")?;
+            scenery_core::platform::not_offered_on_windows("scan")?;
             let code = scan::run(args).await?;
             if code != 0 {
                 std::process::exit(code);
@@ -1044,7 +1044,6 @@ async fn run(cli: Cli) -> Result<()> {
             all_devices,
             version,
         }) => {
-            require_client_files_ready("skill install")?;
             cmd_skill_install(
                 &skill_ref,
                 link,
@@ -1072,7 +1071,6 @@ async fn run(cli: Cli) -> Result<()> {
             accept_suggestions,
             skip_metadata,
         }) => {
-            require_client_files_ready("skill import")?;
             cmd_skill_import(
                 path,
                 registry_url.as_deref(),
@@ -1084,7 +1082,6 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Skill(SkillCommand::Validate { path }) => cmd_skill_validate(path).await,
         Command::Skill(SkillCommand::Init { name, output_dir }) => {
-            require_client_files_ready("skill init")?;
             cmd_skill_init(&name, output_dir.as_deref()).await
         }
         Command::Skill(SkillCommand::Publish {
@@ -1104,11 +1101,9 @@ async fn run(cli: Cli) -> Result<()> {
             .await
         }
         Command::Skill(SkillCommand::Convert { path, output_dir }) => {
-            require_client_files_ready("skill convert")?;
             cmd_skill_convert(path, output_dir.as_deref()).await
         }
         Command::Skill(SkillCommand::Uninstall { id, registry_url }) => {
-            require_client_files_ready("skill uninstall")?;
             cmd_skill_uninstall(&id, registry_url.as_deref()).await
         }
         Command::Skill(SkillCommand::Merge {
@@ -1116,14 +1111,7 @@ async fn run(cli: Cli) -> Result<()> {
             continue_,
             apply,
             registry_url,
-        }) => {
-            // `--apply` swaps the merged tree into the live skill (a client
-            // folder); without it the merge stays in Scenery's data folder.
-            if apply {
-                require_client_files_ready("skill merge --apply")?;
-            }
-            skill_edits::cmd_skill_merge(&slug, continue_, apply, registry_url.as_deref()).await
-        }
+        }) => skill_edits::cmd_skill_merge(&slug, continue_, apply, registry_url.as_deref()).await,
         Command::Skill(SkillCommand::Share {
             slug,
             name,
@@ -1161,10 +1149,7 @@ async fn run(cli: Cli) -> Result<()> {
             id,
             all,
             registry_url,
-        }) => {
-            require_client_files_ready("skill update")?;
-            cmd_skill_update(id.as_deref(), all, registry_url.as_deref()).await
-        }
+        }) => cmd_skill_update(id.as_deref(), all, registry_url.as_deref()).await,
         Command::Skill(SkillCommand::Author {
             name,
             prompt_file,
@@ -1173,7 +1158,6 @@ async fn run(cli: Cli) -> Result<()> {
             output_dir,
             registry_url,
         }) => {
-            require_client_files_ready("skill author")?;
             cmd_skill_author(
                 name.as_deref(),
                 prompt_file.as_deref(),
@@ -1207,7 +1191,7 @@ async fn run(cli: Cli) -> Result<()> {
             rotate_local_key,
         }) => cmd_mcp_setup(client.as_deref(), dry_run, rotate_local_key).await,
         Command::Mcp(McpCommand::Remove) => {
-            require_client_files_ready("mcp remove")?;
+            require_client_config_ready("mcp remove")?;
             cmd_mcp_remove().await
         }
         Command::Mcp(McpCommand::Sync) => cmd_mcp_sync().await,
@@ -1242,10 +1226,7 @@ async fn run(cli: Cli) -> Result<()> {
             path,
             format,
             output_dir,
-        }) => {
-            require_client_files_ready("plugin export")?;
-            cmd_plugin_export(path, format, output_dir).await
-        }
+        }) => cmd_plugin_export(path, format, output_dir).await,
         Command::Plugin(PluginCommand::Install {
             slug,
             version,
@@ -1253,16 +1234,16 @@ async fn run(cli: Cli) -> Result<()> {
             all_devices,
         }) => cmd_plugin_install(&slug, version.as_deref(), &registry_url, all_devices).await,
         Command::Plugin(PluginCommand::Uninstall { slug }) => {
-            require_client_files_ready("plugin uninstall")?;
+            require_client_config_ready("plugin uninstall")?;
             cmd_plugin_uninstall(&slug).await
         }
         Command::Plugin(PluginCommand::Import { path, output_dir }) => {
-            require_client_files_ready("plugin import")?;
             cmd_plugin_import(path, output_dir).await
         }
 
         Command::Sync(SyncCommand::Status { json }) => sync_status::run(json),
         Command::Sync(SyncCommand::Attention { json }) => {
+            scenery_core::platform::not_offered_on_windows("sync attention")?;
             let code = sync_attention::run(json)?;
             if code != 0 {
                 std::process::exit(code);
@@ -1278,6 +1259,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
 
         Command::Sync(SyncCommand::Compare { id, json }) => {
+            scenery_core::platform::not_offered_on_windows("sync compare")?;
             let code = sync_compare::run(&id, json)?;
             if code != 0 {
                 std::process::exit(code);
@@ -1290,7 +1272,7 @@ async fn run(cli: Cli) -> Result<()> {
             use_copy,
             json,
         }) => {
-            require_client_files_ready("sync choose")?;
+            scenery_core::platform::not_offered_on_windows("sync choose")?;
             let action = match (&keep, &use_copy) {
                 (Some(k), _) => sync_choose::Action::Keep(k),
                 (None, Some(u)) => sync_choose::Action::Use(u),
@@ -1305,7 +1287,7 @@ async fn run(cli: Cli) -> Result<()> {
 
         Command::Migrate(args) => {
             if matches!(args, commands_migrate::MigrateCommand::Rollback { .. }) {
-                require_client_files_ready("migrate rollback")?;
+                require_client_config_ready("migrate rollback")?;
             }
             commands_migrate::run(args).await
         }
@@ -5645,7 +5627,7 @@ fn describe_claude_code_entry(
 }
 
 async fn cmd_mcp_setup(client: Option<&str>, dry_run: bool, rotate_local_key: bool) -> Result<()> {
-    require_client_files_ready("mcp setup")?;
+    require_client_config_ready("mcp setup")?;
     use scenery_mcp::setup::{
         build_mcp_entry, claude_code_supports_http_oauth, detect_ai_clients, detect_claude_code,
         pick_free_callback_port, uninstall_claude_skills, write_claude_code_entry, write_mcp_entry,
