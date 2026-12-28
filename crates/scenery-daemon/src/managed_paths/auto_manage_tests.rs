@@ -186,8 +186,6 @@ fn marker_file(dir: &Path) -> serde_json::Value {
 
 // ── happy paths ─────────────────────────────────────────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn converts_a_canonical_skill_in_place_with_provenance_backup_and_links() {
     let mut env = Env::new().await;
@@ -391,8 +389,6 @@ async fn an_unresolved_pair_stays_held_on_the_second_tick() {
     assert_eq!(held_rows(&env), 2);
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn deleting_the_stray_copy_releases_the_hold() {
     let mut env = Env::new().await;
@@ -694,8 +690,6 @@ async fn a_backend_originated_hold_is_still_recorded() {
     );
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn deleting_the_canonical_copy_releases_the_hold() {
     let mut env = Env::new().await;
@@ -712,8 +706,6 @@ async fn deleting_the_canonical_copy_releases_the_hold() {
     assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn making_the_copies_identical_releases_the_hold() {
     let mut env = Env::new().await;
@@ -755,8 +747,6 @@ async fn identical_copies_are_not_held() {
 
 /// A canonical copy that is already managed is not an unresolved conflict; a
 /// stray differing copy is held alone, as before.
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn managed_canonical_copy_is_not_held_by_a_stray_copy() {
     let mut env = Env::new().await;
@@ -793,8 +783,6 @@ async fn managed_canonical_copy_is_not_held_by_a_stray_copy() {
     );
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_noncanonical_root_is_taken_over_after_backup() {
     let mut env = Env::new().await;
@@ -1017,8 +1005,6 @@ async fn any_link_in_an_upload_holds_the_skill_instead_of_uploading() {
     );
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn the_directive_cannot_convert_what_the_local_classifier_tracks() {
     let mut env = Env::new().await;
@@ -1082,8 +1068,6 @@ async fn the_directive_cannot_convert_what_the_local_classifier_tracks() {
 
 // ── ~/.claude/skills is a scan root (real dirs only) ────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_fresh_claude_skill_is_converted_once_and_tracked_or_managed_ones_survive_restarts() {
     let mut env = Env::new().await;
@@ -1159,8 +1143,6 @@ async fn a_fresh_claude_skill_is_converted_once_and_tracked_or_managed_ones_surv
 
 // ── failure and crash safety ────────────────────────────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_upload_failure_leaves_the_disk_untouched_and_backs_off() {
     let mut env = Env::new().await;
@@ -1208,8 +1190,6 @@ async fn an_upload_failure_leaves_the_disk_untouched_and_backs_off() {
 /// replace an un-backed-up directory, rolls back, and the original survives
 /// byte-for-byte with no staging leftovers. Once the disk is fine again the
 /// next attempt converts it.
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_backup_mid_conversion_rolls_back_and_a_later_tick_converts() {
     let mut env = Env::new().await;
@@ -1304,8 +1284,6 @@ async fn a_crash_mid_conversion_is_recovered_at_startup_and_nothing_is_rediscove
     assert_eq!(dir_names(&env.agents()), vec!["crashy"]);
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_scan_reject_blocks_and_is_not_retried_for_the_same_tree() {
     let mut env = Env::new().await;
@@ -1357,8 +1335,6 @@ async fn a_scan_reject_blocks_and_is_not_retried_for_the_same_tree() {
     ));
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn protocol_refusals_are_handled_without_touching_disk() {
     let mut env = Env::new().await;
@@ -1780,8 +1756,6 @@ async fn a_backend_skip_or_hold_never_downgrades_a_local_hold_and_is_noted_once(
     assert_eq!(n, 1, "one audit event per hold, not per tick");
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn caps_count_attempts_so_a_failing_backend_gets_at_most_five_calls_per_tick() {
     let mut env = Env::new().await;
@@ -1916,8 +1890,6 @@ async fn convert_pdf(env: &mut Env) -> PathBuf {
     dir
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn unedited_uninstall_removes_everything_with_no_backup_and_no_restore() {
     let mut env = Env::new().await;
@@ -1962,8 +1934,6 @@ async fn unedited_uninstall_removes_everything_with_no_backup_and_no_restore() {
     assert_eq!(attempts, 0);
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn edited_uninstall_removes_the_files_but_keeps_a_removed_own_backup() {
     let mut env = Env::new().await;
@@ -1985,8 +1955,6 @@ async fn edited_uninstall_removes_the_files_but_keeps_a_removed_own_backup() {
     );
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn uninstall_with_an_unknown_baseline_backs_up_fail_safe() {
     let mut env = Env::new().await;
@@ -2052,8 +2020,6 @@ fn removed_own_backups(env: &Env) -> Vec<PathBuf> {
     .collect()
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn registry_deleted_teardown_never_restores_and_takes_no_backup_when_unedited() {
     let mut env = Env::new().await;
@@ -2076,8 +2042,6 @@ async fn registry_deleted_teardown_never_restores_and_takes_no_backup_when_unedi
     );
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn registry_deleted_teardown_of_an_edited_own_skill_backs_up_and_does_not_restore() {
     let mut env = Env::new().await;
@@ -2092,8 +2056,6 @@ async fn registry_deleted_teardown_of_an_edited_own_skill_backs_up_and_does_not_
     assert!(!removed_own_backups(&env).is_empty());
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn user_uninstall_through_the_core_hook_removes_and_reports_the_own_skill() {
     let mut env = Env::new().await;
@@ -2119,8 +2081,6 @@ async fn user_uninstall_of_a_catalog_skill_reports_no_own_skill() {
     assert!(done.own.is_none(), "nothing for the backend to archive");
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn recreating_the_folder_after_uninstall_is_managed_again() {
     let mut env = Env::new().await;

@@ -1210,12 +1210,6 @@ async fn post_discoveries(
     http_client: &reqwest::Client,
     token: &str,
 ) -> Option<Posted> {
-    // Items carry local paths: held on Windows until its paths are masked.
-    // `None` is "not uploaded": nothing is memoised, the next tick retries.
-    if let Err(e) = scenery_core::platform::require_path_masking_ready("discoveries upload") {
-        debug!(error = %e, "discoveries: upload held — will retry next tick");
-        return None;
-    }
     let body = DiscoveriesBody {
         device_id,
         items: masked_for_upload(items),
@@ -2070,19 +2064,35 @@ mod wiring_tests;
 #[path = "discoveries_upload_tests.rs"]
 mod upload_tests;
 
-/// Windows: the discoveries upload is held before any request (no HOME
+/// Windows: the discoveries upload is sent masked and guarded (no HOME
 /// faking here, nothing touches the profile).
 #[cfg(all(test, windows))]
-mod windows_hold_tests {
+mod windows_upload_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[tokio::test]
-    async fn discoveries_upload_is_held_on_windows() {
+    async fn discoveries_upload_is_sent_masked_on_windows() {
+        let _ctx = scenery_core::mask_context::MaskContext::set_for_test(
+            scenery_core::mask_context::MaskContext {
+                homes: vec![r"C:\Users\alice".to_string()],
+                user_names: vec!["alice".to_string()],
+                host_names: vec!["DESKTOP-7Q2".to_string()],
+            },
+        );
+        let sent = Arc::new(std::sync::Mutex::new(String::new()));
+        let sink = Arc::clone(&sent);
         let mut server = mockito::Server::new_async().await;
         let m = server
             .mock("POST", mockito::Matcher::Any)
-            .expect(0)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |req| {
+                let raw = req.body().map(|b| b.clone()).unwrap_or_default();
+                *sink.lock().unwrap() = String::from_utf8_lossy(&raw).into_owned();
+                b"{}".to_vec()
+            })
+            .expect(1)
             .create_async()
             .await;
         let items = vec![DiscoveryItem {
@@ -2101,7 +2111,10 @@ mod windows_hold_tests {
             "tok",
         )
         .await;
-        assert!(posted.is_none(), "a held upload is not uploaded");
         m.assert_async().await;
+        let body = sent.lock().unwrap().clone();
+        assert!(body.contains("~/.claude/skills/pdf"), "{body}");
+        assert!(!body.to_lowercase().contains("alice"), "{body}");
+        let _ = posted;
     }
 }

@@ -696,7 +696,6 @@ fn a_held_install_refusal_sends_one_fixed_sentence() {
     let body = held_folder_status_body();
     assert_eq!(body["state"], "error");
     assert_eq!(body["error_message"], HELD_FOLDER_INSTALL_ERROR_TEXT);
-    assert_ne!(HELD_FOLDER_INSTALL_ERROR_TEXT, WINDOWS_INSTALL_ERROR_TEXT);
     // Nothing retries it: the sentence says what the user does next.
     assert!(HELD_FOLDER_INSTALL_ERROR_TEXT.ends_with("install the tool again from the portal."));
     assert!(!HELD_FOLDER_INSTALL_ERROR_TEXT.contains("sync again"));

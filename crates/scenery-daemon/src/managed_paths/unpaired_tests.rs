@@ -499,8 +499,6 @@ fn wire_paired_brew_wires_as_today() {
 
 // ── Crash reports ─────────────────────────────────────────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[test]
 fn never_paired_daemon_keeps_crash_reports_queued() {
     let env = Env::new();

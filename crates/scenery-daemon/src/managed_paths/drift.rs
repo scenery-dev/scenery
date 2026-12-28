@@ -577,13 +577,6 @@ impl DriftScanner {
     }
 
     async fn report(&self, events: Vec<DriftReportItem>) -> Result<()> {
-        // Items carry absolute marker paths: held on Windows until its paths
-        // are masked. They are rebuilt from the markers every cycle, so
-        // nothing is lost by not sending them now.
-        if let Err(e) = scenery_core::platform::require_path_masking_ready("drift report") {
-            debug!(error = %e, "drift: report held — sent once Windows paths are masked");
-            return Ok(());
-        }
         let token = self.access_token().await;
         if token.is_empty() {
             debug!("drift: no auth token — skipping report (will retry next cycle)");
@@ -1873,24 +1866,39 @@ pub(super) fn hex_sha256(bytes: &[u8]) -> String {
 #[path = "drift_tests.rs"]
 mod drift_tests;
 
-/// Windows: the drift report is held before any request. A signed-in state
-/// (token in a temp data dir, keychain disabled) proves the hold, not the
-/// missing token, stops it.
+/// Windows: the drift report is sent masked and guarded (a signed-in state:
+/// token in a temp data dir, keychain disabled).
 #[cfg(all(test, windows))]
-mod windows_hold_tests {
+mod windows_upload_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[tokio::test]
-    async fn drift_report_is_held_on_windows() {
+    async fn drift_report_is_sent_masked_on_windows() {
+        let _ctx = scenery_core::mask_context::MaskContext::set_for_test(
+            scenery_core::mask_context::MaskContext {
+                homes: vec![r"C:\Users\alice".to_string()],
+                user_names: vec!["alice".to_string()],
+                host_names: vec!["DESKTOP-7Q2".to_string()],
+            },
+        );
         std::env::set_var("SCENERY_DISABLE_KEYCHAIN", "1");
         let dir = tempfile::tempdir().unwrap();
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
         let state = Arc::new(AppState::bootstrap_in(root).unwrap());
+        let sent = Arc::new(std::sync::Mutex::new(String::new()));
+        let sink = Arc::clone(&sent);
         let mut server = mockito::Server::new_async().await;
         let m = server
             .mock("POST", mockito::Matcher::Any)
-            .expect(0)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |req| {
+                let raw = req.body().map(|b| b.clone()).unwrap_or_default();
+                *sink.lock().unwrap() = String::from_utf8_lossy(&raw).into_owned();
+                b"{}".to_vec()
+            })
+            .expect(1)
             .create_async()
             .await;
         scenery_core::auth::save_tokens(&state, &server.url(), "tok", "ref").unwrap();
@@ -1906,5 +1914,8 @@ mod windows_hold_tests {
         };
         scanner.report(vec![item]).await.unwrap();
         m.assert_async().await;
+        let body = sent.lock().unwrap().clone();
+        assert!(body.contains("~/.agents/skills/pdf"), "{body}");
+        assert!(!body.to_lowercase().contains("alice"), "{body}");
     }
 }

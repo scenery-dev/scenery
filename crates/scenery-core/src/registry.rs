@@ -903,7 +903,6 @@ impl RegistryClient {
     /// token is present the request is sent unauthenticated and will be
     /// rejected with 401 once the backend enables auth enforcement.
     pub fn upload_audit_batch(&self, events: &[AuditEventPayload]) -> Result<()> {
-        crate::platform::require_path_masking_ready("audit upload")?;
         if events.is_empty() {
             return Ok(());
         }
@@ -947,7 +946,6 @@ impl RegistryClient {
     /// should drop them). Auth failures (401/403/404), 429 and 5xx are `Err`
     /// so the records stay queued.
     pub fn upload_crash_reports(&self, reports: &[crate::crash::CrashRecord]) -> Result<()> {
-        crate::platform::require_path_masking_ready("crash report upload")?;
         let url = format!(
             "{}/api/sync/crash-reports",
             self.base_url.trim_end_matches('/')
@@ -1245,7 +1243,6 @@ impl RegistryClient {
         publish_from_discovery_id: Option<&str>,
         duplicate_resolution: Option<&str>,
     ) -> Result<CompilePublishResponse> {
-        crate::platform::require_path_masking_ready("skill publish upload")?;
         let token = self
             .get_auth_token()
             .ok_or_else(|| anyhow::anyhow!("not authenticated; run `scenery auth login` first"))?;
@@ -1328,7 +1325,6 @@ impl RegistryClient {
     /// Uses its own client with [`AUTO_MANAGE_TIMEOUT`]: the backend compiles
     /// and scans before answering.
     pub fn auto_manage(&self, req: AutoManageRequest<'_>) -> Result<AutoManageReply> {
-        crate::platform::require_path_masking_ready("auto-manage upload")?;
         let token = self
             .get_auth_token()
             .ok_or_else(|| anyhow::anyhow!("not authenticated; run `scenery auth login` first"))?;
@@ -1409,7 +1405,6 @@ impl RegistryClient {
         &self,
         req: RegisterSkillRequest<'_>,
     ) -> Result<AuthoringReply<AutoManageResponse>> {
-        crate::platform::require_path_masking_ready("skill register upload")?;
         let file_part = reqwest::blocking::multipart::Part::bytes(req.tar_gz)
             .file_name("skill-source.tar.gz")
             .mime_str("application/gzip")
@@ -1436,7 +1431,6 @@ impl RegistryClient {
         &self,
         req: LocalVersionRequest<'_>,
     ) -> Result<AuthoringReply<LocalVersionResponse>> {
-        crate::platform::require_path_masking_ready("local version upload")?;
         let file_part = reqwest::blocking::multipart::Part::bytes(req.tar_gz)
             .file_name("skill-source.tar.gz")
             .mime_str("application/gzip")
@@ -1672,7 +1666,6 @@ impl RegistryClient {
         slug: &str,
         catalog_name: Option<&str>,
     ) -> Result<AuthoringReply<PreviewScan>> {
-        crate::platform::require_path_masking_ready("skill preview-scan upload")?;
         let file_part = reqwest::blocking::multipart::Part::bytes(tar_gz)
             .file_name("skill-source.tar.gz")
             .mime_str("application/gzip")
@@ -3287,8 +3280,6 @@ mod tests {
     /// mockito's `Matcher::Regex` inspects the raw multipart body; multipart
     /// encoding includes part names in ASCII Content-Disposition headers, so a
     /// plain substring regex match is reliable across boundary values.
-    // Windows: sends a path-carrying upload, held until path masking (Task 12).
-    #[cfg(unix)]
     #[test]
     fn compile_and_publish_sends_discovery_id_when_some() {
         use mockito::Server;
@@ -3342,8 +3333,6 @@ mod tests {
     /// absent from the request — the mock has no `match_body` for it, so
     /// if the field were present the Regex mock would still pass (this checks
     /// the `None` path completes without error and the basic form is correct).
-    // Windows: sends a path-carrying upload, held until path masking (Task 12).
-    #[cfg(unix)]
     #[test]
     fn compile_and_publish_omits_discovery_id_when_none() {
         use mockito::Server;
@@ -3400,8 +3389,6 @@ mod tests {
         }
     }
 
-    // Windows: sends a path-carrying upload, held until path masking (Task 12).
-    #[cfg(unix)]
     #[test]
     fn auto_manage_sends_every_field_with_user_bearer_and_parses_the_response() {
         use mockito::{Matcher, Server};
@@ -3482,8 +3469,6 @@ mod tests {
         }
     }
 
-    // Windows: sends a path-carrying upload, held until path masking (Task 12).
-    #[cfg(unix)]
     #[test]
     fn auto_manage_maps_protocol_refusals_and_fails_on_server_errors() {
         use mockito::Server;
@@ -3542,8 +3527,6 @@ mod tests {
         assert!(client.auto_manage(auto_manage_req(vec![])).is_err());
     }
 
-    // Windows: only the held upload tests use it, and they are held until path masking (Task 12).
-    #[cfg(unix)]
     fn minimal_gz_bytes() -> Vec<u8> {
         use flate2::{write::GzEncoder, Compression};
         use std::io::Write;
@@ -3556,8 +3539,6 @@ mod tests {
 
     // ── Authoring with Scenery (register / preview-scan / share) ──────────────
 
-    // Windows: sends a path-carrying upload, held until path masking (Task 12).
-    #[cfg(unix)]
     #[test]
     fn register_sends_the_fields_with_the_user_bearer_and_parses_the_answer() {
         use mockito::{Matcher, Server};
@@ -3594,8 +3575,6 @@ mod tests {
         m.assert();
     }
 
-    // Windows: sends a path-carrying upload, held until path masking (Task 12).
-    #[cfg(unix)]
     #[test]
     fn authoring_refusals_carry_code_message_suggestions_and_files() {
         use mockito::Server;
@@ -3660,8 +3639,6 @@ mod tests {
         assert!(client.preview_scan(minimal_gz_bytes(), "x", None).is_err());
     }
 
-    // Windows: sends a path-carrying upload, held until path masking (Task 12).
-    #[cfg(unix)]
     #[test]
     fn preview_scan_parses_the_verdict_and_never_needs_a_catalog_name() {
         use mockito::Server;
@@ -3765,30 +3742,64 @@ mod tests {
         }
     }
 
-    /// Until the Files plan masks Windows paths, nothing that carries a local
-    /// path leaves a Windows machine: every hold fires before a request is
-    /// built, so the server sees no request at all.
+    /// Every upload a Windows device makes leaves masked and guarded: the
+    /// account name, the home, a SID and the computer name never arrive, a
+    /// home path arrives as `~/...`, and a tool named after the user
+    /// (`alice-notes`) arrives as it was written (owner ruling).
     #[cfg(windows)]
     #[test]
-    fn path_uploads_are_held_on_windows() {
-        use crate::platform::WINDOWS_NOT_READY;
+    fn windows_upload_bodies_never_carry_the_user() {
+        use std::sync::{Arc, Mutex};
+        let _env = crate::home::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_home = tmp.path().join("Users").join("Alice Smith");
+        std::fs::create_dir_all(&tmp_home).unwrap();
+        let _home = crate::home::HomeOverride::set(&tmp_home);
+        let home = r"C:\Users\Alice Smith";
+        let _ctx =
+            crate::mask_context::MaskContext::set_for_test(crate::mask_context::MaskContext {
+                homes: vec![home.to_string(), crate::path_key::stored(&tmp_home)],
+                user_names: vec!["alice".to_string(), "Alice Smith".to_string()],
+                host_names: vec!["DESKTOP-7Q2".to_string()],
+            });
+
+        let bodies: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let mut server = mockito::Server::new();
-        let m = server
-            .mock("POST", mockito::Matcher::Any)
-            .expect(0)
-            .create();
+        let mut mocks = Vec::new();
+        for method in ["POST", "PATCH"] {
+            let seen = Arc::clone(&bodies);
+            mocks.push(
+                server
+                    .mock(method, mockito::Matcher::Any)
+                    .with_status(200)
+                    .with_header("content-type", "application/json")
+                    .with_body_from_request(move |req| {
+                        let raw = req.body().map(|b| b.clone()).unwrap_or_default();
+                        let body = String::from_utf8_lossy(&raw).into_owned();
+                        seen.lock().unwrap().push((req.path().to_string(), body));
+                        b"{}".to_vec()
+                    })
+                    .create(),
+            );
+        }
         let client = RegistryClient::new(server.url());
         client.set_auth("tok");
         client.set_device_id("dev-1");
 
+        let pipe = r"\\.\pipe\scenery-agent-S-1-5-21-1-2-3-1001";
         let event = AuditEventPayload {
             event_type: "tool_called".to_string(),
-            payload: serde_json::json!({"path": r"C:\Users\alice\x"}),
+            payload: serde_json::json!({
+                "path": format!(r"{home}\.claude.json"),
+                "pipe": pipe,
+                "skill": "alice-notes",
+                "error": "DESKTOP-7Q2 refused the call for alice",
+            }),
             created_at: 1_700_000_000,
         };
-        let err = client.upload_audit_batch(&[event]).unwrap_err();
-        assert!(err.to_string().contains(WINDOWS_NOT_READY));
-
+        let _ = client.upload_audit_batch(&[event]);
         let record = crate::crash::CrashRecord {
             report_id: "r1".to_string(),
             kind: crate::crash::CrashKind::Panic,
@@ -3796,45 +3807,124 @@ mod tests {
             os: "windows".to_string(),
             arch: "x86_64".to_string(),
             occurred_at: "2026-12-21T00:00:00Z".to_string(),
-            message: Some(r"C:\Users\alice\x".to_string()),
-            location: None,
+            message: Some(format!(r"failed at {home}\x.rs on DESKTOP-7Q2 via {pipe}")),
+            location: Some(format!(r"{home}\x.rs:1:2")),
             backtrace: None,
         };
-        let err = client.upload_crash_reports(&[record]).unwrap_err();
-        assert!(err.to_string().contains(WINDOWS_NOT_READY));
+        let _ = client.upload_crash_reports(&[record]);
+        let _ = client.compile_and_publish(vec![1, 2, 3], Some("disc-1"), None);
+        let source_path = format!(r"{home}\.agents\skills\alice-notes");
+        let _ = client.auto_manage(AutoManageRequest {
+            tar_gz: vec![1, 2, 3],
+            slug: "alice-notes",
+            tree_hash: "abc123",
+            device_id: "dev-1",
+            source_path: &source_path,
+            mode: "manage",
+            discovery_id: Some("disc-9"),
+        });
+        let _ = client.register_skill(RegisterSkillRequest {
+            tar_gz: vec![1, 2, 3],
+            slug: "alice-notes",
+            tree_hash: "abc123",
+            device_id: "dev-1",
+            mode: "manage",
+        });
+        let _ = client.upload_local_version(LocalVersionRequest {
+            tar_gz: vec![1, 2, 3],
+            skill_id: "alice-notes",
+            tree_hash: "abc123",
+            device_id: "dev-1",
+            base_version: None,
+        });
+        let _ = client.preview_scan(vec![1, 2, 3], "alice-notes", Some("alice-notes"));
+        let _ = client.report_branch_state(
+            "inst-1",
+            &BranchReport {
+                branch_state: "branch",
+                base_version: Some("1.0.0"),
+                local_version_id: Some("lv-1"),
+            },
+        );
+        let _ = client.share_private_skill("uuid-1", "alice-notes", "1.0.0", &[], true);
+        let _ = client.runner_import_preview(r"node C:\Users\Alice Smith\mcp\s.js");
+        let _ = client.upload_skill_ratings(&[crate::ratings::LocalRating {
+            id: 1,
+            skill_id: "alice-notes".to_string(),
+            version: "1.0.0".to_string(),
+            rating: "up".to_string(),
+            rated_at: 1_700_000_000,
+        }]);
 
-        let err = client
-            .auto_manage(auto_manage_req(vec![1, 2, 3]))
-            .unwrap_err();
-        assert!(err.to_string().contains(WINDOWS_NOT_READY));
-        let err = client
-            .register_skill(RegisterSkillRequest {
-                tar_gz: vec![1, 2, 3],
-                slug: "pdf",
-                tree_hash: "abc123",
-                device_id: "dev-1",
-                mode: "manage",
-            })
-            .unwrap_err();
-        assert!(err.to_string().contains(WINDOWS_NOT_READY));
-        let err = client
-            .upload_local_version(LocalVersionRequest {
-                tar_gz: vec![1, 2, 3],
-                skill_id: "pdf",
-                tree_hash: "abc123",
-                device_id: "dev-1",
-                base_version: None,
-            })
-            .unwrap_err();
-        assert!(err.to_string().contains(WINDOWS_NOT_READY));
-        let err = client
-            .preview_scan(vec![1, 2, 3], "pdf", Some("PDF"))
-            .unwrap_err();
-        assert!(err.to_string().contains(WINDOWS_NOT_READY));
-        let err = client
-            .compile_and_publish(vec![1, 2, 3], None, None)
-            .unwrap_err();
-        assert!(err.to_string().contains(WINDOWS_NOT_READY));
-        m.assert();
+        let bodies = bodies.lock().unwrap().clone();
+        let path_of = |p: &str| -> String {
+            bodies
+                .iter()
+                .find(|(path, _)| path.as_str() == p)
+                .map(|(_, b)| b.clone())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no request to {p}; got {:?}",
+                        bodies.iter().map(|(p, _)| p).collect::<Vec<_>>()
+                    )
+                })
+        };
+        for p in [
+            "/api/runner/audit",
+            "/api/sync/crash-reports",
+            "/portal/skills/compile",
+            "/runner/skills/auto-manage",
+            "/runner/skills/register",
+            "/runner/skills/alice-notes/versions/local",
+            "/runner/skills/preview-scan",
+            "/api/installations/inst-1",
+            "/portal/custom-tools/skill/uuid-1/publish",
+            "/runner/import/preview",
+            "/api/runner/skill-ratings",
+        ] {
+            let body = path_of(p);
+            let lower = body.to_lowercase().replace("alice-notes", "");
+            assert!(!lower.contains("alice"), "{p}: {body}");
+            assert!(!lower.contains("smith"), "{p}: {body}");
+            assert!(!lower.contains("s-1-5-21"), "{p}: {body}");
+            assert!(!lower.contains("desktop-7q2"), "{p}: {body}");
+        }
+        for p in [
+            "/api/runner/audit",
+            "/api/sync/crash-reports",
+            "/runner/skills/auto-manage",
+            "/runner/import/preview",
+        ] {
+            assert!(path_of(p).contains("~/"), "{p}: {}", path_of(p));
+        }
+        for p in [
+            "/api/runner/audit",
+            "/runner/skills/auto-manage",
+            "/runner/skills/register",
+            "/runner/skills/preview-scan",
+            "/portal/custom-tools/skill/uuid-1/publish",
+            "/api/runner/skill-ratings",
+        ] {
+            assert!(path_of(p).contains("alice-notes"), "{p}: {}", path_of(p));
+        }
+        assert!(path_of("/runner/skills/auto-manage").contains("~/.agents/skills/alice-notes"));
+
+        // A pack refusal names absolute paths; where its text is sent (a drift
+        // report's `not_uploaded`), the guard leaves no trace of the user.
+        let refused = crate::pack::PackRefused {
+            dir: std::path::PathBuf::from(format!(r"{home}\.agents\skills\x")),
+            path: std::path::PathBuf::from(format!(r"{home}\.agents\skills\x\link")),
+            reason: "symbolic link".to_string(),
+        };
+        let mut drift = serde_json::json!({"events": [{"detail": {
+            "not_uploaded": format!("could not pack the tree: {refused}"),
+        }}]});
+        crate::upload_guard::guard_json(
+            "drift report",
+            &mut drift,
+            &crate::mask_context::MaskContext::current(),
+        );
+        let sent = drift.to_string().to_lowercase();
+        assert!(!sent.contains("alice") && !sent.contains("smith"), "{sent}");
     }
 }

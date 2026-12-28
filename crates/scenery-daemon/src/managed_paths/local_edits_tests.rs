@@ -60,7 +60,8 @@ impl Fx {
     /// Push `slug` the way the reconciler does; `own` stamps auto_managed
     /// provenance (and registry id `adam~<slug>`) through a pending takeover.
     fn push(&self, slug: &str, own: bool) -> PathBuf {
-        let dir = self.home.join(".agents/skills").join(slug);
+        // One separator per platform, so `dir` is spelled as the pusher records it.
+        let dir = self.home.join(".agents").join("skills").join(slug);
         if own {
             self.state
                 .record_pending_auto_managed_takeover(
@@ -230,8 +231,6 @@ async fn a_v1_marker_is_rebaselined_once_if_skill_md_still_matches_else_it_is_an
 
 // ── own edit -> private version ──────────────────────────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_own_edit_uploads_a_private_version_and_keeps_running_in_all_four_modes() {
     for mode in ["audit_only", "warn", "quarantine", "approve_required"] {
@@ -343,8 +342,6 @@ async fn a_registry_installed_own_skill_is_own_by_the_snapshot_not_by_the_marker
 
 // ── catalog edit -> branch / strict quarantine ───────────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_catalog_edit_in_a_non_strict_mode_is_a_branch_that_keeps_running() {
     for mode in ["audit_only", "warn"] {
@@ -404,8 +401,6 @@ async fn a_catalog_edit_in_a_non_strict_mode_is_a_branch_that_keeps_running() {
     }
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn the_next_edit_after_an_approved_change_starts_from_the_new_catalog_version() {
     let mut f = Fx::new().await;
@@ -471,8 +466,6 @@ async fn the_next_edit_after_an_approved_change_starts_from_the_new_catalog_vers
     up.assert_async().await;
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_catalog_edit_in_strict_mode_is_uploaded_as_a_branch_then_quarantined_as_today() {
     for mode in ["quarantine", "approve_required"] {
@@ -508,8 +501,6 @@ async fn a_catalog_edit_in_strict_mode_is_uploaded_as_a_branch_then_quarantined_
 
 const STORED_BRANCH_MOCK_PATH: &str = "/runner/skills/cat/versions/local";
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn approve_required_moves_aside_once_and_uploads_only_once() {
     let mut f = Fx::new().await;
@@ -545,8 +536,6 @@ async fn approve_required_moves_aside_once_and_uploads_only_once() {
     up.assert_async().await;
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn strict_quarantine_waits_for_the_upload_and_never_loses_an_unuploaded_edit() {
     let mut f = Fx::new().await;
@@ -599,8 +588,6 @@ async fn strict_quarantine_waits_for_the_upload_and_never_loses_an_unuploaded_ed
     assert!(f.home.join(".claude/.scenery-quarantine").exists());
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn strict_quarantine_does_not_wait_for_an_upload_that_can_never_succeed() {
     let mut f = Fx::new().await;
@@ -630,8 +617,6 @@ async fn strict_quarantine_does_not_wait_for_an_upload_that_can_never_succeed() 
     assert!(f.home.join(".claude/.scenery-quarantine").exists());
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn strict_quarantine_gives_up_waiting_for_a_transient_failure_after_the_grace_window() {
     let mut f = Fx::new().await;
@@ -667,8 +652,6 @@ async fn strict_quarantine_gives_up_waiting_for_a_transient_failure_after_the_gr
     assert!(q.exists(), "the files are kept in the quarantine dir");
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_catalog_update_never_overwrites_an_edit_that_is_not_uploaded_yet() {
     let f = Fx::new().await;
@@ -724,8 +707,6 @@ async fn a_catalog_update_never_overwrites_an_edit_that_is_not_uploaded_yet() {
 
 // ── debounce, secrets, retry ─────────────────────────────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_edit_still_being_typed_waits_and_offline_edits_collapse_to_the_newest() {
     let mut f = Fx::new().await;
@@ -762,8 +743,6 @@ async fn an_edit_still_being_typed_waits_and_offline_edits_collapse_to_the_newes
     );
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_edit_holding_a_secret_is_never_uploaded_and_not_retried() {
     let mut f = Fx::new().await;
@@ -804,8 +783,6 @@ async fn an_edit_holding_a_secret_is_never_uploaded_and_not_retried() {
     up2.assert_async().await;
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_upload_changes_nothing_and_is_retried_on_the_next_scan() {
     let mut f = Fx::new().await;
@@ -850,8 +827,6 @@ async fn a_failed_upload_changes_nothing_and_is_retried_on_the_next_scan() {
 
 // ── uninstall: synced edits need no backup ───────────────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_uploaded_edit_is_not_an_unuploaded_edit_at_uninstall() {
     let mut f = Fx::new().await;
@@ -1039,8 +1014,6 @@ fn skill_md_hash(dir: &Path) -> String {
     crate::managed_paths::drift::report_hash("skill", dir).unwrap()
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn approve_required_moves_a_whole_catalog_skill_aside_and_says_so() {
     let mut f = Fx::new().await;
@@ -1072,8 +1045,6 @@ async fn approve_required_moves_a_whole_catalog_skill_aside_and_says_so() {
     assert_eq!(n, 0, "marker dropped");
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn quarantine_mode_still_reports_quarantined_without_waiting_for_approval() {
     let mut f = Fx::new().await;
@@ -1089,8 +1060,6 @@ async fn quarantine_mode_still_reports_quarantined_without_waiting_for_approval(
     assert!(!dir.exists());
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn approve_required_moves_a_single_file_skill_aside() {
     let mut f = Fx::new().await;
@@ -1139,8 +1108,6 @@ async fn approve_required_moves_a_drifted_plugin_aside() {
     assert!(!dir.exists());
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn approve_required_waits_for_the_upload_like_quarantine_does() {
     let mut f = Fx::new().await;
@@ -1174,8 +1141,6 @@ async fn approve_required_waits_for_the_upload_like_quarantine_does() {
     assert!(!dir.exists(), "uploaded, then moved aside");
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn when_the_move_fails_it_is_only_reported_and_stays_put() {
     let mut f = Fx::new().await;
@@ -1217,8 +1182,6 @@ async fn approve_required_never_moves_an_own_skill() {
     assert!(!f.home.join(".claude/.scenery-quarantine").exists());
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_replaced_link_is_reported_not_awaiting_approval_in_approve_required() {
     let mut f = Fx::new().await;
@@ -1240,8 +1203,6 @@ async fn a_replaced_link_is_reported_not_awaiting_approval_in_approve_required()
     );
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn full_round_edit_moved_aside_put_back_and_two_clean_scans() {
     let mut f = Fx::new().await;
@@ -1288,8 +1249,6 @@ async fn full_round_edit_moved_aside_put_back_and_two_clean_scans() {
     );
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn reject_leaves_the_moved_aside_copy_and_its_record() {
     let mut f = Fx::new().await;
@@ -1323,8 +1282,6 @@ async fn reject_leaves_the_moved_aside_copy_and_its_record() {
     assert!(!dir.exists());
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn switching_modes_keeps_moved_copies_and_their_records() {
     let mut f = Fx::new().await;

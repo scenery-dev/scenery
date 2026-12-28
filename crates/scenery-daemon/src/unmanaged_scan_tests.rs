@@ -40,15 +40,6 @@ fn run_once_with_a_hand_added_server() -> (i64, Option<String>) {
     (rows, reported)
 }
 
-#[cfg(windows)]
-#[test]
-fn windows_holds_the_scan_and_stores_nothing() {
-    let (rows, reported) = run_once_with_a_hand_added_server();
-    assert_eq!(rows, 0, "no unmanaged_server_detected row while held");
-    assert_eq!(reported, None, "nothing recorded as reported while held");
-}
-
-#[cfg(not(windows))]
 #[test]
 fn the_scan_buffers_one_row_and_records_it_as_reported() {
     let (rows, reported) = run_once_with_a_hand_added_server();

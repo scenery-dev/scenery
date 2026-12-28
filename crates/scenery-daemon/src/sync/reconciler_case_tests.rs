@@ -120,8 +120,7 @@ async fn case_collision_is_reported_failed_with_the_folder_name() {
 }
 
 /// The body is chosen by the error's type on every attempt: the collision's
-/// own text, also on Windows (where other install errors are replaced by a
-/// fixed sentence).
+/// own text, on every platform.
 #[test]
 fn a_case_collision_body_is_its_own_text() {
     let e = anyhow::Error::new(NameCaseCollision {
@@ -132,7 +131,6 @@ fn a_case_collision_body_is_its_own_text() {
     let body = install_error_body(&e);
     assert_eq!(body["state"], "error");
     assert_eq!(body["error_message"], e.to_string());
-    assert_ne!(body["error_message"], WINDOWS_INSTALL_ERROR_TEXT);
 }
 
 /// Decision 23.1: a client skills folder that cannot be listed never means

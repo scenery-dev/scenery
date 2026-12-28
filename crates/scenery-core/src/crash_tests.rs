@@ -110,25 +110,50 @@ fn authed(server_url: String) -> RegistryClient {
     client
 }
 
-/// On Windows crash records are held before any request and stay pending.
+/// A record queued by an earlier build (redacted with the old rules) is
+/// masked again when it is uploaded, and deleted once the backend takes it.
 #[cfg(windows)]
 #[test]
-fn held_upload_keeps_records_pending_on_windows() {
+fn queued_crash_record_is_masked_again_at_upload() {
+    let _ctx = crate::mask_context::MaskContext::set_for_test(crate::mask_context::MaskContext {
+        homes: vec![r"C:\Users\Alice Smith".to_string()],
+        user_names: vec!["alice".to_string(), "Alice Smith".to_string()],
+        host_names: vec!["DESKTOP-7Q2".to_string()],
+    });
+    let (_d, root) = root();
+    // Written as a Plan 2 build left it: the path in the clear. The
+    // password stands for anything `redact` masks that the guard does not.
+    let mut rec = sample(CrashKind::Panic);
+    rec.message = Some(r"panicked at C:\Users\Alice Smith\x.rs password=hunter2".to_string());
+    let dir = root.join(CRASH_DIR);
+    std::fs::create_dir_all(dir.as_std_path()).unwrap();
+    std::fs::write(
+        dir.join(format!("{}.json", rec.report_id)).as_std_path(),
+        serde_json::to_vec(&rec).unwrap(),
+    )
+    .unwrap();
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = sent.clone();
     let mut server = mockito::Server::new();
     let mock = server
-        .mock("POST", mockito::Matcher::Any)
-        .expect(0)
+        .mock("POST", "/api/sync/crash-reports")
+        .with_status(200)
+        .with_body_from_request(move |req| {
+            let raw = req.body().map(|b| b.clone()).unwrap_or_default();
+            *sink.lock().unwrap() = String::from_utf8_lossy(&raw).into_owned();
+            br#"{"received":1,"accepted":1}"#.to_vec()
+        })
+        .expect(1)
         .create();
-    let (_d, root) = root();
-    write_record(&root, &sample(CrashKind::Panic)).unwrap();
-    let err = upload_pending(&root, &authed(server.url())).unwrap_err();
-    assert!(crate::platform::is_platform_hold(&err), "{err:#}");
-    assert_eq!(list_pending(&root).len(), 1, "the record stays pending");
+    assert_eq!(upload_pending(&root, &authed(server.url())).unwrap(), 1);
     mock.assert();
+    let body = sent.lock().unwrap().clone();
+    assert!(body.contains("~/x.rs"), "{body}");
+    assert!(!body.to_lowercase().contains("alice"), "{body}");
+    assert!(!body.contains("hunter2"), "{body}");
+    assert!(list_pending(&root).is_empty(), "deleted on 200");
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[test]
 fn upload_deletes_on_success() {
     let mut server = mockito::Server::new();
@@ -167,8 +192,6 @@ fn upload_keeps_records_on_retryable_or_auth_failures() {
     }
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[test]
 fn upload_drops_records_the_backend_rejects_as_invalid() {
     for code in [400, 413, 422] {

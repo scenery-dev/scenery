@@ -95,8 +95,6 @@ fn managed_body(slug: &str) -> String {
     .to_string()
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn registers_and_converts_the_new_folder_in_place() {
     let mut env = Env::new().await;
@@ -147,8 +145,6 @@ async fn registers_and_converts_the_new_folder_in_place() {
     assert!(found.iter().all(|i| i.slug != "notes"), "{found:?}");
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn nothing_changes_on_disk_unless_the_registry_accepts() {
     let mut env = Env::new().await;

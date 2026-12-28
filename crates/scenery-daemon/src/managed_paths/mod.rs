@@ -613,7 +613,6 @@ mod uninstall_hook_tests;
 #[path = "unpaired_tests.rs"]
 mod unpaired_tests;
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "found_mcp_first_run_tests.rs"]
 mod found_mcp_first_run_tests;

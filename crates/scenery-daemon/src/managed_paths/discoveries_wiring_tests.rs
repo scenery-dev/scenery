@@ -35,8 +35,10 @@ impl Env {
             _lock: lock,
         }
     }
+    /// One separator per platform, so a path the test sends back in a
+    /// directive is spelled as the scan found it.
     fn agents(&self) -> PathBuf {
-        self.home.join(".agents/skills")
+        self.home.join(".agents").join("skills")
     }
     fn skill(&self, root: &Path, slug: &str) -> PathBuf {
         let d = root.join(slug);
@@ -160,8 +162,6 @@ fn two_noncanonical_sources_for_one_slug_are_both_reported_held() {
     }
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn the_upload_sends_the_runner_version_and_parses_directives_and_policy() {
     let env = Env::new();
@@ -202,8 +202,6 @@ async fn the_upload_sends_the_runner_version_and_parses_directives_and_policy() 
     );
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_old_backend_body_with_no_directives_parses_to_nothing_to_do() {
     let env = Env::new();
@@ -222,9 +220,26 @@ async fn an_old_backend_body_with_no_directives_parses_to_nothing_to_do() {
     assert!(resp.directives.is_none() && resp.policy.is_none());
 }
 
+/// Sets the modified time of the file or folder at `p`. Windows needs a
+/// handle with write-attributes access to change it, and a folder opens only
+/// with backup semantics; macOS and Linux open it as before.
+fn set_old(p: &Path, t: std::time::SystemTime) {
+    #[cfg(windows)]
+    let f = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS.
+        fs::OpenOptions::new()
+            .access_mode(0x0100)
+            .custom_flags(0x0200_0000)
+            .open(p)
+            .unwrap()
+    };
+    #[cfg(not(windows))]
+    let f = fs::File::open(p).unwrap();
+    f.set_modified(t).unwrap();
+}
+
 /// A whole tick: scan, report, directive back, upload, convert. One token read.
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn run_once_scans_reports_and_converts_from_the_directive() {
     let env = Env::new();
@@ -232,8 +247,7 @@ async fn run_once_scans_reports_and_converts_from_the_directive() {
     // Make the skill old enough to not be deferred.
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600);
     for p in [dir.join("SKILL.md"), dir.clone()] {
-        let f = fs::File::open(&p).unwrap();
-        f.set_modified(old).unwrap();
+        set_old(&p, old);
     }
     env.state.set_sync_state("device_id", "dev-1").unwrap();
     let mut server = Server::new_async().await;
@@ -310,7 +324,7 @@ fn paired_with_skill(env: &Env, url: &str, slug: &str) -> PathBuf {
     let dir = env.skill(&env.agents(), slug);
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600);
     for p in [dir.join("SKILL.md"), dir.clone()] {
-        fs::File::open(&p).unwrap().set_modified(old).unwrap();
+        set_old(&p, old);
     }
     env.state.set_sync_state("device_id", "dev-1").unwrap();
     scenery_core::auth::save_tokens(&env.state, url, "tok", "refresh").unwrap();
@@ -335,8 +349,6 @@ fn skip_all(server: &mut mockito::ServerGuard, src: &str, hits: usize) -> mockit
         .create()
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_unchanged_batch_is_uploaded_once_and_a_restart_does_not_resend_it() {
     let env = Env::new();
@@ -357,8 +369,6 @@ async fn an_unchanged_batch_is_uploaded_once_and_a_restart_does_not_resend_it() 
     assert!(load_upload_memo(&env.state).is_some());
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_edit_or_a_new_skill_is_uploaded_on_the_next_tick() {
     let env = Env::new();
@@ -380,8 +390,6 @@ async fn an_edit_or_a_new_skill_is_uploaded_on_the_next_tick() {
     m.assert();
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_upload_is_retried_every_tick_until_it_succeeds() {
     let env = Env::new();
@@ -415,8 +423,6 @@ async fn a_failed_upload_is_retried_every_tick_until_it_succeeds() {
     up.assert();
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_unchanged_batch_is_re_sent_once_the_refresh_interval_passed() {
     let env = Env::new();
@@ -440,8 +446,6 @@ async fn an_unchanged_batch_is_re_sent_once_the_refresh_interval_passed() {
     m.assert();
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn work_left_for_auto_manage_keeps_the_batch_uploading() {
     let env = Env::new();

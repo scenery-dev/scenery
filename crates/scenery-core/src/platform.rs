@@ -151,25 +151,8 @@ pub fn service_context_refusal() -> Option<&'static str> {
     None
 }
 
-/// `Err(anyhow!(WINDOWS_NOT_READY))` on Windows until the Files plan's path
-/// masking lands; `Ok(())` elsewhere.
-///
-/// Callers keep the data queued and retry later: nothing is dropped or
-/// marked sent because of this error.
-#[cfg(windows)]
-pub fn require_path_masking_ready(what: &str) -> anyhow::Result<()> {
-    tracing::debug!(what, "holding an upload that carries local paths");
-    Err(anyhow::anyhow!(WINDOWS_NOT_READY))
-}
-
-/// `Err(anyhow!(WINDOWS_NOT_READY))` on Windows, `Ok(())` elsewhere.
-#[cfg(not(windows))]
-pub fn require_path_masking_ready(_what: &str) -> anyhow::Result<()> {
-    Ok(())
-}
-
 /// Whether `e` is (or wraps) a platform hold: the [`WINDOWS_NOT_READY`] text
-/// of [`require_path_masking_ready`] or [`require_package_ready`], or a
+/// of [`require_package_ready`], or a
 /// [`PlatformNotReady`] from [`require_client_config_ready`]. A caller logs it as "held, retried later"
 /// instead of as a failure.
 pub fn is_platform_hold(e: &anyhow::Error) -> bool {
@@ -318,7 +301,6 @@ mod tests {
         assert_eq!(service_context_refusal(), None);
         assert!(!is_system_account());
         assert!(!is_elevated());
-        assert!(require_path_masking_ready("audit").is_ok());
         assert_eq!(
             require_client_config_ready("start-up MCP entry push"),
             Ok(())

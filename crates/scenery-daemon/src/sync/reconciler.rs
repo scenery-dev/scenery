@@ -2980,14 +2980,8 @@ pub(crate) fn write_managed_mcp_json(state: &AppState) -> Result<()> {
 
 // ── MCP PATCH callback ────────────────────────────────────────────────────────
 
-/// The error text a Windows device sends in place of the install error, which
-/// usually names a local path, until Windows paths are masked (Task 12).
-pub(crate) const WINDOWS_INSTALL_ERROR_TEXT: &str =
-    "Install failed on this Windows device. Details are in the Scenery log on the device.";
-
-/// The one install error a Windows device sends as it is (and every device
-/// sends for this outcome): an install refused because the folder at its path
-/// holds an online-only file (`pusher::HeldFolderAtPath`). Chosen by that
+/// The install error every device sends for an install refused because the
+/// folder at its path holds an online-only file (`pusher::HeldFolderAtPath`). Chosen by that
 /// outcome, never by matching message text. A fixed sentence: no path, user
 /// or host name. Nothing on the runner runs the install again, so it says
 /// what the user does next.
@@ -3011,8 +3005,8 @@ pub(crate) fn install_error_body(e: &anyhow::Error) -> serde_json::Value {
     }
     // A user's folder whose name differs only in capital letters: its own
     // sentence on every device (the root already shown with the home as
-    // `~`, the folder name as the user chose it), never Windows' fixed
-    // sentence. The upload guard still runs on it as on every body.
+    // `~`, the folder name as the user chose it). The upload guard still
+    // runs on it as on every body.
     if let Some(c) = e.downcast_ref::<crate::managed_paths::pusher::NameCaseCollision>() {
         return serde_json::json!({ "state": "error", "error_message": c.to_string() });
     }
@@ -3029,25 +3023,22 @@ pub(crate) fn install_error_body(e: &anyhow::Error) -> serde_json::Value {
 
 /// Body of every installation status PATCH (skill, MCP and plugin): the state
 /// always, plus `error_message` when given. On Windows the error text is
-/// replaced by [`WINDOWS_INSTALL_ERROR_TEXT`] and the real text is logged here;
-/// the state transition is sent unchanged.
+/// masked and guarded as free text (`upload_guard::guard_free_text`): paths
+/// under the home read `~/...`, the account and computer names are hidden,
+/// and a text that still names the user is replaced (logged on the device).
+/// On macOS and Linux the text is sent as it is.
 pub(crate) fn installation_status_body(
     status: &str,
     error_message: Option<&str>,
 ) -> serde_json::Value {
     let mut body = serde_json::json!({ "state": status });
     if let Some(msg) = error_message {
-        let sent = if cfg!(windows) {
-            warn!(
-                status,
-                error = msg,
-                "reconciler: install error kept on this device"
-            );
-            WINDOWS_INSTALL_ERROR_TEXT
-        } else {
-            msg
-        };
-        body["error_message"] = serde_json::Value::String(sent.to_string());
+        let sent = scenery_core::upload_guard::guard_free_text(
+            "installation status",
+            msg,
+            &scenery_core::mask_context::MaskContext::current(),
+        );
+        body["error_message"] = serde_json::Value::String(sent);
     }
     body
 }
@@ -5858,19 +5849,35 @@ mod status_body_tests {
         assert_eq!(body["error_message"], ERR);
     }
 
+    /// Windows sends the error masked: the path as `~/...`, no account name.
     #[cfg(windows)]
     #[test]
-    fn windows_sends_the_fixed_text_and_keeps_the_state() {
-        let body = installation_status_body("failed", Some(ERR));
+    fn windows_sends_the_error_masked_and_keeps_the_state() {
+        let _ctx = scenery_core::mask_context::MaskContext::set_for_test(win_ctx());
+        let body = installation_status_body(
+            "failed",
+            Some(r"failed: C:\Users\Alice Smith\.agents\skills\x locked"),
+        );
         assert_eq!(body["state"], "failed");
-        assert_eq!(body["error_message"], WINDOWS_INSTALL_ERROR_TEXT);
-        assert!(!body.to_string().contains("alice"));
+        assert_eq!(body["error_message"], "failed: ~/.agents/skills/x locked");
+        let sent = body.to_string().to_lowercase();
+        assert!(!sent.contains("alice") && !sent.contains("smith"), "{sent}");
     }
 
-    /// The MCP status PATCH on Windows carries the fixed text, not the path.
+    #[cfg(windows)]
+    fn win_ctx() -> scenery_core::mask_context::MaskContext {
+        scenery_core::mask_context::MaskContext {
+            homes: vec![r"C:\Users\Alice Smith".to_string()],
+            user_names: vec!["alice".to_string(), "Alice Smith".to_string()],
+            host_names: vec!["DESKTOP-7Q2".to_string()],
+        }
+    }
+
+    /// The MCP status PATCH on Windows carries the error masked, not the path.
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_mcp_status_patch_carries_no_path() {
+        let _ctx = scenery_core::mask_context::MaskContext::set_for_test(win_ctx());
         let dir = tempfile::tempdir().unwrap();
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
         let state = Arc::new(AppState::bootstrap_in(root).unwrap());
@@ -5880,14 +5887,20 @@ mod status_body_tests {
             .mock("PATCH", format!("/api/mcp-installations/{id}").as_str())
             .match_body(mockito::Matcher::Json(serde_json::json!({
                 "state": "failed",
-                "error_message": WINDOWS_INSTALL_ERROR_TEXT,
+                "error_message": "failed to write ~/.claude.json: access denied",
             })))
             .with_status(200)
             .expect(1)
             .create_async()
             .await;
-        report_mcp_installation_status_for_test(id, "failed", Some(ERR), &server.url(), &state)
-            .await;
+        report_mcp_installation_status_for_test(
+            id,
+            "failed",
+            Some(r"failed to write C:\Users\Alice Smith\.claude.json: access denied"),
+            &server.url(),
+            &state,
+        )
+        .await;
         m.assert_async().await;
     }
 }

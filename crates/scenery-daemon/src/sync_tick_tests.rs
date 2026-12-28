@@ -551,8 +551,6 @@ fn gap05_no_upload_when_no_ratings() {
 /// We inject a config file by writing a fake `~/.claude.json`-shaped file to a
 /// temp path and temporarily redirecting `HOME` so `dirs::home_dir()` returns
 /// that path.
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[test]
 fn gap06_unmanaged_server_buffered_as_audit_event() {
     let root = temp_root("gap06-unmanaged");
@@ -647,8 +645,6 @@ fn gap06_unmanaged_server_buffered_as_audit_event() {
 
 /// When all MCP servers in an AI client config are managed (i.e. only
 /// `scenery`), no `unmanaged_server_detected` events are buffered.
-// Windows: the unmanaged-server scan is held until path masking (Task 12), so the zero-events assertion would pass without running it.
-#[cfg(unix)]
 #[test]
 fn gap06_no_events_when_all_servers_managed() {
     let root = temp_root("gap06-managed");
@@ -721,8 +717,6 @@ fn gap06_no_events_when_all_servers_managed() {
 /// The daemon's shared `RegistryClient` only gets a Bearer token on a sync
 /// tick. A restart before the first tick (or after a token rotation) must
 /// still upload authenticated on the final flush, not 401 and WARN.
-// Windows: the audit flush as a whole is held until path masking (Task 12).
-#[cfg(unix)]
 #[test]
 fn final_audit_flush_reloads_stored_credentials() {
     let root = temp_root("final-flush");

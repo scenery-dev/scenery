@@ -2939,7 +2939,6 @@ where
     }
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(Ok(n))) => info!(uploaded = n, "final audit flush on shutdown complete"),
-        Ok(Ok(Err(e))) if scenery_core::audit::note_if_upload_held(&e) => {}
         Ok(Ok(Err(e))) if is_network_failure(&e) => info!(
             error = format!("{e:#}"),
             "final audit flush on shutdown could not reach the registry; pending events stay in the local store and retry on next start"
@@ -3150,7 +3149,6 @@ pub fn run_sync_tick(
     match audit.flush(&state_view) {
         Ok(n) if n > 0 => info!(count = n, "sync: audit flush uploaded events"),
         Ok(_) => {}
-        Err(e) if scenery_core::audit::note_if_upload_held(&e) => {}
         Err(e) => {
             // `%e` (Display) only prints the outermost `.context(...)` message
             // ("failed to upload audit batch to registry") — it drops the HTTP
@@ -3389,17 +3387,13 @@ fn flush_ratings_and_scan(
 /// stream to detect shadow MCP installations that bypass governance, and an
 /// unchanged machine must not re-send the same events every tick.
 ///
-/// Windows: held until path masking (Task 12). The scan only reads client
-/// configs, but each event carries the config path, so nothing is read,
-/// buffered or recorded as reported, and no row is kept with a path masked
-/// before Windows masking is done.
+/// Windows: the scan only reads client configs; each event's config path is
+/// masked here and the audit batch is masked and guarded again when it is
+/// sent, like every other upload.
 fn scan_unmanaged_servers(state: &AppState) {
     use scenery_core::audit::AuditEvent;
     use scenery_mcp::setup::detect_unmanaged_servers;
 
-    if scenery_core::platform::require_path_masking_ready("unmanaged MCP server scan").is_err() {
-        return;
-    }
     let unmanaged = match rusqlite::Connection::open(&state.db_path) {
         Ok(conn) => {
             let marked = |config: &std::path::Path, key: &str| {

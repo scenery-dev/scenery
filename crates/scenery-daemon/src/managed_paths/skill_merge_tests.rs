@@ -267,8 +267,6 @@ fn the_skill_merge_event_parses_and_unsafe_ids_are_dropped() {
 
 // ── merge flow against a mock registry ───────────────────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn merge_writes_conflicts_aside_continue_refuses_then_uploads_and_apply_swaps_with_a_backup()
 {
@@ -443,8 +441,6 @@ async fn mock_clean_preview(f: &mut Fx) {
         .await;
 }
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn continue_apply_refuses_when_the_branch_moved_since_the_merge_was_computed() {
     let mut f = Fx::new().await;
@@ -653,8 +649,6 @@ async fn a_merge_event_for_another_device_or_a_skill_without_a_branch_is_ignored
 
 // ── share ────────────────────────────────────────────────────────────────────
 
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
-#[cfg(unix)]
 #[tokio::test]
 async fn share_uploads_unsynced_edits_then_submits_and_maps_needs_rebase() {
     let mut f = Fx::new().await;

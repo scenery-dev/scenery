@@ -283,6 +283,20 @@ impl Drop for RunMarkerGuard {
     }
 }
 
+/// The record as it is sent. Windows: its text is redacted again with the
+/// current rules, because a record queued by an earlier build was redacted
+/// with older ones (`redact` leaves its own output as it is). macOS and
+/// Linux: the record as it was written, byte for byte.
+fn for_upload(rec: &CrashRecord) -> CrashRecord {
+    let mut out = rec.clone();
+    if cfg!(windows) {
+        out.message = rec.message.as_deref().map(|m| clean(m, MAX_MESSAGE));
+        out.location = rec.location.as_deref().map(|l| clean(l, MAX_LOCATION));
+        out.backtrace = rec.backtrace.as_deref().map(|b| clean(b, MAX_BACKTRACE));
+    }
+    out
+}
+
 /// Upload pending records and delete the accepted ones. Returns how many were
 /// sent. Errors (network, 401/403/404/429/5xx) leave every record on disk.
 pub fn upload_pending(
@@ -295,7 +309,8 @@ pub fn upload_pending(
     }
     let mut sent = 0;
     for batch in pending.chunks(UPLOAD_BATCH) {
-        registry.upload_crash_reports(batch)?;
+        let masked: Vec<CrashRecord> = batch.iter().map(for_upload).collect();
+        registry.upload_crash_reports(&masked)?;
         let ids: Vec<String> = batch.iter().map(|r| r.report_id.clone()).collect();
         delete_records(root, &ids);
         sent += batch.len();
