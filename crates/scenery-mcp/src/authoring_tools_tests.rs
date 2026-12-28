@@ -247,8 +247,8 @@ fn check_offline_reports_the_layout_and_that_the_scan_needs_sign_in() {
     assert_eq!(v["scan"]["available"], false);
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn check_previews_the_scan_and_stores_nothing() {
     let env = Env::new();
@@ -306,8 +306,8 @@ fn the_builtin_skill_is_never_checked_or_shared() {
 
 // ── share ──
 
-// Windows: only the share tests use it; they are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 fn ok_preview(server: &mut Server) -> mockito::Mock {
     server
         .mock("POST", "/runner/skills/preview-scan")
@@ -316,8 +316,8 @@ fn ok_preview(server: &mut Server) -> mockito::Mock {
         .create()
 }
 
-// Windows: only the share tests use it; they are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 fn ok_upload(server: &mut Server) -> mockito::Mock {
     server
         .mock("POST", "/runner/skills/register")
@@ -326,14 +326,14 @@ fn ok_upload(server: &mut Server) -> mockito::Mock {
         .create()
 }
 
-// Windows: only the share tests use it; they are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 fn publish_path() -> &'static str {
     "/portal/custom-tools/skill/11111111-1111-4111-8111-111111111111/publish"
 }
 
-// Windows: only the share tests use it; they are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 fn step_one(env: &Env, url: &str, extra: serde_json::Value) -> serde_json::Value {
     let mut args = serde_json::json!({"name": "notes"});
     if let (Some(a), Some(e)) = (args.as_object_mut(), extra.as_object()) {
@@ -347,8 +347,8 @@ fn step_one(env: &Env, url: &str, extra: serde_json::Value) -> serde_json::Value
     ))
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn share_is_two_steps_and_the_token_is_single_use() {
     let env = Env::new();
@@ -398,8 +398,8 @@ fn share_is_two_steps_and_the_token_is_single_use() {
     }
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn a_changed_tree_or_a_different_name_refuses_the_token_and_spends_it() {
     let env = Env::new();
@@ -458,8 +458,8 @@ fn a_changed_tree_or_a_different_name_refuses_the_token_and_spends_it() {
     publish.assert();
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn a_token_cannot_be_used_for_another_skill() {
     let env = Env::new();
@@ -483,8 +483,8 @@ fn a_token_cannot_be_used_for_another_skill() {
     assert_eq!(json(&r)["status"], "confirmation_refused");
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn name_clash_is_reported_with_suggestions_and_mints_no_token() {
     let env = Env::new();
@@ -502,8 +502,8 @@ fn name_clash_is_reported_with_suggestions_and_mints_no_token() {
     assert!(v.get("confirm_token").is_none());
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn a_branch_of_a_catalog_skill_gets_the_coming_soon_block() {
     let env = Env::new();
@@ -536,8 +536,8 @@ fn a_branch_of_a_catalog_skill_gets_the_coming_soon_block() {
         .contains("coming soon"));
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn a_publish_time_name_clash_asks_for_another_name() {
     let env = Env::new();
@@ -564,8 +564,8 @@ fn a_publish_time_name_clash_asks_for_another_name() {
     assert_eq!(json(&r)["status"], "name_clash");
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn it_review_is_surfaced_in_the_preview_and_the_result() {
     let env = Env::new();
@@ -595,8 +595,8 @@ fn it_review_is_surfaced_in_the_preview_and_the_result() {
     assert_eq!(json(&r)["status"], "pending_review");
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn share_needs_secrets_clean_a_registered_skill_a_login_and_a_passing_scan() {
     let env = Env::new();
@@ -663,8 +663,8 @@ fn share_needs_secrets_clean_a_registered_skill_a_login_and_a_passing_scan() {
     upload.assert();
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn an_old_runner_refusal_says_to_upgrade() {
     let env = Env::new();
@@ -687,8 +687,8 @@ fn an_old_runner_refusal_says_to_upgrade() {
     assert_eq!(json(&r)["reason"], "runner_upgrade_required");
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
-#[cfg(unix)]
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(not(windows))]
 #[test]
 fn a_successful_upload_moves_the_recorded_tree_hash_forward() {
     let env = Env::new();
@@ -710,6 +710,7 @@ fn a_successful_upload_moves_the_recorded_tree_hash_forward() {
     assert_eq!(hash.unwrap(), authoring::check_tree(&dir).tree_hash);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_path_check_helper_compares_whole_names_exactly_on_unix() {
     let root = Path::new("/home/robin/.agents/skills");
@@ -811,4 +812,21 @@ fn share_refuses_local_managed_folder() {
         );
     }
     none.assert();
+}
+
+#[cfg(windows)]
+#[test]
+fn authoring_path_check_accepts_a_differently_cased_home() {
+    let canon = Path::new(r"c:\users\robin\.agents\skills\x");
+    let root = Path::new(r"C:\Users\Robin\.agents\skills");
+    assert_eq!(
+        name_directly_under(canon, root),
+        Some(std::ffi::OsStr::new("x"))
+    );
+    // Still whole components, and still directly under the root.
+    let sibling = Path::new(r"C:\Users\Robin2\.agents\skills\x");
+    assert_eq!(name_directly_under(sibling, root), None);
+    let deeper = Path::new(r"C:\Users\Robin\.agents\skills\x\y");
+    assert_eq!(name_directly_under(deeper, root), None);
+    assert_eq!(name_directly_under(root, root), None);
 }

@@ -799,19 +799,14 @@ fn annotate_with_upgrade(
     result
 }
 
-/// Built-in tools whose work lands in AI-client folders or configs, or
-/// writes a folder at a caller-chosen path (the working directory when none
-/// is given).
-const CLIENT_FILE_TOOLS: [&str; 9] = [
-    "scenery_author",
-    "scenery_author_confirm",
-    "scenery_install",
+/// Built-in tools that edit an AI client's config file or a plugin folder.
+/// Windows holds them until the Clients plan; the skill and authoring tools
+/// only write in a skills root or Scenery's own data folder and run.
+const CLIENT_CONFIG_TOOLS: [&str; 4] = [
     "scenery_mcp_install",
     "scenery_mcp_uninstall",
     "scenery_plugin_export",
     "scenery_plugin_import",
-    "scenery_uninstall",
-    "scenery_update",
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -858,11 +853,11 @@ fn handle_tool_call_inner(
     // tool_called audit block after this match.
     let mut skill_run_model_source: Option<String> = None;
 
-    // Windows: tools that install, update or remove skills, MCP entries or
-    // plugins in AI-client folders are held (Files and Clients plans).
-    if CLIENT_FILE_TOOLS.contains(&name) {
+    // Windows: tools that edit a client config or write a plugin folder are
+    // held (Clients plan); nothing is written and nothing is recorded.
+    if CLIENT_CONFIG_TOOLS.contains(&name) {
         if let Err(e) =
-            scenery_core::platform::require_client_files_ready("install and remove MCP tools")
+            scenery_core::platform::require_client_config_ready("client config MCP tools")
         {
             return ToolCallResult::error_result(e.to_string());
         }
@@ -4578,34 +4573,57 @@ mod tests {
         let _ = fs::remove_dir_all(&plugin);
     }
 
+    /// Windows: the skill tools run (they answer their own argument error
+    /// for an empty call, never the hold) and the MCP install tools stay
+    /// held with the not-ready text.
     #[cfg(windows)]
     #[test]
-    fn author_tool_is_held_on_windows_in_every_mode_and_writes_nothing() {
-        for mode in ["skip_metadata", "accept_suggestions", "interactive"] {
-            assert_held_and_writes_nothing(
-                "scenery_author",
-                "author-held",
-                serde_json::json!({
-                    "name": "held-author",
-                    "system_prompt": "Do the thing.",
-                    "mode": mode,
-                }),
+    fn skill_tools_run_and_mcp_tools_stay_held() {
+        let root = temp_root("skill-tools-run");
+        let state = AppState::bootstrap_in(root.join("state")).unwrap();
+        let policy = scenery_core::policy::MockPolicyClient::new();
+        let call = |name: &str, args: serde_json::Value| {
+            handle_tool_call(
+                name,
+                &args,
+                &state,
+                &policy,
+                None,
+                &None,
+                &empty_cache(),
+                None,
+                None,
+            )
+        };
+        for name in [
+            "scenery_install",
+            "scenery_uninstall",
+            "scenery_update",
+            "scenery_author",
+            "scenery_author_confirm",
+        ] {
+            let r = call(name, serde_json::json!({}));
+            assert_eq!(r.is_error, Some(true), "{name}");
+            assert!(
+                !r.content[0]
+                    .text
+                    .contains(scenery_core::platform::WINDOWS_NOT_READY),
+                "{name} is held: {}",
+                r.content[0].text
             );
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn author_confirm_tool_is_held_on_windows_and_writes_nothing() {
-        assert_held_and_writes_nothing(
-            "scenery_author_confirm",
-            "author-confirm-held",
-            serde_json::json!({
-                "skill_id": "held-confirm",
-                "system_prompt": "Do the thing.",
-                "publisher_id": "acme",
-            }),
-        );
+        for name in ["scenery_mcp_install", "scenery_mcp_uninstall"] {
+            let r = call(name, serde_json::json!({}));
+            assert_eq!(r.is_error, Some(true), "{name}");
+            assert!(
+                r.content[0]
+                    .text
+                    .contains(scenery_core::platform::WINDOWS_NOT_READY),
+                "{name}: {}",
+                r.content[0].text
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Windows: the plugin import tool writes a folder at a caller-chosen

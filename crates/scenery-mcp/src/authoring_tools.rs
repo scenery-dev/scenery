@@ -152,11 +152,6 @@ pub fn handle(
     state: &AppState,
     registry_url: &Option<String>,
 ) -> ToolCallResult {
-    // Windows: each of these reads or writes a skill folder in a client's
-    // skills folder and uploads what it finds (Files and Clients plans).
-    if let Err(e) = scenery_core::platform::require_client_files_ready("authoring MCP tools") {
-        return ToolCallResult::error_result(e.to_string());
-    }
     match name {
         "scenery_create_skill" => handle_create(args, state, registry_url),
         "scenery_check_skill" => handle_check(args, state, registry_url),
@@ -885,59 +880,6 @@ fn note_uploaded(state: &AppState, dir: &Path, tree_hash: &str) {
     }
 }
 
-// Windows: every authoring tool is held until the Files and Clients plans
-// (`windows_hold_tests` below checks the hold).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "authoring_tools_tests.rs"]
 mod tests;
-
-#[cfg(all(test, windows))]
-mod windows_hold_tests {
-    use super::*;
-
-    #[test]
-    fn every_authoring_tool_is_held_and_writes_nothing() {
-        let home = tempfile::tempdir().unwrap();
-        TEST_HOME.with(|t| *t.borrow_mut() = Some(home.path().to_path_buf()));
-        let root = camino::Utf8PathBuf::from_path_buf(home.path().join("state")).unwrap();
-        let state = AppState::bootstrap_in(root).unwrap();
-        let args = serde_json::json!({
-            "name": "held-skill",
-            "description": "Says hello when asked to greet.",
-            "instructions": "Greet the user.",
-            "path": home.path().join(".agents").join("skills").join("held-skill"),
-        });
-        for name in [
-            "scenery_create_skill",
-            "scenery_check_skill",
-            "scenery_share_skill",
-        ] {
-            let r = handle(name, &args, &state, &None);
-            assert_eq!(r.is_error, Some(true), "{name}");
-            assert_eq!(
-                r.content[0].text,
-                scenery_core::platform::WINDOWS_NOT_READY,
-                "{name}"
-            );
-        }
-        assert!(!home.path().join(".agents").exists());
-    }
-
-    // Pure helper only: the tool itself stays held (see above). Kept here
-    // rather than in `authoring_tools_tests.rs`, which compiles on Unix only.
-    #[test]
-    fn authoring_path_check_accepts_a_differently_cased_home() {
-        let canon = Path::new(r"c:\users\robin\.agents\skills\x");
-        let root = Path::new(r"C:\Users\Robin\.agents\skills");
-        assert_eq!(
-            name_directly_under(canon, root),
-            Some(std::ffi::OsStr::new("x"))
-        );
-        // Still whole components, and still directly under the root.
-        let sibling = Path::new(r"C:\Users\Robin2\.agents\skills\x");
-        assert_eq!(name_directly_under(sibling, root), None);
-        let deeper = Path::new(r"C:\Users\Robin\.agents\skills\x\y");
-        assert_eq!(name_directly_under(deeper, root), None);
-        assert_eq!(name_directly_under(root, root), None);
-    }
-}
