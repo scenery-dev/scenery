@@ -1488,7 +1488,7 @@ fn a_winner_that_changes_after_its_backup_is_changed_and_untouched() {
     assert!(stray_hidden(&env.home).is_empty());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn a_non_winner_that_changes_after_its_backup_is_moved_back_with_its_edit() {
@@ -1689,7 +1689,7 @@ fn edit_during_copy(from: &Path) {
     fs::write(from.join("notes.md"), "edited during the copy").unwrap();
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn a_source_edited_during_a_cross_device_copy_is_kept_and_changed() {

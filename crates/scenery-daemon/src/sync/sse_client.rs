@@ -1787,8 +1787,7 @@ async fn try_refresh_token(
 
 // ── Unit tests ────────────────────────────────────────────────────────────────
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "sse_client_tests.rs"]
 mod tests;
 

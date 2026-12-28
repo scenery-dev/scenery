@@ -53,13 +53,15 @@ fn json_strings_are_masked_deeply() {
     assert!(text.contains("~/.cursor/mcp.json"));
 }
 
-// Windows: masking a home path joined with '/' yields a mixed-separator path, so the '~/' form is not produced (Files plan).
-#[cfg(unix)]
 #[test]
 fn audit_batch_payloads_are_masked_before_upload() {
     use crate::registry::{mask_audit_batch, AuditEventPayload};
     let home = dirs::home_dir().unwrap();
-    let cfg = home.join(".cursor/mcp.json").to_string_lossy().to_string();
+    let cfg = home
+        .join(".cursor")
+        .join("mcp.json")
+        .to_string_lossy()
+        .to_string();
     let events = vec![AuditEventPayload {
         event_type: "unmanaged_server_detected".into(),
         payload: serde_json::json!({
@@ -203,7 +205,7 @@ fn unix_old_entry_points_are_byte_identical_to_the_recorded_outputs() {
     for row in table["paths"].as_array().unwrap() {
         let text = row["text"].as_str().unwrap();
         let home = row["home"].as_str().map(Path::new);
-        // Windows: a Windows host stores a home in Windows form, so a Unix home row reads by the Windows home rule (Files plan).
+        // Windows: a Windows host stores a home in Windows form, so a Unix home row reads by the Windows home rule (design section 7).
         if cfg!(windows) && home.is_some() {
             continue;
         }
@@ -216,7 +218,7 @@ fn unix_old_entry_points_are_byte_identical_to_the_recorded_outputs() {
     mask_json_in(&mut j, Some(Path::new("/Users/alice")));
     assert_eq!(j, table["json"]);
     // A Unix context with a user name never masks it as a word.
-    // Windows: a Windows host always masks the account name as a word in free text (Files plan).
+    // Windows: a Windows host always masks the account name as a word in free text (design section 7).
     #[cfg(unix)]
     {
         let mut j = json!({"error": "alice failed at /Users/alice/x", "nested": [{"message": "/home/bob/y"}], "name": "alice-notes"});
@@ -423,7 +425,7 @@ fn unix_shaped_text_matches_the_old_rules_property() {
             for j in joins {
                 for b in paths {
                     let text = format!("{l}{a}{j}{b}");
-                    // Windows: a Windows host stores a home in Windows form, so only the no-home rows apply there (Files plan).
+                    // Windows: a Windows host stores a home in Windows form, so only the no-home rows apply there (design section 7).
                     let homes: &[Option<&str>] = if cfg!(windows) {
                         &[None]
                     } else {

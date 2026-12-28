@@ -583,7 +583,7 @@ fn marketplace_plugin_item(home: &std::path::Path, mkt: &str, slug: &str) -> Mig
     }
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/known_marketplaces.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // HOME is process-global; serialised via ENV_MUTEX

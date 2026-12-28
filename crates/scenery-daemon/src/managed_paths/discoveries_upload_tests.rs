@@ -41,7 +41,7 @@ fn uploaded_discoveries_carry_no_local_user_name() {
 
 // ── Free-mode skills the hand-over never takes are reported as tracked ───────
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 mod tracked_free_mode {
     use super::*;

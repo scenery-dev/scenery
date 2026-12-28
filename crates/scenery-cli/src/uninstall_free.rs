@@ -542,7 +542,7 @@ fn print_outcome(done: &FreeModeRestore) {
     }
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(all(test, unix))]
 #[path = "uninstall_free_tests.rs"]
 mod tests;

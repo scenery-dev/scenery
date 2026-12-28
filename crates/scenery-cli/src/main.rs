@@ -6496,7 +6496,7 @@ mod wait_until_tests;
 #[path = "btpi_tests.rs"]
 mod btpi_tests;
 
-// Windows: separators and links differ on Windows (Files plan).
+// Windows: the only caller is the macOS package daemon and the test spells PATH with ':' and '/' (macOS only).
 #[cfg(all(test, unix))]
 mod path_local_bin_tests {
     use super::path_with_local_bin;

@@ -3287,7 +3287,7 @@ mod tests {
     /// mockito's `Matcher::Regex` inspects the raw multipart body; multipart
     /// encoding includes part names in ASCII Content-Disposition headers, so a
     /// plain substring regex match is reliable across boundary values.
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn compile_and_publish_sends_discovery_id_when_some() {
@@ -3342,7 +3342,7 @@ mod tests {
     /// absent from the request — the mock has no `match_body` for it, so
     /// if the field were present the Regex mock would still pass (this checks
     /// the `None` path completes without error and the basic form is correct).
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn compile_and_publish_omits_discovery_id_when_none() {
@@ -3400,7 +3400,7 @@ mod tests {
         }
     }
 
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn auto_manage_sends_every_field_with_user_bearer_and_parses_the_response() {
@@ -3482,7 +3482,7 @@ mod tests {
         }
     }
 
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn auto_manage_maps_protocol_refusals_and_fails_on_server_errors() {
@@ -3542,7 +3542,7 @@ mod tests {
         assert!(client.auto_manage(auto_manage_req(vec![])).is_err());
     }
 
-    // Windows: only the held upload tests use it; they are held until masking lands (Files plan).
+    // Windows: only the held upload tests use it, and they are held until path masking (Task 12).
     #[cfg(unix)]
     fn minimal_gz_bytes() -> Vec<u8> {
         use flate2::{write::GzEncoder, Compression};
@@ -3556,7 +3556,7 @@ mod tests {
 
     // ── Authoring with Scenery (register / preview-scan / share) ──────────────
 
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn register_sends_the_fields_with_the_user_bearer_and_parses_the_answer() {
@@ -3594,7 +3594,7 @@ mod tests {
         m.assert();
     }
 
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn authoring_refusals_carry_code_message_suggestions_and_files() {
@@ -3660,7 +3660,7 @@ mod tests {
         assert!(client.preview_scan(minimal_gz_bytes(), "x", None).is_err());
     }
 
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn preview_scan_parses_the_verdict_and_never_needs_a_catalog_name() {

@@ -576,7 +576,7 @@ pub(crate) async fn run_now(json: bool) -> Result<i32> {
     Ok(if report.started { 0 } else { 1 })
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: a Mac app command, not offered on Windows (tray design).
 #[cfg(all(test, unix))]
 #[path = "sync_attention_tests.rs"]
 mod sync_attention_tests;

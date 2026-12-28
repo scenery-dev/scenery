@@ -49,7 +49,7 @@ fn claude_fixture(home: &Path) {
     );
 }
 
-// Windows: fails on Windows: file-system behaviour (links, separators or permissions) differs (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[test]
 fn claude_installed_plugins_with_enabled_state() {
@@ -113,7 +113,7 @@ fn claude_missing_install_path_is_still_listed() {
     assert_eq!(g.check.status, CheckStatus::NotChecked);
 }
 
-// Windows: paths come out with backslash separators (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[test]
 fn codex_cache_plugins_with_enabled_state_and_openai_protected() {

@@ -127,7 +127,7 @@ fn held_upload_keeps_records_pending_on_windows() {
     mock.assert();
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(unix)]
 #[test]
 fn upload_deletes_on_success() {
@@ -167,7 +167,7 @@ fn upload_keeps_records_on_retryable_or_auth_failures() {
     }
 }
 
-// Windows: path-carrying uploads are held until masking lands (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(unix)]
 #[test]
 fn upload_drops_records_the_backend_rejects_as_invalid() {

@@ -503,7 +503,7 @@ fn refresh_after_upstream_change_shows_update_available() {
     assert_eq!(v["results"][0]["result"], "up_to_date");
 }
 
-// Windows: separators and links differ on Windows (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn remove_source_keeps_installed_skill() {
@@ -529,7 +529,7 @@ fn remove_source_keeps_installed_skill() {
     assert!(!e.home.join(".agents/skills/proofread").exists());
 }
 
-// Windows: separators and links differ on Windows (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn uninstall_then_reinstall() {
@@ -601,7 +601,7 @@ fn plan_json_has_plan_and_planned_result() {
     assert_eq!(plan["clients"][2]["summary"], "not_on_this_mac");
 }
 
-// Windows: separators and links differ on Windows (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn plan_json_shows_codex_parts_with_losses() {
@@ -663,7 +663,7 @@ fn config_plugin_fake() -> Fake {
     ])
 }
 
-// Windows: separators and links differ on Windows (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn plan_json_shows_mcp_and_hooks_per_client() {
@@ -1029,7 +1029,7 @@ fn install_on_installed_plugin_finishes_missing_clients() {
         .is_none());
 }
 
-// Windows: separators and links differ on Windows (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_after_plugin_and_skill_installs_leaves_nothing_of_scenery_behind() {

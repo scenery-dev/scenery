@@ -257,7 +257,7 @@ fn a_held_folder_that_goes_away_is_cleared_and_a_return_is_new() {
 }
 
 // Windows: a read-only folder does not stop a delete inside it there, so the
-// failed removal is made with Unix modes (Files plan).
+// failed removal is made with Unix modes (design section 4).
 #[cfg(unix)]
 #[test]
 fn a_copied_folder_only_retries_its_removal_over_three_ticks() {
@@ -436,7 +436,7 @@ fn a_copied_folder_whose_fingerprint_was_never_read_stays() {
     assert!(f.record().is_some());
 }
 
-// Windows: an unreadable folder is made with Unix modes (Files plan).
+// Windows: an unreadable folder is made with Unix modes (design section 4).
 #[cfg(unix)]
 #[test]
 fn a_copied_folder_that_cannot_be_read_later_stays_with_one_warning() {

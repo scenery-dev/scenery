@@ -2981,7 +2981,7 @@ pub(crate) fn write_managed_mcp_json(state: &AppState) -> Result<()> {
 // ── MCP PATCH callback ────────────────────────────────────────────────────────
 
 /// The error text a Windows device sends in place of the install error, which
-/// usually names a local path, until Windows paths are masked (Files plan).
+/// usually names a local path, until Windows paths are masked (Task 12).
 pub(crate) const WINDOWS_INSTALL_ERROR_TEXT: &str =
     "Install failed on this Windows device. Details are in the Scenery log on the device.";
 
@@ -5788,7 +5788,7 @@ mod backstop_tests;
 #[path = "mcp_reconciler_tests.rs"]
 mod mcp_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
 #[cfg(all(test, unix))]
 #[path = "plugin_reconciler_tests.rs"]
 mod plugin_tests;
@@ -5810,7 +5810,7 @@ mod revocation_scope_tests;
 #[path = "revoke_redelivery_tests.rs"]
 mod revoke_redelivery_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: writes ~/.claude.json, held until the Clients plan (Clients plan).
 #[cfg(all(test, unix))]
 #[path = "signed_mcp_tests.rs"]
 mod signed_mcp_tests;

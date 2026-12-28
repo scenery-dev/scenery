@@ -198,7 +198,7 @@ fn ids_name_only_scenery_plugins() {
     }
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 /// Offline Remove: the plugin and its MCP server leave every client, both
 /// deactivations are queued, and neither a stale `installed` snapshot nor a
@@ -255,7 +255,7 @@ fn remove_takes_the_plugin_and_its_server_out_and_queues_both() {
     ));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 /// Finding 2: a portal reinstall made while this device was offline (the
 /// snapshot's rows were re-desired after the removal) installs again, and
@@ -291,7 +291,7 @@ fn a_reinstall_made_while_offline_installs_and_drops_both_removals() {
     assert!(outbox::due(&fx.state).is_empty());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 /// Finding 5: an older backend never said which MCP servers belong to the
 /// plugin; Remove refuses rather than leave them running.
@@ -366,7 +366,7 @@ fn a_plugin_left_behind_is_torn_down_by_the_next_snapshot() {
     ));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[test]
 fn a_revoked_plugin_is_refused_and_nothing_changes() {
@@ -389,7 +389,7 @@ fn a_revoked_plugin_is_refused_and_nothing_changes() {
     assert!(queued(&fx.state).is_empty());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[test]
 fn a_plugin_scenery_did_not_install_is_refused() {
@@ -407,7 +407,7 @@ fn a_plugin_scenery_did_not_install_is_refused() {
     assert!(queued(&fx.state).is_empty());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 /// The plugin's MCP server is never removed on its own.
 #[test]
@@ -420,7 +420,7 @@ fn the_plugin_s_server_alone_is_refused() {
     assert!(queued(&fx.state).is_empty());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 /// Teams inventory: one plugin item with its parts; the server's own item and
 /// Claude Code's listing are folded into it. Blocked once IT revokes it.

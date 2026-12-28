@@ -645,7 +645,7 @@ fn a_crash_after_stashing_the_removed_record_loses_nothing() {
 
 use super::market_install_tests::{install as market_install, item_id, update_to};
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_deletes_unedited_market_skill() {
@@ -669,7 +669,7 @@ fn restore_deletes_unedited_market_skill() {
     assert_eq!(local_markers(&env), 0);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_sets_aside_edited_market_skill() {
@@ -691,7 +691,7 @@ fn restore_sets_aside_edited_market_skill() {
     assert!(rows(&env).is_empty());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_handles_a_turned_off_market_skill() {
@@ -708,7 +708,7 @@ fn restore_handles_a_turned_off_market_skill() {
     assert!(rows(&env).is_empty());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_drops_removed_market_rows_and_their_backups() {
@@ -728,7 +728,7 @@ fn restore_drops_removed_market_rows_and_their_backups() {
     assert!(!env.agents("x").exists());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_mixes_market_and_managed_skills() {
@@ -746,7 +746,7 @@ fn restore_mixes_market_and_managed_skills() {
     assert!(rows(&env).is_empty());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_after_an_update_crash_leaves_no_edited_copy() {
@@ -764,7 +764,7 @@ fn restore_after_an_update_crash_leaves_no_edited_copy() {
 // A market skill's files that the dropping survey leaves out are still the
 // user's: they are never deleted by restore.
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_keeps_a_hidden_file_the_user_added_to_a_market_skill() {
@@ -781,7 +781,7 @@ fn restore_keeps_a_hidden_file_the_user_added_to_a_market_skill() {
     assert!(!env.agents("x").exists());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_keeps_a_hidden_folder_the_user_added_to_a_market_skill() {
@@ -797,7 +797,7 @@ fn restore_keeps_a_hidden_folder_the_user_added_to_a_market_skill() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_keeps_the_edits_an_update_promised_to_keep() {
@@ -826,7 +826,7 @@ fn restore_keeps_the_edits_an_update_promised_to_keep() {
     assert!(!Path::new(&backups[0]).exists());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_keeps_the_edits_an_uninstall_promised_to_keep() {
@@ -854,7 +854,7 @@ fn restore_purges_backups_that_hold_nothing_of_the_users() {
     assert!(rep.set_aside.is_empty(), "{rep:?}");
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn restore_removes_the_skill_folders_an_install_created() {
@@ -1341,7 +1341,7 @@ mod plugins {
         assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
     }
 
-    // Windows: paths come out with backslash separators (Files plan).
+    // Windows: free local mode is not offered on Windows (design non-goal).
     #[cfg(unix)]
     #[test]
     fn restore_moves_kept_scratch_folders_and_removes_the_scratch_folder() {

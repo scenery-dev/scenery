@@ -3389,7 +3389,7 @@ fn flush_ratings_and_scan(
 /// stream to detect shadow MCP installations that bypass governance, and an
 /// unchanged machine must not re-send the same events every tick.
 ///
-/// Windows: held until path masking (Files plan). The scan only reads client
+/// Windows: held until path masking (Task 12). The scan only reads client
 /// configs, but each event carries the config path, so nothing is read,
 /// buffered or recorded as reported, and no row is kept with a path masked
 /// before Windows masking is done.
@@ -3862,8 +3862,7 @@ pub(crate) mod test_support;
 #[path = "refresh_loop_tests.rs"]
 mod refresh_loop_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "sync_tick_tests.rs"]
 mod sync_tick_tests;
 

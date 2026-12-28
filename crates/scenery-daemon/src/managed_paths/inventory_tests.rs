@@ -64,6 +64,22 @@ fn restore(key: &str, prev: &Option<std::ffi::OsString>) {
     }
 }
 
+/// The data folder was not made by the collection. On Windows the test home
+/// makes the (empty) data folder itself, so the folder must hold nothing.
+fn assert_nothing_created(root: &Path) {
+    if cfg!(windows) {
+        let entries = fs::read_dir(root).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(
+            entries,
+            0,
+            "{} holds files the collection made",
+            root.display()
+        );
+    } else {
+        assert!(!root.exists(), "{} was created", root.display());
+    }
+}
+
 fn skill(root: &Path, slug: &str, body: &str) -> PathBuf {
     let d = root.join(slug);
     fs::create_dir_all(&d).unwrap();
@@ -104,8 +120,6 @@ fn lists_skills_by_client_and_dedupes_links() {
     assert_eq!(inv.scanned_at, "1970-01-01T00:00:00Z");
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn other_roots_are_named_after_their_dot_directory() {
     let fx = Fixture::new();
@@ -116,8 +130,6 @@ fn other_roots_are_named_after_their_dot_directory() {
     assert_eq!(ids(&inv), vec!["skill:foo:f", "skill:pi:p"]);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn skill_with_curl_pipe_sh_has_critical_finding() {
     let fx = Fixture::new();
@@ -135,8 +147,6 @@ fn skill_with_curl_pipe_sh_has_critical_finding() {
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn content_hash_is_stable_and_changes_with_content() {
     let fx = Fixture::new();
@@ -183,8 +193,6 @@ fn state_db_with_managed(fx: &Fixture, dir: &Path) -> PathBuf {
     db
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn managed_skill_is_listed_as_managed() {
     let fx = Fixture::new();
@@ -204,8 +212,6 @@ fn managed_skill_is_listed_as_managed() {
     assert_eq!(state("other"), "unmanaged");
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn locked_or_unreadable_state_db_falls_back_to_unmanaged() {
     let fx = Fixture::new();
@@ -232,8 +238,6 @@ fn mcp_items_are_paid_only_and_carry_no_args() {
     assert!(!json.contains("env-secret"));
 }
 
-// Windows: paths come out with backslash separators (Files plan).
-#[cfg(unix)]
 #[test]
 fn paths_are_home_masked_and_no_identity_fields() {
     let fx = Fixture::new();
@@ -246,8 +250,6 @@ fn paths_are_home_masked_and_no_identity_fields() {
     assert!(json.contains("~/.agents/skills/a"));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn collect_never_creates_state_db() {
     let fx = Fixture::new();
@@ -256,7 +258,7 @@ fn collect_never_creates_state_db() {
     let _ = fx.collect(None);
     let root = scenery_core::state::AppState::resolve_root_dir().unwrap();
     assert!(root.starts_with(&fx.home), "{root}");
-    assert!(!root.as_std_path().exists(), "{root} was created");
+    assert_nothing_created(root.as_std_path());
 }
 
 #[test]
@@ -292,8 +294,6 @@ fn listing(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
     v
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn locked_state_db_falls_back_to_unmanaged() {
     let fx = Fixture::new();
@@ -308,8 +308,6 @@ fn locked_state_db_falls_back_to_unmanaged() {
     assert_eq!(inv.items[0].state, "unmanaged");
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn incompatible_schema_state_db_falls_back_to_unmanaged() {
     for ddl in [
@@ -329,8 +327,6 @@ fn incompatible_schema_state_db_falls_back_to_unmanaged() {
     }
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn state_db_directory_is_untouched() {
     let fx = Fixture::new();
@@ -371,8 +367,6 @@ fn validate(slug: &str) -> bool {
     scenery_core::safe_path::validate_single_component("skill name", slug).is_ok()
 }
 
-// Windows: paths come out with backslash separators (Files plan).
-#[cfg(unix)]
 #[test]
 fn disabled_skill_is_listed_as_disabled() {
     let fx = Fixture::new();
@@ -402,8 +396,6 @@ fn disabled_skill_is_listed_as_disabled() {
     assert!(!ids(&inv).contains(&"skill:shared:r"));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_bad_disabled_row_or_missing_table_lists_nothing_and_never_fails() {
     let fx = Fixture::new();
@@ -479,8 +471,6 @@ fn dangling_and_looping_skill_links_are_skipped() {
     assert_eq!(ids(&inv), vec!["skill:claude-code:real"]);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn marker_file_without_a_db_row_does_not_hide_a_skill() {
     let fx = Fixture::new();
@@ -651,7 +641,7 @@ fn plugin_state_is_unchanged_without_a_state_db_and_nothing_is_created() {
         .filter(|i| i.kind == "plugin")
         .all(|i| i.state == "unmanaged"));
     let root = scenery_core::state::AppState::resolve_root_dir().unwrap();
-    assert!(!root.as_std_path().exists(), "{root} was created");
+    assert_nothing_created(root.as_std_path());
 }
 
 // ── Marketplace plugins ──────────────────────────────────────────────────────
@@ -774,8 +764,6 @@ mod market_plugins {
             .unwrap_or_else(|| panic!("no item {id}: {v}"))
     }
 
-    // Windows: paths come out with backslash separators (Files plan).
-    #[cfg(unix)]
     #[test]
     fn market_plugin_is_one_item_with_clients() {
         let w = World::new();
@@ -879,8 +867,6 @@ mod market_plugins {
         );
     }
 
-    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-    #[cfg(unix)]
     #[test]
     fn part_skills_are_folded_into_the_plugin() {
         let w = World::new();
@@ -986,8 +972,6 @@ mod market_plugins {
         by_id(&json(&w.inv()), ID).clone()
     }
 
-    // Windows: paths come out with backslash separators (Files plan).
-    #[cfg(unix)]
     #[test]
     fn a_tampered_part_skill_of_a_native_plugin_is_reported() {
         let w = World::new();
@@ -1136,8 +1120,6 @@ mod market_plugins {
             .collect()
     }
 
-    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-    #[cfg(unix)]
     #[test]
     fn codex_command_skills_are_folded_into_the_plugin() {
         let w = World::new();
@@ -1180,8 +1162,6 @@ mod market_plugins {
             .any(|c| c["client"] == "codex"));
     }
 
-    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-    #[cfg(unix)]
     #[test]
     fn cursor_and_gemini_files_are_never_separate_items() {
         let w = World::new();
@@ -1245,8 +1225,6 @@ mod market_plugins {
         assert_eq!(by_id(&v, ID)["state"], "disabled");
     }
 
-    // Windows: paths come out with backslash separators (Files plan).
-    #[cfg(unix)]
     #[test]
     fn parts_files_count_in_plugin_hash_and_check() {
         let w = World::new();
@@ -1398,8 +1376,6 @@ mod market_plugins {
         assert_eq!(item_of(&w)["content_hash"], base);
     }
 
-    // Windows: paths come out with backslash separators (Files plan).
-    #[cfg(unix)]
     #[test]
     fn a_finding_in_a_translated_file_is_counted_once_not_for_the_store_too() {
         let w = World::new();
@@ -1550,7 +1526,7 @@ mod market_plugins {
         assert_ne!(it["content_hash"], h0, "{it}");
     }
 
-    // Windows: paths come out with backslash separators (Files plan).
+    // Windows: an edited ~/.codex/hooks.json entry reads as not checked, held until the Clients plan (Clients plan).
     #[cfg(unix)]
     #[test]
     fn a_flagged_hook_command_is_checked_with_its_event_label() {
@@ -1692,7 +1668,7 @@ mod market_plugins {
         assert!(r[0].findings.is_empty(), "{:?}", r[0]);
         assert!(!r[1].findings.is_empty(), "{:?}", r[1]);
     }
-    // Windows: paths come out with backslash separators (Files plan).
+    // Windows: the shown path is `~/.cursor\mcp.json`: local::paths::tilde writes the rest of a path with the local separator (free local mode is not offered on Windows, design non-goal).
     #[cfg(unix)]
     #[test]
     fn skipped_parts_carry_the_plans_note_key_and_path() {
@@ -1752,8 +1728,6 @@ mod teams_sync {
         collect_with_sync(&fx.home, db, OffsetDateTime::UNIX_EPOCH, true).unwrap()
     }
 
-    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-    #[cfg(unix)]
     #[test]
     fn full_runner_items_carry_sync() {
         let fx = Fixture::new();
@@ -1808,8 +1782,6 @@ mod teams_sync {
         drop(holder);
     }
 
-    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-    #[cfg(unix)]
     #[test]
     fn a_read_failing_after_the_precheck_makes_every_item_unavailable() {
         let fx = Fixture::new();
@@ -1877,8 +1849,6 @@ fn governed_mcp_world(fx: &Fixture) -> PathBuf {
     db
 }
 
-// Windows: paths come out with backslash separators (Files plan).
-#[cfg(unix)]
 #[test]
 fn teams_inventory_lists_mcp_servers_installed_for_this_device() {
     let fx = Fixture::new();

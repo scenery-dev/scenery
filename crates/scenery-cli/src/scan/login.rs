@@ -197,7 +197,7 @@ pub async fn sign_out(base: &str, session: &LoginSession) {
     eprintln!("warning: could not sign out the scan session: {err}");
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: the runnerless scan is not offered on Windows (design non-goal).
 #[cfg(all(test, unix))]
 #[path = "login_tests.rs"]
 mod login_tests;

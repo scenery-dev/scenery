@@ -420,7 +420,7 @@ mod tests {
         let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn sqlite_buffer_flush_deletes_rows_on_success() {
@@ -500,7 +500,7 @@ mod tests {
     /// message (which is all plain `%e` / `Display` would show). This test
     /// asserts the error produced by `flush()` still carries that detail
     /// through the full `anyhow` chain when formatted with `{:#}`.
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn sqlite_buffer_flush_error_chain_includes_http_status_and_body() {
@@ -558,7 +558,7 @@ mod tests {
         let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 
-    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    // Windows: sends a path-carrying upload, held until path masking (Task 12).
     #[cfg(unix)]
     #[test]
     fn sqlite_buffer_survives_daemon_restart() {

@@ -309,7 +309,7 @@ pub async fn post_body(
     }
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: the runnerless scan is not offered on Windows (design non-goal).
 #[cfg(all(test, unix))]
 #[path = "upload_tests.rs"]
 mod upload_tests;

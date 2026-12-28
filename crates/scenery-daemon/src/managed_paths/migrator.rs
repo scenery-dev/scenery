@@ -585,7 +585,7 @@ fn buffer_audit_event(
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/known_marketplaces.json, held until the Clients plan (Clients plan).
 #[cfg(all(test, unix))]
 #[path = "migrator_tests.rs"]
 mod migrator_tests;

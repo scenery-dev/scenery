@@ -290,7 +290,6 @@ pub(crate) fn mock_plugin_content(server: &mut mockito::ServerGuard) -> mockito:
 }
 
 /// A signed `org_policy.v1` envelope (JSON string) for the given flags.
-#[cfg(unix)]
 pub(crate) fn sign_org_policy(
     registry_url: &str,
     managed_paths_mode: &str,

@@ -2107,7 +2107,7 @@ fn migrate_stale_vscode_settings_entry(home: &std::path::Path) -> bool {
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: writes ~/.claude.json and ~/.claude/settings.json, held until the Clients plan (Clients plan).
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

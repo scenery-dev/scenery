@@ -609,7 +609,7 @@ fn change_proof_skill(f: &Fx, body: &str) {
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn update_same_version_new_content_swaps_cache() {
@@ -1000,7 +1000,7 @@ fn failed_update_leaves_no_orphan_part_skills() {
     assert_eq!(f.backups_left(), 0);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn update_same_version_sets_aside_edited_cache() {
@@ -1025,7 +1025,7 @@ fn update_same_version_sets_aside_edited_cache() {
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn update_new_version_sets_aside_edited_cache() {
@@ -1294,7 +1294,7 @@ fn an_edited_cache_survives_a_crash_and_recovery() {
     }
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn an_old_cache_that_cannot_be_set_aside_is_kept_and_reported() {
@@ -1370,7 +1370,7 @@ fn hooks_with_fail(step: u8) -> PluginHooks {
     h
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn failed_update_after_the_cache_was_set_aside_names_the_kept_copy() {
@@ -2967,7 +2967,7 @@ fn another_clients_id_for_a_plugin_folder_says_the_name_is_in_use() {
     assert!(!r.message.contains("part of"), "{}", r.message);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn a_users_turned_off_skill_keeps_its_name_against_a_plugin_command() {
@@ -3193,7 +3193,7 @@ fn two_plugins_sharing_client_folders_remove_in_either_order() {
     }
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn recovery_reports_what_it_set_aside_and_restore_lists_it() {
@@ -3338,7 +3338,7 @@ fn an_interrupted_plugin_is_routed_and_its_claude_copy_is_not_listed() {
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn turn_on_leaves_out_a_file_whose_place_the_user_took_and_says_so() {
@@ -3418,7 +3418,7 @@ fn a_second_enable_puts_a_parked_file_back_once_its_place_is_free() {
     assert!(rec.clients.iter().all(|c| c.parked.is_empty()));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn local_verbs_on_an_interrupted_install_say_it_was_undone() {
@@ -3642,7 +3642,7 @@ fn uninstall_after_a_partial_failure_does_not_touch_a_file_made_at_a_removed_cli
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn an_edited_store_is_set_aside_by_uninstall_and_reported() {
@@ -3718,7 +3718,7 @@ fn pending_with_a_set_aside_edit_and_a_failing_recovery(f: &Fx) {
     fs::write(agent_toml(f), "# my own edit\n").unwrap();
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn install_and_update_name_what_recovery_set_aside_when_it_then_fails() {
@@ -3823,7 +3823,7 @@ fn only_parts(t: BTreeMap<String, String>) -> BTreeMap<String, String> {
     parts_view(t)
 }
 
-// Windows: paths come out with backslash separators (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn install_writes_mcp_entries_and_codex_hooks() {
@@ -4268,7 +4268,7 @@ fn a_failed_finish_install_of_config_leaves_the_client_as_it_was() {
     assert!(market_plugin_installs(&f.conn())[0].record.adding.is_none());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn toml_removal_that_cannot_be_verified_keeps_the_record() {
@@ -4679,7 +4679,7 @@ fn live_states(f: &Fx) -> Vec<(String, PartState)> {
         .collect()
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn an_unwritten_edit_does_not_hide_a_users_differing_entry() {
@@ -4802,7 +4802,7 @@ fn two_groups_edited(f: &Fx) {
         .contains("--mine"));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn f1_uninstall_with_an_edited_later_hook_group_works() {
@@ -4814,7 +4814,7 @@ fn f1_uninstall_with_an_edited_later_hook_group_works() {
     assert!(f.market_rows().is_empty());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn f1_turn_off_and_restore_with_an_edited_later_hook_group_work() {
@@ -4873,7 +4873,7 @@ fn cursor_hook_plugin(f: &Fx) {
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn f7_turn_off_and_on_recreates_a_cursor_hooks_file_with_its_version() {
@@ -4968,7 +4968,7 @@ fn aside_files(f: &Fx) -> Vec<String> {
     out
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn r1_both_hook_groups_edited_uninstall_finishes() {
@@ -4984,7 +4984,7 @@ fn r1_both_hook_groups_edited_uninstall_finishes() {
     assert!(f.market_rows().is_empty());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn r1_both_hook_groups_edited_turn_off_and_restore_finish() {
@@ -5008,7 +5008,7 @@ fn r1_both_hook_groups_edited_turn_off_and_restore_finish() {
     assert!(f.market_rows().is_empty());
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn r1_restore_with_both_groups_edited_finishes() {
@@ -5027,7 +5027,7 @@ fn r1_restore_with_both_groups_edited_finishes() {
     assert_eq!(aside_files(&f).len(), 2);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn r1_one_group_deleted_one_edited_sets_the_edited_one_aside() {
@@ -5049,7 +5049,7 @@ fn r1_one_group_deleted_one_edited_sets_the_edited_one_aside() {
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(unix)]
 #[test]
 fn r1_more_candidates_than_edits_leaves_them_alone_and_finishes() {

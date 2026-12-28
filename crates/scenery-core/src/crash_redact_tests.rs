@@ -11,8 +11,6 @@ fn r(s: &str) -> String {
     redact(s, &ctx)
 }
 
-// Windows: a Windows host always uses the Windows rules, which write a masked path with '/' (Files plan).
-#[cfg(unix)]
 #[test]
 fn home_and_other_users_paths_collapse() {
     let out = r("a /Users/alice/x.rs b /Users/bob/y.rs c /home/carol/z d C:\\Users\\dave\\w.rs");
@@ -20,7 +18,9 @@ fn home_and_other_users_paths_collapse() {
         assert!(!out.contains(name), "{out}");
     }
     assert!(out.contains("~/x.rs") && out.contains("~/y.rs") && out.contains("~/z"));
-    assert!(out.contains("~\\w.rs"));
+    // A Windows host writes the masked path with '/' like the upload does.
+    let want = if cfg!(windows) { "~/w.rs" } else { "~\\w.rs" };
+    assert!(out.contains(want), "{out}");
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn backtrace_keeps_only_symbols() {
 
 use crate::mask_context::MaskContext;
 
-// Windows: a Windows host always uses the Windows rules (names as words, '/' paths); this pins the Unix ones (Files plan).
+// Windows: a Windows host always uses the Windows rules (names as words, '/' paths); this pins the Unix ones (design section 7).
 #[cfg(unix)]
 #[test]
 fn unix_redact_is_byte_identical_to_the_old_rules() {

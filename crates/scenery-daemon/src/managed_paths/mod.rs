@@ -613,7 +613,7 @@ mod uninstall_hook_tests;
 #[path = "unpaired_tests.rs"]
 mod unpaired_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(all(test, unix))]
 #[path = "found_mcp_first_run_tests.rs"]
 mod found_mcp_first_run_tests;

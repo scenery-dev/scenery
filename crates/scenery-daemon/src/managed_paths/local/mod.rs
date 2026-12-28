@@ -547,7 +547,7 @@ impl Hooks {
     }
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -561,21 +561,21 @@ mod toml_block_tests;
 #[cfg(all(test, unix))]
 mod ops_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan (Clients plan).
 #[cfg(all(test, unix))]
 mod device_remove_plugin_tests;
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(all(test, unix))]
 mod device_remove_tests;
 // Unix only: these tests build skill trees with symlinks and Unix modes.
 #[cfg(all(test, unix))]
 mod own_toggle_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(all(test, unix))]
 mod plugins_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(all(test, unix))]
 mod restore_tests;
 
@@ -583,10 +583,10 @@ mod restore_tests;
 #[cfg(all(test, unix))]
 mod choose_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(all(test, unix))]
 mod market_install_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+// Windows: free local mode is not offered on Windows (design non-goal).
 #[cfg(all(test, unix))]
 mod market_plugin_tests;
