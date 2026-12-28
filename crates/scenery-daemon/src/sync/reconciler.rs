@@ -3552,15 +3552,16 @@ pub(crate) async fn install_verified_version(
     // install error (retried), like the push's.
     let prior = match pusher {
         Some(p) => {
-            let (p, id, seam) = (
+            let (p, id, inst, seam) = (
                 p.clone(),
                 skill_id.to_string(),
+                installation_id.to_string(),
                 crate::managed_paths::reparse_hold::carry(),
             );
             tokio::task::spawn_blocking(move || {
                 let _seam = seam.enter();
                 p.refuse_held_client_folders(&id)?;
-                p.refuse_case_collisions(&id)
+                p.refuse_case_collisions(&id, Some(&inst))
             })
             .await
             .context("pre-install folder check task panicked")??;
@@ -4714,7 +4715,10 @@ pub(crate) fn record_revoke_backup_failure(state: &AppState, skill_id: &str) {
 /// durable audit queue in the same transaction as the hold's `it_told` flag
 /// (`reparse_hold::tell_it`); a failed write is retried by the next removal
 /// or `reparse_hold::revisit_all`. When that hold clears,
-/// `skill_removal_completed` follows once. The installation status itself is
+/// `skill_removal_completed` follows once. An entry left in a client skills
+/// folder that could not be listed (`RemoveOutcome::unreadable`) is
+/// `skill_removal_incomplete` with reason `unreadable_client_folder`, once
+/// per entry (`pusher::tell_it_unreadable`). The installation status itself is
 /// unchanged (`deactivated` / `removed`).
 pub(crate) fn report_revoke_outcome(
     state: &AppState,
@@ -4729,6 +4733,13 @@ pub(crate) fn report_revoke_outcome(
             state.db_path.as_std_path(),
             &inc.path,
             &inc.slug,
+            skill_id,
+        );
+    }
+    if let Some(left) = &out.unreadable {
+        crate::managed_paths::pusher::tell_it_unreadable(
+            state.db_path.as_std_path(),
+            left,
             skill_id,
         );
     }

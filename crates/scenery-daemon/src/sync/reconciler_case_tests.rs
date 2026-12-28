@@ -43,7 +43,7 @@ async fn case_collision_is_reported_failed_with_the_folder_name() {
     if !agents.join("myskill").exists() {
         // A case-sensitive volume: `myskill` and `MySkill` are two entries,
         // so nothing is refused.
-        pusher.refuse_case_collisions("myskill").unwrap();
+        pusher.refuse_case_collisions("myskill", None).unwrap();
         return;
     }
 
@@ -133,4 +133,103 @@ fn a_case_collision_body_is_its_own_text() {
     assert_eq!(body["state"], "error");
     assert_eq!(body["error_message"], e.to_string());
     assert_ne!(body["error_message"], WINDOWS_INSTALL_ERROR_TEXT);
+}
+
+/// Decision 23.1: a client skills folder that cannot be listed never means
+/// "the user's folder". The removal unlinks what the exact-path proofs show
+/// is Scenery's (a link to the canonical folder), leaves what they cannot
+/// prove, tells IT once (`unreadable_client_folder`), and the state row is
+/// deactivated regardless.
+#[cfg(unix)]
+#[test]
+fn a_removal_with_an_unlistable_client_folder_removes_what_it_proves() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let _home = scenery_core::home::HomeOverride::set(&home);
+    let state = AppState::bootstrap_in(
+        camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap(),
+    )
+    .unwrap();
+    let claude = home.join(".claude").join("skills");
+    let anti = home.join(".gemini").join("config").join("skills");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::create_dir_all(&anti).unwrap();
+    let pusher = ManagedPathsPusher::new(&state);
+    pusher
+        .push_skill("myskill", Some("inst-1"), b"catalog", &[])
+        .unwrap();
+    assert!(claude.join("myskill").is_symlink());
+    // Antigravity's entry is a folder Scenery cannot prove is its own.
+    let _ = std::fs::remove_file(anti.join("myskill"));
+    let _ = std::fs::remove_dir_all(anti.join("myskill"));
+    std::fs::create_dir_all(anti.join("myskill")).unwrap();
+    std::fs::write(anti.join("myskill").join("SKILL.md"), b"unknown").unwrap();
+    rusqlite::Connection::open(&state.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO installed_skills(skill_id, active_version, install_root, channel, current_status) \
+             VALUES ('myskill','1.0.0',?1,'stable','active')",
+            [state.root_dir.join("skills").join("myskill").to_string()],
+        )
+        .unwrap();
+    // Both client folders: entries reachable, the folder itself not listable.
+    for d in [&claude, &anti] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o300)).unwrap();
+    }
+    if std::fs::read_dir(&claude).is_ok() {
+        // Run as root: permissions do not apply, nothing to show here.
+        for d in [&claude, &anti] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        return;
+    }
+    deactivate_skill_blocking(&state, "myskill").unwrap();
+    let outs: Vec<_> = (0..2)
+        .map(|_| teardown_after_deactivate(&state, &pusher, "myskill", false))
+        .collect();
+    for d in [&claude, &anti] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let first = outs[0].as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(
+        first.unreadable.as_deref(),
+        Some(anti.join("myskill").as_path())
+    );
+    assert!(
+        claude.join("myskill").symlink_metadata().is_err(),
+        "the proven link is removed"
+    );
+    assert_eq!(
+        std::fs::read(anti.join("myskill").join("SKILL.md")).unwrap(),
+        b"unknown",
+        "the unprovable entry is left"
+    );
+    let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+    let mut st = conn
+        .prepare("SELECT payload FROM audit_events WHERE event_type = 'skill_removal_incomplete'")
+        .unwrap();
+    let reports: Vec<serde_json::Value> = st
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|p| serde_json::from_str(&p.unwrap()).unwrap())
+        .collect();
+    assert_eq!(
+        reports,
+        [serde_json::json!({"skill_id": "myskill", "reason": "unreadable_client_folder"})],
+        "told once, no path or names"
+    );
+    let deactivated: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM installed_skills WHERE skill_id = 'myskill' AND deactivated = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(deactivated, 1, "the state row is deactivated");
+    assert!(
+        !home.join(".agents").join("skills").join("myskill").exists(),
+        "the canonical folder is removed"
+    );
 }

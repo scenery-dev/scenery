@@ -135,13 +135,83 @@ impl std::fmt::Display for HeldFolderAtPath {
 
 impl std::error::Error for HeldFolderAtPath {}
 
-/// The skill row the state DB finds for `dir` was written at a path whose
-/// last name is exactly `slug`.
-fn row_written_for(conn: &Connection, dir: &Path, slug: &str) -> bool {
-    matches!(
-        super::marker::tracked_marker_for_path(conn, "skill", dir),
-        Ok(Some(row)) if Path::new(&row.path).file_name() == Some(std::ffi::OsStr::new(slug))
+/// The skill row the state DB finds for `dir` is this skill's: written at a
+/// path whose last name is exactly `slug`, or, when it was written under
+/// another spelling of the name, a row of the SAME skill (decision 23.2:
+/// ownership goes by the skill, not its spelling). The same skill is the
+/// same installation (the row's `installation_id` is `installation_id` or
+/// the installation `installed_skills` records for `slug`), or the same
+/// registry id (the one `skill_local_names` maps the row's folder name to,
+/// or the row's recorded `skill_id`, equals the one `slug` is known by). On
+/// a file system that ignores case the row lookup also finds a row of
+/// another skill (`MySkill`, the user's own skill Scenery manages): that row
+/// is not this skill's.
+fn row_is_this_skill(
+    conn: &Connection,
+    dir: &Path,
+    slug: &str,
+    installation_id: Option<&str>,
+) -> bool {
+    let Ok(Some(row)) = super::marker::tracked_marker_for_path(conn, "skill", dir) else {
+        return false;
+    };
+    let row_name = Path::new(&row.path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
+    if row_name.as_deref() == Some(slug) {
+        return true;
+    }
+    let installs = installation_ids_for(conn, slug, installation_id);
+    if row
+        .installation_id
+        .as_deref()
+        .is_some_and(|i| !i.trim().is_empty() && installs.iter().any(|x| x == i))
+    {
+        return true;
+    }
+    let wanted = registry_key(conn, slug);
+    let prov = super::marker::marker_provenance(conn, &row.path);
+    prov.skill_id.as_deref() == Some(wanted.as_str())
+        || row_name.is_some_and(|n| registry_key(conn, &n) == wanted)
+}
+
+/// The installations this skill is known by here: the one given, and the
+/// one its `installed_skills` row records.
+fn installation_ids_for(conn: &Connection, slug: &str, given: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = given
+        .filter(|i| !i.trim().is_empty())
+        .map(str::to_string)
+        .into_iter()
+        .collect();
+    if let Ok(Some(i)) = conn
+        .query_row(
+            "SELECT installation_id FROM installed_skills WHERE skill_id = ?1",
+            [slug],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map(Option::flatten)
+    {
+        if !i.trim().is_empty() {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// The registry id local folder `local` is known by (`skill_local_names`),
+/// else the name itself: `reconciler::registry_key_for` on a connection.
+fn registry_key(conn: &Connection, local: &str) -> String {
+    conn.query_row(
+        "SELECT registry_id FROM skill_local_names WHERE local_slug = ?1 \
+         ORDER BY registry_id LIMIT 1",
+        [local],
+        |r| r.get::<_, String>(0),
     )
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| local.to_string())
 }
 
 /// [`HeldFolderAtPath`] when `dir` holds a special entry (an online-only
@@ -385,6 +455,13 @@ fn unread_after_teardown(slug: &str, e: anyhow::Error) -> anyhow::Error {
     ))
 }
 
+/// See [`ManagedPathsPusher::client_entry_verdict`].
+enum ClientEntry {
+    Ours,
+    UsersCaseVariant,
+    Unprovable,
+}
+
 /// Result of a skill teardown.
 #[derive(Debug, Default, Clone)]
 pub struct RemoveOutcome {
@@ -405,6 +482,103 @@ pub struct RemoveOutcome {
     /// where it was (its marker row is kept; it is retried quietly). The
     /// caller reports this as an incomplete removal, never as done.
     pub incomplete: Option<Incomplete>,
+    /// A client skills folder (`~/.claude/skills`, Antigravity's) could not
+    /// be listed, and the entry at this path in it could not be proven
+    /// Scenery's by the exact-path proofs, so it was left as it is (local
+    /// only, never uploaded). The caller tells IT once
+    /// ([`tell_it_unreadable`]); the rest of the removal ran as usual.
+    pub unreadable: Option<PathBuf>,
+}
+
+/// `skill_removal_incomplete`'s reason for an entry left in a client skills
+/// folder that could not be listed.
+pub const REASON_UNREADABLE: &str = "unreadable_client_folder";
+
+fn unreadable_key(path: &Path) -> String {
+    format!(
+        "removal_unreadable:{}",
+        scenery_core::path_key::stored(path)
+    )
+}
+
+fn unreadable_audit(event_type: &str, skill_id: &str) -> scenery_core::audit::AuditEvent {
+    scenery_core::audit::AuditEvent {
+        event_type: event_type.to_string(),
+        payload: serde_json::json!({ "skill_id": skill_id, "reason": REASON_UNREADABLE }),
+    }
+}
+
+/// Tell IT, once per entry left, that the removal of `skill_id` left an
+/// entry at `path` in a client skills folder it could not list:
+/// `skill_removal_incomplete` `{skill_id, reason: "unreadable_client_folder"}`
+/// (no path, user or host name) is queued in the durable audit queue in the
+/// SAME transaction as the `sync_state` record of it, so a failure leaves
+/// neither and a redelivered revoke neither loses nor repeats it. A later
+/// removal that clears the path sends `skill_removal_completed` once
+/// ([`clear_unreadable`]). `true` when it was queued now.
+pub(crate) fn tell_it_unreadable(db: &Path, path: &Path, skill_id: &str) -> bool {
+    let done = Connection::open(db).and_then(|mut conn| {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let told: Option<String> = tx
+            .query_row(
+                "SELECT value FROM sync_state WHERE key = ?1",
+                [unreadable_key(path)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if told.is_some() {
+            return Ok(false);
+        }
+        scenery_core::audit::insert_audit_event(
+            &tx,
+            &unreadable_audit("skill_removal_incomplete", skill_id),
+        )
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+        tx.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?1, ?2)",
+            rusqlite::params![unreadable_key(path), skill_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    });
+    match done {
+        Ok(told) => told,
+        Err(e) => {
+            warn!(skill_id, error = %e, "could not queue the report of an incomplete removal; retried by the next removal");
+            false
+        }
+    }
+}
+
+/// A removal found nothing left at `path`: forget the record of an entry
+/// [`tell_it_unreadable`] reported there, and send
+/// `skill_removal_completed` for it in the same transaction.
+fn clear_unreadable(db: &Path, path: &Path) {
+    let _ = Connection::open(db).and_then(|mut conn| {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let told: Option<String> = tx
+            .query_row(
+                "SELECT value FROM sync_state WHERE key = ?1",
+                [unreadable_key(path)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = told else {
+            return Ok(());
+        };
+        scenery_core::audit::insert_audit_event(
+            &tx,
+            &unreadable_audit("skill_removal_completed", &id),
+        )
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+        tx.execute(
+            "DELETE FROM sync_state WHERE key = ?1",
+            [unreadable_key(path)],
+        )?;
+        tx.commit()
+    });
 }
 
 /// Why a removal is incomplete, and whether this is news.
@@ -552,24 +726,86 @@ impl ManagedPathsPusher {
 
     /// True iff what is at `dir` now is provably Scenery's own folder (see
     /// `marker::proves_own_dir`), the gate for deleting it, and the row that
-    /// proves it was written for
-    /// `slug` in this exact spelling (its path ends in `slug`). On a file
-    /// system that ignores case the row lookup also finds a row written for
-    /// another spelling (`MySkill`, the user's own skill Scenery manages);
-    /// that row is not this slug's.
-    fn proves_own_dir_for(&self, dir: &Path, slug: &str) -> bool {
+    /// proves it is this skill's ([`row_is_this_skill`]: this spelling, or
+    /// the same skill under another spelling). On a file system that ignores
+    /// case the row lookup also finds another skill's row (`MySkill`, the
+    /// user's own skill Scenery manages); that row is not this skill's.
+    fn proves_own_dir_for(&self, dir: &Path, slug: &str, installation_id: Option<&str>) -> bool {
         Connection::open(&self.db_path)
-            .map(|c| super::marker::proves_own_dir(&c, dir) && row_written_for(&c, dir, slug))
+            .map(|c| {
+                super::marker::proves_own_dir(&c, dir)
+                    && row_is_this_skill(&c, dir, slug, installation_id)
+            })
             .unwrap_or(false)
     }
 
-    /// [`Self::owns_path`] with the same exact-spelling rule.
-    fn owns_path_for(&self, dir: &Path, slug: &str) -> bool {
+    /// [`Self::owns_path`] with the same rule.
+    fn owns_path_for(&self, dir: &Path, slug: &str, installation_id: Option<&str>) -> bool {
         Connection::open(&self.db_path)
             .map(|c| {
-                super::marker::db_owns_path(&c, "skill", dir) && row_written_for(&c, dir, slug)
+                super::marker::db_owns_path(&c, "skill", dir)
+                    && row_is_this_skill(&c, dir, slug, installation_id)
             })
             .unwrap_or(false)
+    }
+
+    /// The install of `slug` meets Scenery's own folder of the SAME skill
+    /// under another spelling (IT renamed `myskill` to `MySkill`): the push
+    /// keeps writing into that folder (on a file system that ignores case
+    /// both spellings open it; its name on disk is not changed), and its
+    /// marker row (path and slug) and any recorded link copy are moved to
+    /// the new spelling first, so the push, drift and a later removal under
+    /// either spelling all find it. Nothing happens for another skill's
+    /// folder: [`Self::refuse_case_collisions`] has refused that already.
+    fn follow_case_rename(
+        &self,
+        skills_root: &Path,
+        slug: &str,
+        installation_id: Option<&str>,
+    ) -> Result<()> {
+        let Ok(Some(existing)) = scenery_core::path_key::case_variant(skills_root, slug) else {
+            return Ok(());
+        };
+        let old_dir = skills_root.join(&existing);
+        let new_dir = skills_root.join(slug);
+        let conn = Connection::open(&self.db_path)
+            .context("pusher: failed to open state DB to follow a renamed skill")?;
+        let Ok(Some(row)) = super::marker::tracked_marker_for_path(&conn, "skill", &old_dir) else {
+            return Ok(());
+        };
+        if Path::new(&row.path).file_name() == Some(std::ffi::OsStr::new(slug))
+            || !row_is_this_skill(&conn, &old_dir, slug, installation_id)
+        {
+            return Ok(());
+        }
+        let new_key = scenery_core::path_key::stored(&new_dir);
+        let old_canonical = row.path.clone();
+        conn.execute(
+            "UPDATE OR IGNORE managed_path_markers SET path = ?1, slug = ?2 WHERE path = ?3",
+            rusqlite::params![new_key, slug, row.path],
+        )
+        .context("pusher: failed to move the marker row to the new spelling")?;
+        // A recorded link copy follows too: its canonical, and its own name
+        // (`~/.claude/skills/myskill` is recorded as `.../MySkill`).
+        let copies: Vec<String> = conn
+            .prepare("SELECT path FROM skill_link_copies WHERE canonical = ?1")
+            .and_then(|mut st| {
+                st.query_map([&old_canonical], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap_or_default();
+        for copy in copies {
+            let renamed = Path::new(&copy)
+                .parent()
+                .map(|p| scenery_core::path_key::stored(&p.join(slug)))
+                .unwrap_or_else(|| copy.clone());
+            let _ = conn.execute(
+                "UPDATE OR IGNORE skill_link_copies SET path = ?1, canonical = ?2 WHERE path = ?3",
+                rusqlite::params![renamed, new_key, copy],
+            );
+        }
+        info!(slug, previous = %existing, "pusher: the skill's name changed case; its folder is kept and its record follows the new spelling");
+        Ok(())
     }
 
     /// `Err(FreeModeSkill)` when free mode owns `slug` (canonical dir `dir`):
@@ -816,7 +1052,11 @@ impl ManagedPathsPusher {
     /// adopt push, the put-back and every version update meet it too.
     ///
     /// Blocking (directory reads): the install runs it on a blocking thread.
-    pub(crate) fn refuse_case_collisions(&self, slug: &str) -> Result<()> {
+    pub(crate) fn refuse_case_collisions(
+        &self,
+        slug: &str,
+        installation_id: Option<&str>,
+    ) -> Result<()> {
         if reconciler_disabled() {
             return Ok(());
         }
@@ -833,7 +1073,7 @@ impl ManagedPathsPusher {
             .map(|r| (r, Some(canonical.as_path()))),
         );
         for (root, link_of) in roots {
-            if let Some(c) = self.foreign_case_variant(&root, slug, link_of)? {
+            if let Some(c) = self.foreign_case_variant(&root, slug, link_of, installation_id)? {
                 warn!(slug, existing = %c.existing, root = %root.display(), "pusher: a folder that differs only in capital letters is the user's; not installed");
                 return Err(anyhow::Error::new(c));
             }
@@ -845,20 +1085,21 @@ impl ManagedPathsPusher {
     /// letters, when it is not Scenery's own for `slug`. `link_of`: `None`
     /// for the canonical root (own = [`Self::proves_own_dir_for`]), the
     /// canonical folder for a client link root (own = the canonical row is
-    /// this slug's, and the entry is a link to it or a copy the state DB
+    /// this skill's, and the entry is a link to it or a copy the state DB
     /// vouches for).
     fn foreign_case_variant(
         &self,
         root: &Path,
         slug: &str,
         link_of: Option<&Path>,
+        installation_id: Option<&str>,
     ) -> Result<Option<NameCaseCollision>> {
         let existing = match scenery_core::path_key::case_variant(root, slug) {
             Ok(Some(e)) => e,
             Ok(None) => return Ok(None),
             Err(e) => {
                 return Err(anyhow::Error::new(e).context(format!(
-                    "pusher: could not read {} to compare names",
+                    "pusher: could not list {} to check what is there before installing",
                     root.display()
                 )))
             }
@@ -866,14 +1107,14 @@ impl ManagedPathsPusher {
         let at = root.join(&existing);
         let ours = match link_of {
             None => {
-                self.proves_own_dir_for(&at, slug)
-                    || self.proves_own_dir_for(&root.join(slug), slug)
+                self.proves_own_dir_for(&at, slug, installation_id)
+                    || self.proves_own_dir_for(&root.join(slug), slug, installation_id)
             }
-            // The canonical row must be this slug's: on a file system that
+            // The canonical row must be this skill's: on a file system that
             // ignores case `canonical` opens the user's folder too, and a
             // link to it or a copy of it is then the user's.
             Some(canonical) => {
-                self.owns_path_for(canonical, slug)
+                self.owns_path_for(canonical, slug, installation_id)
                     && (self.owns_link_copy(canonical, &at)
                         || scenery_core::links::points_at(&at, canonical))
             }
@@ -883,6 +1124,33 @@ impl ManagedPathsPusher {
             existing,
             root: root.to_path_buf(),
         }))
+    }
+
+    /// What a removal of `slug` (canonical folder `skill_dir`) does with the
+    /// entry at `root/slug` of a client skills folder. A folder that can be
+    /// listed decides by [`Self::foreign_case_variant`]. One that cannot be
+    /// listed is NEVER taken to hold the user's folder: the exact-path
+    /// proofs that need no listing decide (decision 23.1). The canonical
+    /// row is this skill's, and the entry is a link to the canonical folder
+    /// (`links::points_at`) or a copy the state DB recorded: ours, removed.
+    /// Nothing there: ours too (there is nothing to remove). Anything else
+    /// cannot be proven Scenery's: left, and reported.
+    fn client_entry_verdict(&self, root: &Path, slug: &str, skill_dir: &Path) -> ClientEntry {
+        match self.foreign_case_variant(root, slug, Some(skill_dir), None) {
+            Ok(None) => ClientEntry::Ours,
+            Ok(Some(_)) => ClientEntry::UsersCaseVariant,
+            Err(_) => {
+                let at = root.join(slug);
+                let proven = self.owns_path_for(skill_dir, slug, None)
+                    && (scenery_core::links::points_at(&at, skill_dir)
+                        || self.records_link_copy(skill_dir, &at));
+                if proven || at.symlink_metadata().is_err() {
+                    ClientEntry::Ours
+                } else {
+                    ClientEntry::Unprovable
+                }
+            }
+        }
     }
 
     /// The push's own gate: [`Self::refuse_held_client_folders`], and the
@@ -908,6 +1176,7 @@ impl ManagedPathsPusher {
     fn held_folder_gate(
         &self,
         slug: &str,
+        installation_id: Option<&str>,
         skill_dir: &Path,
         locked: bool,
     ) -> Result<Option<fs::File>> {
@@ -922,7 +1191,7 @@ impl ManagedPathsPusher {
             false => None,
         };
         self.refuse_held_client_folders(slug)?;
-        self.refuse_case_collisions(slug)?;
+        self.refuse_case_collisions(slug, installation_id)?;
         Ok(lock)
     }
 
@@ -980,7 +1249,11 @@ impl ManagedPathsPusher {
         let free_mode_lock = self.free_mode_gate(slug, &skill_dir, put_back)?;
         // A folder that holds an online-only file is never written into, and
         // a removal still owed at this path never runs during the write.
-        let _removal_lock = self.held_folder_gate(slug, &skill_dir, free_mode_lock.is_some())?;
+        let _removal_lock =
+            self.held_folder_gate(slug, installation_id, &skill_dir, free_mode_lock.is_some())?;
+        // Scenery's own folder of this skill under another spelling: the
+        // push writes into it under the new one.
+        self.follow_case_rename(&skills_dir, slug, installation_id)?;
         let mut conversion: Option<super::conversion::Conversion> = None;
         // Ownership is the state DB's call (a row at this exact path), never
         // the `.scenery-managed.json` file: any skill author can ship one.
@@ -1497,53 +1770,40 @@ impl ManagedPathsPusher {
         // Drop Claude Code's link before removing the canonical directory, so
         // a crash between the two leaves a dangling link rather than a live
         // link to deleted content.
-        // On a file system that ignores case `<root>/<slug>` also opens an
-        // entry spelled differently (`MySkill` for `myskill`): one that is
-        // not Scenery's own for this slug is the user's and is left alone.
-        let foreign = |root: &Path| {
-            !matches!(
-                self.foreign_case_variant(root, slug, Some(&skill_dir)),
-                Ok(None)
-            )
-        };
-        let claude_root = resolve_claude_link_dir()?;
-        let link_path = claude_root.join(slug);
-        let link_present = link_path.symlink_metadata().is_ok();
-        if foreign(&claude_root) {
-            warn!(slug, "pusher: the Claude Code entry differs only in capital letters and is not Scenery's; left as it is");
-        } else {
-            match super::links::unlink_dir_recorded(
-                &link_path,
-                self.owns_link_copy(&skill_dir, &link_path),
-                self.db_path.as_std_path(),
-            ) {
-                Ok(()) => {
-                    self.forget_link_copy(&link_path);
-                    removed |= link_present
+        let mut unreadable: Option<PathBuf> = None;
+        let mut client_roots = vec![("Claude Code", resolve_claude_link_dir()?)];
+        client_roots.extend(antigravity_skills_link_dir().map(|d| ("Antigravity", d)));
+        for (client, root) in client_roots {
+            let link = root.join(slug);
+            match self.client_entry_verdict(&root, slug, &skill_dir) {
+                ClientEntry::Ours => {
+                    let present = link.symlink_metadata().is_ok();
+                    match super::links::unlink_dir_recorded(
+                        &link,
+                        self.owns_link_copy(&skill_dir, &link),
+                        self.db_path.as_std_path(),
+                    ) {
+                        Ok(()) => {
+                            self.forget_link_copy(&link);
+                            clear_unreadable(self.db_path.as_std_path(), &link);
+                            removed |= present
+                        }
+                        Err(e) => {
+                            warn!(slug, client, error = %e, "pusher: failed to unlink the skill for a client")
+                        }
+                    }
                 }
-                Err(e) => warn!(slug, error = %e, "pusher: failed to unlink skill for Claude Code"),
-            }
-        }
-
-        if let Some(dir) = antigravity_skills_link_dir().filter(|d| {
-            let theirs = foreign(d);
-            if theirs {
-                warn!(slug, "pusher: the Antigravity entry differs only in capital letters and is not Scenery's; left as it is");
-            }
-            !theirs
-        }) {
-            let alias = dir.join(slug);
-            let present = alias.symlink_metadata().is_ok();
-            match super::links::unlink_dir_recorded(
-                &alias,
-                self.owns_link_copy(&skill_dir, &alias),
-                self.db_path.as_std_path(),
-            ) {
-                Ok(()) => {
-                    self.forget_link_copy(&alias);
-                    removed |= present
+                // On a file system that ignores case `<root>/<slug>` also
+                // opens an entry spelled differently (`MySkill` for
+                // `myskill`): one that is not Scenery's own for this skill
+                // is the user's and is left alone.
+                ClientEntry::UsersCaseVariant => {
+                    warn!(slug, client, "pusher: the client's entry differs only in capital letters and is not Scenery's; left as it is")
                 }
-                Err(e) => warn!(slug, error = %e, "pusher: failed to unlink skill for Antigravity"),
+                ClientEntry::Unprovable => {
+                    warn!(slug, client, "pusher: the client's skills folder could not be listed and its entry for this skill could not be proven Scenery's; left as it is and reported");
+                    unreadable.get_or_insert(link);
+                }
             }
         }
 
@@ -1556,11 +1816,11 @@ impl ManagedPathsPusher {
             // provably Scenery's at this moment is deleted (a forged marker
             // file with no row proves nothing either). The parked tree of a
             // turned-off skill is in Scenery's own data folder.
-            // ...and written for this slug in this exact spelling: on a file
-            // system that ignores case `skill_dir` also opens the user's
-            // `MySkill` for `myskill`, and its row (the user's own skill)
-            // is not this slug's.
-            if own_off.is_none() && !self.proves_own_dir_for(&skill_dir, slug) {
+            // ...and the row is this skill's ([`row_is_this_skill`]): on a
+            // file system that ignores case `skill_dir` also opens the
+            // user's `MySkill` for `myskill`, and its row (the user's own
+            // skill) is not this skill's.
+            if own_off.is_none() && !self.proves_own_dir_for(&skill_dir, slug, None) {
                 removed |= self.leave_in_place(slug, &skill_dir, &path_key)?;
                 if let Some(e) = unread {
                     return Err(unread_after_teardown(slug, e));
@@ -1571,6 +1831,7 @@ impl ManagedPathsPusher {
                     own: None,
                     left_in_place: Some(skill_dir),
                     incomplete: None,
+                    unreadable,
                 });
             }
             if own_off.is_some() && tree_dir.is_symlink() {
@@ -1592,9 +1853,14 @@ impl ManagedPathsPusher {
                     | super::reparse_hold::Pass::Removed(_) => set_aside = true,
                     super::reparse_hold::Pass::Stays { why, newly } => {
                         if revoke && own_off.is_none() {
-                            return self.held_left_in_place(
-                                slug, &skill_dir, &path_key, removed, unread, &why, newly,
-                            );
+                            return self
+                                .held_left_in_place(
+                                    slug, &skill_dir, &path_key, removed, unread, &why, newly,
+                                )
+                                .map(|mut o| {
+                                    o.unreadable = unreadable.clone();
+                                    o
+                                });
                         }
                         anyhow::bail!("pusher: {why}");
                     }
@@ -1682,9 +1948,15 @@ impl ManagedPathsPusher {
                         match self.settle_held(slug, &tree_dir) {
                             super::reparse_hold::Pass::Stays { why, newly } => {
                                 if revoke && own_off.is_none() {
-                                    return self.held_left_in_place(
-                                        slug, &skill_dir, &path_key, removed, unread, &why, newly,
-                                    );
+                                    return self
+                                        .held_left_in_place(
+                                            slug, &skill_dir, &path_key, removed, unread, &why,
+                                            newly,
+                                        )
+                                        .map(|mut o| {
+                                            o.unreadable = unreadable.clone();
+                                            o
+                                        });
                                 }
                                 anyhow::bail!("pusher: {why}");
                             }
@@ -1736,6 +2008,7 @@ impl ManagedPathsPusher {
             own: own_info,
             left_in_place: None,
             incomplete: None,
+            unreadable,
         })
     }
 
@@ -1805,6 +2078,7 @@ impl ManagedPathsPusher {
                 path: skill_dir.to_path_buf(),
                 slug: slug.to_string(),
             }),
+            unreadable: None,
         })
     }
 
@@ -1826,7 +2100,7 @@ impl ManagedPathsPusher {
                 "pusher: refusing to remove the directory — not Scenery-managed; left in place"
             );
         }
-        if !self.owns_path_for(skill_dir, slug) {
+        if !self.owns_path_for(skill_dir, slug, None) {
             return Ok(false);
         }
         // Free mode's record of a handed-over skill closes with the row.

@@ -321,3 +321,96 @@ fn a_removal_of_the_catalog_name_leaves_a_plain_user_folder() {
         assert_eq!(names(root), ["MySkill"]);
     }
 }
+
+/// Decision 23.2: ownership goes by the skill, not its spelling. IT
+/// republishes `myskill` as `MySkill` (same installation): the install
+/// writes into Scenery's own folder (its name on disk is kept, the record
+/// follows the new spelling), and a removal under the new spelling removes
+/// it.
+#[test]
+fn the_same_skill_under_a_new_spelling_installs_and_is_removed() {
+    let f = fixture();
+    let pusher = ManagedPathsPusher::new(&f.state);
+    pusher
+        .push_skill("myskill", Some("inst-1"), b"v1", &[])
+        .unwrap();
+    let insensitive = f.agents.join("MySkill").exists();
+    pusher
+        .push_skill("MySkill", Some("inst-1"), b"v2", &[])
+        .unwrap();
+    if insensitive {
+        assert_eq!(
+            names(&f.agents),
+            ["myskill"],
+            "the folder is kept, not renamed"
+        );
+        assert_eq!(
+            std::fs::read(f.agents.join("myskill").join("SKILL.md")).unwrap(),
+            b"v2"
+        );
+        assert_eq!(marker_rows(&f.state), 1, "one row, not two");
+        let row_path: String = rusqlite::Connection::open(&f.state.db_path)
+            .unwrap()
+            .query_row("SELECT path FROM managed_path_markers", [], |r| r.get(0))
+            .unwrap();
+        assert!(row_path.ends_with("MySkill"), "{row_path}");
+    }
+    let out = pusher.remove_skill_for_revoke("MySkill").unwrap();
+    assert!(out.removed && out.left_in_place.is_none(), "{out:?}");
+    let left: Vec<String> = names(&f.agents)
+        .into_iter()
+        .filter(|n| insensitive || n == "MySkill")
+        .collect();
+    assert!(left.is_empty(), "removed: {left:?}");
+    assert!(
+        names(&f.claude)
+            .iter()
+            .all(|n| !insensitive && n == "myskill"),
+        "links gone: {:?}",
+        names(&f.claude)
+    );
+    if insensitive {
+        assert_eq!(marker_rows(&f.state), 0);
+    }
+}
+
+/// Another skill's folder Scenery installed (another installation, another
+/// registry id) in other capitals is still never this install's, and never
+/// removed by it.
+#[test]
+fn another_scenery_skill_in_another_case_is_refused_and_kept() {
+    let f = fixture();
+    let insensitive = user_folder(&f.agents);
+    let other = f.agents.join("MySkill");
+    scenery_row(&f.state, &other, "MySkill", "inst-other", None);
+    scenery_core::links::create_dir_link(&other, &f.claude.join("MySkill")).unwrap();
+    let pusher = ManagedPathsPusher::new(&f.state);
+    let result = pusher.push_skill("myskill", Some("inst-1"), b"catalog", &[]);
+    if insensitive {
+        assert_eq!(collision(&result.unwrap_err()).existing, "MySkill");
+        let out = pusher.remove_skill_for_revoke("myskill").unwrap();
+        assert!(!out.removed, "{out:?}");
+        assert_eq!(std::fs::read(other.join("SKILL.md")).unwrap(), b"mine");
+        assert!(scenery_core::links::points_at(
+            &f.claude.join("MySkill"),
+            &other
+        ));
+        assert_eq!(marker_rows(&f.state), 1);
+    } else {
+        result.unwrap();
+    }
+}
+
+/// Minor: a FILE where a client skills folder should be is an ordinary
+/// install error, never a capital-letters clash.
+#[test]
+fn a_file_for_a_client_skills_folder_is_no_case_clash() {
+    let f = fixture();
+    std::fs::remove_dir(&f.claude).unwrap();
+    std::fs::write(&f.claude, b"not a folder").unwrap();
+    let pusher = ManagedPathsPusher::new(&f.state);
+    if let Err(e) = pusher.push_skill("myskill", Some("inst-1"), b"catalog", &[]) {
+        assert!(e.downcast_ref::<NameCaseCollision>().is_none(), "{e:#}");
+        assert!(!format!("{e:#}").contains("capital"), "{e:#}");
+    }
+}
