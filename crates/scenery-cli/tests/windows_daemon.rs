@@ -318,45 +318,226 @@ fn unrestrictable_data_folder_is_fatal_and_creates_nothing() {
     assert!(left.is_empty(), "created in the data folder: {left:?}");
 }
 
-/// A daemon signed in with a PAT against a mock backend whose snapshot wants
-/// one skill and one MCP server stays signed in and syncs (device register,
-/// snapshot, SSE) but does no client file work: nothing under the home
-/// folders, no `managed-paths` request, no install-status PATCH, and the
-/// WINDOWS_NOT_READY hold is in the log.
-#[test]
-fn signed_in_daemon_does_no_client_file_work() {
-    use std::sync::{Arc, Mutex};
+/// What a mock backend saw, one `"<METHOD> <path> <body>"` per request.
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
+/// A mock backend for a signed-in daemon. `snapshot` answers the SSE stream
+/// and the snapshot route; each `(skill_id, version, tar.gz)` in `artifacts`
+/// is served unsigned (metadata, then download; the daemon takes it with
+/// `SCENERY_INSECURE_UNSIGNED=1`); everything else answers `{}`.
+struct Backend {
+    server: mockito::ServerGuard,
+    seen: Seen,
+    _mocks: Vec<mockito::Mock>,
+}
+
+impl Backend {
+    fn new(snapshot: &serde_json::Value, artifacts: &[(&str, &str, Vec<u8>)]) -> Backend {
+        use sha2::{Digest, Sha256};
+        let mut server = mockito::Server::new();
+        let url = server.url();
+        let snapshot = snapshot.to_string();
+        // path -> (body, is the download)
+        let mut files: std::collections::HashMap<String, Vec<u8>> = Default::default();
+        for (id, version, tgz) in artifacts {
+            let dl = format!("/dl/{id}-{version}.cskill");
+            let meta = serde_json::json!({
+                "skill_id": id, "version": version,
+                "download_url": format!("{url}{dl}"),
+                "sha256": hex::encode(Sha256::digest(tgz)),
+                "size_bytes": tgz.len(),
+            });
+            files.insert(
+                format!("/skills/{id}/versions/{version}"),
+                meta.to_string().into_bytes(),
+            );
+            files.insert(dl, tgz.clone());
+        }
+        let files = std::sync::Arc::new(files);
+        let seen: Seen = Default::default();
+        // One catch-all per method (mockito matches the method exactly);
+        // each records the request and answers by path.
+        let mut mocks = Vec::new();
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            let (record, snap, files) = (
+                std::sync::Arc::clone(&seen),
+                snapshot.clone(),
+                std::sync::Arc::clone(&files),
+            );
+            mocks.push(
+                server
+                    .mock(method, mockito::Matcher::Any)
+                    .with_status(200)
+                    .with_header("content-type", "text/event-stream")
+                    .with_body_from_request(move |req| {
+                        let path = req.path().to_string();
+                        let body = req
+                            .utf8_lossy_body()
+                            .map(|b| b.into_owned())
+                            .unwrap_or_default();
+                        record
+                            .lock()
+                            .unwrap()
+                            .push(format!("{} {path} {body}", req.method()));
+                        if let Some(b) = files.get(&path) {
+                            b.clone()
+                        } else if path.starts_with("/api/devices/register") {
+                            br#"{"device_id":"win-test-device"}"#.to_vec()
+                        } else if path.starts_with("/api/sync/events") {
+                            format!("event: snapshot\ndata: {snap}\n\n").into_bytes()
+                        } else if path.starts_with("/api/sync/snapshot") {
+                            snap.clone().into_bytes()
+                        } else {
+                            b"{}".to_vec()
+                        }
+                    })
+                    .create(),
+            );
+        }
+        Backend {
+            server,
+            seen,
+            _mocks: mocks,
+        }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+const SKILL_ID: &str = "win-test-skill";
+const SKILL_INSTALL_ID: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+/// The test skill's artifact: a SKILL.md and one script, as a tar.gz.
+fn skill_artifact() -> Vec<u8> {
+    let src = tempfile::tempdir().unwrap();
+    std::fs::write(
+        src.path().join("SKILL.md"),
+        format!(
+            "---\nname: {SKILL_ID}\ndescription: A catalog skill for the Windows test\n\
+             metadata:\n  scenery:\n    version: 1.0.0\n---\nbody\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(src.path().join("scripts")).unwrap();
+    std::fs::write(
+        src.path().join("scripts").join("run.ps1"),
+        "Write-Output hi\n",
+    )
+    .unwrap();
+    scenery_core::pack::pack_dir_to_tar_gz(src.path()).unwrap()
+}
+
+fn skill_installation() -> serde_json::Value {
+    serde_json::json!({
+        "installation_id": SKILL_INSTALL_ID,
+        "skill_id": SKILL_ID,
+        "version": "1.0.0",
+        "state": "desired"
+    })
+}
+
+/// The modification time of each AI-client entry in a profile folder (none
+/// when it is missing), to show a real profile was not touched.
+fn client_paths(home: &Path) -> Vec<(&'static str, Option<Option<std::time::SystemTime>>)> {
+    [
+        ".claude",
+        ".claude.json",
+        ".agents",
+        ".cursor",
+        ".codex",
+        ".gemini",
+    ]
+    .into_iter()
+    .map(|p| {
+        (
+            p,
+            home.join(p)
+                .symlink_metadata()
+                .ok()
+                .map(|m| m.modified().ok()),
+        )
+    })
+    .collect()
+}
+
+/// A signed-in daemon (PAT) in `h`'s data folder with `home` as its home
+/// folder (`SCENERY_TEST_HOME`, debug builds only), against `backend`, with
+/// unsigned artifacts allowed. The PAT goes in the child's environment only.
+fn start_signed_in<'a>(h: &'a Harness, home: &Path, backend: &Backend) -> DaemonGuard<'a> {
+    let mut cmd = h.command(&["daemon", "run", "--foreground"]);
+    cmd.env_remove("SCENERY_DISABLE_FILESYSTEM_RECONCILER")
+        .env("SCENERY_REGISTRY_URL", backend.server.url())
+        .env("SCENERY_TOKEN", "scn_pat_windows_test")
+        .env(scenery_core::home::TEST_HOME_ENV, home)
+        .env(scenery_core::trust::INSECURE_UNSIGNED_ENV, "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    DaemonGuard {
+        h,
+        child: Some(cmd.spawn().unwrap()),
+    }
+}
+
+/// Polls `done` every 200 ms for up to `within`; fails with `what`, the
+/// requests and the log if it never holds or the daemon exits.
+fn wait_until(
+    d: &mut DaemonGuard<'_>,
+    backend: &Backend,
+    within: Duration,
+    what: &str,
+    mut done: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + within;
+    while !done() {
+        if let Some(status) = d.child().try_wait().unwrap() {
+            panic!("daemon exited ({status}); log: {}", d.h.log());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what} not within {within:?}; requests: {:?}\nlog: {}",
+            backend.requests(),
+            d.h.log()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The skill's two places in a home: the real copy and Claude Code's link.
+fn skill_places(home: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    (
+        home.join(".agents").join("skills").join(SKILL_ID),
+        home.join(".claude").join("skills").join(SKILL_ID),
+    )
+}
+
+/// The install status PATCH for the test skill with state `installed`.
+fn reported_installed(requests: &[String]) -> bool {
+    requests.iter().any(|r| {
+        r.starts_with(&format!("PATCH /api/installations/{SKILL_INSTALL_ID} "))
+            && r.contains(r#""state":"installed""#)
+    })
+}
+
+/// A daemon signed in with a PAT against a mock backend whose snapshot wants
+/// one skill and one MCP server: the skill is delivered (a real copy in
+/// `~/.agents/skills`, a junction to it at `~/.claude/skills`, the install
+/// reported `installed`), the MCP server is held by the client config gate
+/// (no `~/.claude.json`, nothing recorded, nothing reported for it, the hold
+/// in the log), and the real profile is untouched.
+#[test]
+fn signed_in_daemon_delivers_a_skill_and_holds_mcp() {
     let h = Harness::new();
-    let fake_home = tempfile::tempdir().unwrap();
-    // `dirs::home_dir` ignores USERPROFILE on Windows (observed on the build
-    // box), so the daemon's home is the real profile, checked too (read
-    // only). The fake USERPROFILE below only moves `dirs::data_local_dir`
-    // (to `None`, as the folder has no AppData\Local); the data dir comes
-    // from SCENERY_TEST_DATA_DIR.
+    let home = tempfile::tempdir().unwrap();
     let real_home = dirs_home();
-    let client_paths = |home: &Path| {
-        [".claude", ".claude.json", ".agents", ".cursor", ".codex"].map(|p| {
-            (
-                p,
-                home.join(p)
-                    .symlink_metadata()
-                    .ok()
-                    .map(|m| m.modified().ok()),
-            )
-        })
-    };
     let real_before = client_paths(&real_home);
 
+    let mcp_install_id = "650e8400-e29b-41d4-a716-446655440000";
     let snapshot = serde_json::json!({
-        "installations": [{
-            "installation_id": "550e8400-e29b-41d4-a716-446655440000",
-            "skill_id": "win-test-skill",
-            "version": "1.0.0",
-            "state": "desired"
-        }],
+        "installations": [skill_installation()],
         "mcp_installations": [{
-            "installation_id": "650e8400-e29b-41d4-a716-446655440000",
+            "installation_id": mcp_install_id,
             "mcp_server_id": "750e8400-e29b-41d4-a716-446655440000",
             "mcp_server_name": "Win Test Server",
             "package_source": "npm:@example/win-test-mcp",
@@ -368,127 +549,229 @@ fn signed_in_daemon_does_no_client_file_work() {
         }],
         "plugin_installations": [],
         "revocations": []
-    })
-    .to_string();
+    });
+    let backend = Backend::new(&snapshot, &[(SKILL_ID, "1.0.0", skill_artifact())]);
+    let mut d = start_signed_in(&h, home.path(), &backend);
 
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    let mut server = mockito::Server::new();
-    // One catch-all per method (mockito matches the method exactly); each
-    // records the request and answers by path.
-    let mut mocks = Vec::new();
-    for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
-        let (record, body_snapshot) = (Arc::clone(&seen), snapshot.clone());
-        mocks.push(
-            server
-                .mock(method, mockito::Matcher::Any)
-                .with_status(200)
-                .with_header("content-type", "text/event-stream")
-                .with_body_from_request(move |req| {
-                    let path = req.path().to_string();
-                    record
-                        .lock()
-                        .unwrap()
-                        .push(format!("{} {}", req.method(), path));
-                    if path.starts_with("/api/devices/register") {
-                        br#"{"device_id":"win-test-device"}"#.to_vec()
-                    } else if path.starts_with("/api/sync/events") {
-                        format!("event: snapshot\ndata: {body_snapshot}\n\n").into_bytes()
-                    } else if path.starts_with("/api/sync/snapshot") {
-                        body_snapshot.clone().into_bytes()
-                    } else {
-                        b"{}".to_vec()
-                    }
-                })
-                .create(),
-        );
-    }
-
-    let mut cmd = h.command(&["daemon", "run", "--foreground"]);
-    cmd.env_remove("SCENERY_DISABLE_FILESYSTEM_RECONCILER")
-        .env("SCENERY_REGISTRY_URL", server.url())
-        .env("SCENERY_TOKEN", "scn_pat_windows_test")
-        .env("USERPROFILE", fake_home.path())
-        .env("HOME", fake_home.path())
-        .env(scenery_core::home::TEST_HOME_ENV, fake_home.path())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let mut d = DaemonGuard {
-        h: &h,
-        child: Some(cmd.spawn().unwrap()),
-    };
-
-    // Up to 20 s for the snapshot to reach the reconciler.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let held = "entry_point=\"reconciler";
-    while !h.log().contains(held) {
-        if let Some(status) = d.child().try_wait().unwrap() {
-            panic!("daemon exited ({status}); log: {}", h.log());
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the reconciler hold never showed; requests: {:?}\nlog: {}",
-            seen.lock().unwrap(),
-            h.log()
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    // A moment for anything the snapshot would have started.
+    let (real, link) = skill_places(home.path());
+    wait_until(
+        &mut d,
+        &backend,
+        Duration::from_secs(30),
+        "the skill delivered and reported installed",
+        || {
+            scenery_core::links::points_at(&link, &real)
+                && real.join("SKILL.md").is_file()
+                && reported_installed(&backend.requests())
+        },
+    );
+    // A moment for anything else the snapshot would have started.
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(d.stop(), Some(0), "log: {}", h.log());
 
     let log = h.log();
-    let requests = seen.lock().unwrap().clone();
-    // (a) nothing under the fake home, nothing changed under the real one.
-    let made: Vec<_> = std::fs::read_dir(fake_home.path())
-        .unwrap()
-        .flatten()
+    let requests = backend.requests();
+    // The link is a junction (no privilege needed), and the copy is whole.
+    assert!(
+        matches!(
+            scenery_core::reparse::classify(&link),
+            Ok(scenery_core::reparse::Entry::Link(
+                scenery_core::reparse::LinkKind::Junction
+            ))
+        ),
+        "{:?}",
+        scenery_core::reparse::classify(&link)
+    );
+    assert!(real.join("scripts").join("run.ps1").is_file());
+    assert!(real.join(".scenery-managed.json").is_file(), "the sidecar");
+    // The MCP server: no client config written, nothing recorded or reported.
+    assert!(!home.path().join(".claude.json").exists());
+    for r in &requests {
+        assert!(
+            !r.contains("/api/mcp-installations"),
+            "{r}; all: {requests:?}"
+        );
+        assert!(!r.contains(mcp_install_id), "{r}; all: {requests:?}");
+    }
+    let conn = rusqlite::Connection::open(h.root().join("state.db")).unwrap();
+    let mcp: i64 = conn
+        .query_row("SELECT COUNT(*) FROM mcp_installations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mcp, 0, "the MCP server is not recorded as installed");
+    let skills: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM installed_skills WHERE skill_id = ?1",
+            [SKILL_ID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(skills, 1);
+    let held: Vec<_> = log
+        .lines()
+        .filter(|l| {
+            l.contains(scenery_core::platform::WINDOWS_NOT_READY)
+                && l.contains("entry_point=\"reconciler (MCP and plugin events)\"")
+        })
         .collect();
-    assert!(made.is_empty(), "written under the fake home: {made:?}");
+    assert_eq!(held.len(), 1, "the config hold, once: {held:?}\nlog: {log}");
+    assert!(held[0].contains("WARN"), "{}", held[0]);
+    // No uploaded string carries the test home unmasked.
+    let home_text = home.path().display().to_string();
+    for r in &requests {
+        assert!(!r.contains(&home_text), "unmasked home in {r}");
+    }
     assert_eq!(
         client_paths(&real_home),
         real_before,
         "the real profile changed"
     );
-    // (b) no managed-paths request, no status PATCH.
-    assert!(
-        requests
-            .iter()
-            .any(|r| r.starts_with("POST /api/devices/register")),
-        "{requests:?}"
-    );
-    assert!(
-        requests.iter().any(|r| r.contains("/api/sync/")),
-        "{requests:?}"
-    );
-    for r in &requests {
-        assert!(!r.contains("managed-paths"), "{r}; all: {requests:?}");
-        assert!(!r.starts_with("PATCH "), "{r}; all: {requests:?}");
-        assert!(!r.contains("/discoveries"), "{r}; all: {requests:?}");
+}
+
+/// A Windows build that held all file work recorded IT's revoke of an
+/// installed skill (the `artifact_revocations` row) and left the skill in
+/// place: its marker row and sidecar, the real copy and Claude Code's
+/// junction. The state is made the way a daemon makes it (a first run
+/// installs the skill), then the revoke is recorded with the daemon stopped,
+/// as that build's revoke handler did. A daemon of this build, against a
+/// snapshot that carries the revocation (and still lists the install),
+/// takes the skill out within 30 s (its marker row and sidecar prove the
+/// folder is Scenery's), does not put it back, and records the revoke
+/// applied: a later pass over the unchanged home has nothing due.
+#[test]
+fn a_revoke_recorded_while_the_gate_was_closed_is_applied_when_it_opens() {
+    let h = Harness::new();
+    let home = tempfile::tempdir().unwrap();
+    let real_home = dirs_home();
+    let real_before = client_paths(&real_home);
+    let (real, link) = skill_places(home.path());
+
+    // The skill as an earlier run left it.
+    {
+        let snapshot = serde_json::json!({
+            "installations": [skill_installation()],
+            "mcp_installations": [],
+            "plugin_installations": [],
+            "revocations": []
+        });
+        let backend = Backend::new(&snapshot, &[(SKILL_ID, "1.0.0", skill_artifact())]);
+        let mut d = start_signed_in(&h, home.path(), &backend);
+        wait_until(
+            &mut d,
+            &backend,
+            Duration::from_secs(30),
+            "the first run installed the skill",
+            || {
+                scenery_core::links::points_at(&link, &real)
+                    && reported_installed(&backend.requests())
+            },
+        );
+        assert_eq!(d.stop(), Some(0), "log: {}", h.log());
     }
-    // (c) the hold is logged once per entry point, at warn.
-    let not_ready = scenery_core::platform::WINDOWS_NOT_READY;
-    for entry in [
-        "start-up file work",
-        "reconciler",
-        "drift scanner",
-        "discoveries scanner",
-    ] {
-        let lines: Vec<_> = log
-            .lines()
-            .filter(|l| l.contains(not_ready) && l.contains(&format!("entry_point=\"{entry}")))
-            .collect();
-        assert_eq!(lines.len(), 1, "{entry}: {lines:?}\nlog: {log}");
-        assert!(lines[0].contains("WARN"), "{}", lines[0]);
+    let db = h.root().join("state.db");
+    let marker_rows = |db: &Path| -> i64 {
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'skill' AND slug = ?1",
+                [SKILL_ID],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(marker_rows(&db), 1, "the marker row");
+    assert!(real.join(".scenery-managed.json").is_file(), "the sidecar");
+    assert!(matches!(
+        scenery_core::reparse::classify(&link),
+        Ok(scenery_core::reparse::Entry::Link(
+            scenery_core::reparse::LinkKind::Junction
+        ))
+    ));
+    // The revoke the gated build recorded: the row only, nothing applied.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO artifact_revocations (artifact_type, artifact_key, version, revoked_at) \
+             VALUES ('skill', ?1, '', CURRENT_TIMESTAMP)",
+            [SKILL_ID],
+        )
+        .unwrap();
+    let log_before = h.log().len();
+
+    let snapshot = serde_json::json!({
+        "installations": [skill_installation()],
+        "mcp_installations": [],
+        "plugin_installations": [],
+        "revocations": [{"artifact_type": "skill", "artifact_key": SKILL_ID, "version": null}]
+    });
+    let backend = Backend::new(&snapshot, &[(SKILL_ID, "1.0.0", skill_artifact())]);
+    let mut d = start_signed_in(&h, home.path(), &backend);
+    wait_until(
+        &mut d,
+        &backend,
+        Duration::from_secs(30),
+        "the revoked skill out of both places",
+        || real.symlink_metadata().is_err() && link.symlink_metadata().is_err(),
+    );
+    // Applied: a later pass over the unchanged home has nothing due. The
+    // teardown itself changed the home, so that is the pass after the next.
+    let settled = "due=0 new_sweep=\"no\"";
+    wait_until(
+        &mut d,
+        &backend,
+        Duration::from_secs(30),
+        "a pass with the revoke applied",
+        || {
+            h.log().get(log_before..).is_some_and(|l| {
+                l.lines()
+                    .any(|x| x.contains("revocation redelivery") && x.contains(settled))
+            })
+        },
+    );
+    assert_eq!(d.stop(), Some(0), "log: {}", h.log());
+
+    let log = h.log();
+    let log = log.get(log_before..).unwrap_or_default();
+    assert!(
+        real.symlink_metadata().is_err() && link.symlink_metadata().is_err(),
+        "put back after the revoke"
+    );
+    assert_eq!(marker_rows(&db), 0, "the marker row went with it");
+    assert!(
+        !log.contains("not applied"),
+        "the sweep found the skill still there: {log}"
+    );
+    // The copy was exactly what Scenery installed from the catalog (nobody
+    // edited it), so nothing of the user's was in it: it is removed, not
+    // backed up, on every platform (`pusher::remove_skill_locked` backs up
+    // only an own or handed-over skill, or one with an online-only file).
+    let backups = h.root().join("restore-backups");
+    let mut kept = Vec::new();
+    let mut stack = vec![backups.clone()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if e.file_type().unwrap().is_dir() {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|n| n == "SKILL.md") {
+                kept.push(p);
+            }
+        }
     }
-    // The tool the snapshot wants is not recorded as installed.
-    let conn = rusqlite::Connection::open(h.root().join("state.db")).unwrap();
-    let skills: i64 = conn
-        .query_row("SELECT COUNT(*) FROM installed_skills", [], |r| r.get(0))
-        .unwrap();
-    let mcp: i64 = conn
-        .query_row("SELECT COUNT(*) FROM mcp_installations", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!((skills, mcp), (0, 0));
+    assert!(
+        kept.iter().all(|p| !p.to_string_lossy().contains(SKILL_ID)),
+        "an unedited catalog copy was backed up: {kept:?}"
+    );
+    // Nothing reinstalled it: no second `installed` report from this run.
+    assert!(
+        !reported_installed(&backend.requests()),
+        "reinstalled after the revoke: {:?}",
+        backend.requests()
+    );
+    assert_eq!(
+        client_paths(&real_home),
+        real_before,
+        "the real profile changed"
+    );
 }
 
 /// This account's profile folder (what the daemon's `dirs::home_dir`

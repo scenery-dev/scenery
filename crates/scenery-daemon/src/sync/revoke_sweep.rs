@@ -807,7 +807,7 @@ pub(super) fn walk_world_for_test(
 }
 
 /// Test hook: take the walk slot, as a walk stuck on a dead mount would.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn hold_walk_for_test(state: &AppState) -> WalkSlot {
     try_begin_walk(state.db_path.as_std_path()).expect("walk slot is free")
 }

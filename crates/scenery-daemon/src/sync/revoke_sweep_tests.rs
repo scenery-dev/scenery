@@ -54,8 +54,8 @@ fn live_heap_bytes() -> usize {
     0
 }
 
-// Windows: its passes run the teardown through dispatch_event, which Windows holds until the Files plan, and its fixture fakes HOME, which Windows ignores; its heap check is Linux-only anyway (Files plan).
-#[cfg(unix)]
+/// The heap check is glibc only (`live_heap_bytes` is 0 elsewhere); on the
+/// other platforms the passes still run and must not panic.
 #[tokio::test]
 async fn many_snapshots_over_an_unchanged_home_keep_nothing() {
     let _home = FakeHome::new();
@@ -121,8 +121,6 @@ fn clean_pass(state: &AppState, list: &[RevocationEntry]) -> Vec<bool> {
     due
 }
 
-// Windows: run on Windows by its twin in revoke_sweep_windows_tests.rs, which points the walk at a temp home; this copy fakes HOME, which Windows ignores (Files plan).
-#[cfg(unix)]
 #[test]
 fn an_unchanged_home_is_swept_once() {
     let _home = FakeHome::new();
@@ -133,8 +131,6 @@ fn an_unchanged_home_is_swept_once() {
     assert_eq!(clean_pass(&state, &list), vec![false, false]);
 }
 
-// Windows: run on Windows by its twin in revoke_sweep_windows_tests.rs, which points the walk at a temp home; this copy fakes HOME, which Windows ignores (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_failed_teardown_is_due_on_every_pass_until_it_succeeds() {
     let _home = FakeHome::new();
@@ -168,8 +164,6 @@ fn an_entry_not_in_the_cache_is_always_due() {
     assert_eq!(p.due, vec![true]);
 }
 
-// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_new_name_in_a_skill_root_or_a_changed_list_is_swept() {
     let home = FakeHome::new();
@@ -196,8 +190,6 @@ fn a_new_name_in_a_skill_root_or_a_changed_list_is_swept() {
     assert_eq!(clean_pass(&state, &two), vec![false, true]);
 }
 
-// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_rewritten_config_with_its_mtime_set_back_is_still_seen() {
     let home = FakeHome::new();
@@ -227,8 +219,6 @@ fn a_rewritten_config_with_its_mtime_set_back_is_still_seen() {
     );
 }
 
-// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_sweep_older_than_six_hours_runs_again_on_either_clock() {
     let _home = FakeHome::new();
@@ -303,8 +293,6 @@ fn a_symlink_loop_in_a_watched_root_ends() {
     assert_eq!(clean_pass(&state, &list), vec![false]);
 }
 
-// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_same_size_write_deep_in_a_watched_tree_is_seen() {
     let home = FakeHome::new();
@@ -326,6 +314,8 @@ fn a_same_size_write_deep_in_a_watched_tree_is_seen() {
     assert_eq!(clean_pass(&state, &list), vec![true]);
 }
 
+// Windows: an MCP revoke's teardown edits a client config, which the gate holds until the Clients plan; the held case is `an_mcp_revoke_held_by_the_config_gate_stays_due` in revoke_sweep_windows_tests.rs.
+#[cfg(unix)]
 /// End to end: a revoke whose teardown errors is not filed as applied, and is
 /// torn down again by the next snapshot over the same unchanged home.
 #[tokio::test]
@@ -368,8 +358,6 @@ async fn a_teardown_that_errors_is_retried_by_the_next_snapshot() {
     ));
 }
 
-// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_leftover_that_reappears_is_removed_by_the_next_snapshot() {
     let home = FakeHome::new();
@@ -415,6 +403,7 @@ fn cpu_ms() -> f64 {
     tv(ru.ru_utime) + tv(ru.ru_stime)
 }
 
+#[cfg(unix)]
 fn read_bytes() -> u64 {
     std::fs::read_to_string("/proc/self/io")
         .ok()
@@ -473,6 +462,7 @@ async fn redelivery_cost() {
 
 /// Prints the per-root digests of the REAL home (read only: stat calls), to
 /// compare two runs minutes apart. `SCENERY_SWEEP_ROOT` is the state dir.
+#[cfg(unix)]
 #[test]
 #[ignore = "diagnostic; run by hand against a real home"]
 fn print_real_home_digests() {
@@ -488,6 +478,8 @@ fn print_real_home_digests() {
     }
 }
 
+// Windows: an MCP revoke's teardown edits a client config, which the gate holds until the Clients plan; the held case is `an_mcp_revoke_held_by_the_config_gate_stays_due` in revoke_sweep_windows_tests.rs.
+#[cfg(unix)]
 /// The real box: 46 revoked MCP servers with no local row, and a
 /// `~/.claude.json`. Their teardowns run in parallel and each rewrites
 /// `managed-mcp.json`; they raced on one temp file, some failed, and a failed
@@ -626,8 +618,6 @@ fn a_linked_claude_folder_still_has_its_top_level_files_watched() {
     assert_eq!(clean_pass(&state, &list), vec![true]);
 }
 
-// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
-#[cfg(unix)]
 /// A walk still running (a stuck mount) is not started again; meanwhile
 /// everything counts as changed and nothing is recorded.
 #[test]
@@ -783,6 +773,7 @@ async fn real_shape_sync_pass() {
     }
 }
 
+#[cfg(unix)]
 fn phase(what: &str) {
     if std::env::var_os("SCENERY_BENCH_PHASE_TRACE").is_some() {
         let ms = std::time::SystemTime::now()

@@ -174,6 +174,38 @@ fn a_junction_swapped_to_an_identical_tree_is_seen() {
     assert_ne!(digests(root.path()), d1, "the swapped junction is seen");
 }
 
+/// Scenery's own Claude Code entry on Windows is a junction
+/// (`links::create_dir_link`) to the real copy in `~/.agents/skills`: over an
+/// untouched home the digest holds (the junction is not a refused link and
+/// not an unreadable entry, so the sweep stays efficient), and an edit inside
+/// the real copy is seen.
+#[test]
+fn scenerys_own_junctions_keep_the_digest_steady() {
+    let home = TempHome::new();
+    let (_t, state) = new_state();
+    let real = home.path().join(".agents").join("skills").join("x");
+    std::fs::create_dir_all(&real).unwrap();
+    let md = real.join("SKILL.md");
+    std::fs::write(&md, "---\nname: x\n---\n").unwrap();
+    let claude = home.path().join(".claude").join("skills");
+    std::fs::create_dir_all(&claude).unwrap();
+    let link = claude.join("x");
+    scenery_core::links::create_dir_link(&real, &link).unwrap();
+    assert!(
+        scenery_core::links::points_at(&link, &real),
+        "a junction to the copy"
+    );
+    let root = state.root_dir.as_std_path();
+    let d1 = digests(root);
+    never_capped(&d1);
+    assert_eq!(digests(root), d1, "Scenery's own junction keeps the digest");
+    let (_, unseen) = walk_world_for_test(root);
+    assert!(unseen.is_empty(), "{unseen:?}");
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(&md, "---\nname: x\n---\nedited\n").unwrap();
+    assert_ne!(digests(root), d1, "an edit in the real copy is seen");
+}
+
 fn entry(key: &str) -> RevocationEntry {
     RevocationEntry {
         artifact_type: "skill".into(),
@@ -205,36 +237,6 @@ fn clean_pass(state: &AppState, list: &[RevocationEntry]) -> Vec<bool> {
     let all: Vec<usize> = (0..list.len()).collect();
     finish(state, gen, list, &all);
     due
-}
-
-#[test]
-fn an_unchanged_home_is_swept_once() {
-    let _home = TempHome::new();
-    let (_t, state) = new_state();
-    let list = [entry("a"), entry("b")];
-    assert_eq!(clean_pass(&state, &list), vec![true, true], "first sweep");
-    assert_eq!(clean_pass(&state, &list), vec![false, false]);
-    assert_eq!(clean_pass(&state, &list), vec![false, false]);
-}
-
-#[test]
-fn a_failed_teardown_is_due_on_every_pass_until_it_succeeds() {
-    let _home = TempHome::new();
-    let (_t, state) = new_state();
-    let old = [entry("a")];
-    clean_pass(&state, &old);
-    assert_eq!(clean_pass(&state, &old), vec![false]);
-    let list = [entry("a"), entry("b")];
-    let (due, gen) = pass(&state, &list);
-    assert_eq!(due, vec![false, true], "only the new entry");
-    finish(&state, gen, &list, &[0]);
-    for _ in 0..3 {
-        let (due, _) = pass(&state, &list);
-        assert_eq!(due, vec![false, true], "only the failed entry is retried");
-    }
-    let (_, gen) = pass(&state, &list);
-    finish(&state, gen, &list, &[1]);
-    assert_eq!(clean_pass(&state, &list), vec![false, false]);
 }
 
 #[test]

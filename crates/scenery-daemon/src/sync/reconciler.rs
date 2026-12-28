@@ -5815,8 +5815,7 @@ mod revoke_redelivery_tests;
 #[path = "signed_mcp_tests.rs"]
 mod signed_mcp_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "revoke_sweep_tests.rs"]
 mod revoke_sweep_tests;
 
