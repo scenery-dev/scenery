@@ -102,46 +102,59 @@ case "$TOKEN" in
   ''|*[!0-9a-f]*) echo "win-session: could not make a lock token" >&2; exit 125 ;;
 esac
 
+# PowerShell helpers sent with every command that touches a path the test user can
+# write (out\, secret\): Administrator never follows or recurses through a link there.
+# shellcheck disable=SC2016
+PS_LINK='function Test-Link($p) { $i = Get-Item -Force -LiteralPath $p -ErrorAction SilentlyContinue; if ($null -eq $i) { return $false }; return [bool]($i.Attributes -band [IO.FileAttributes]::ReparsePoint) };
+function Test-Plain($p) { $i = Get-Item -Force -LiteralPath $p -ErrorAction SilentlyContinue; return (($null -ne $i) -and (-not $i.PSIsContainer) -and (-not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint))) };'
 # shellcheck disable=SC2016  # remote PowerShell is intentionally single-quoted
-R_BEGIN='<# scn:begin #> $tok="'"$TOKEN"'"; $ttl='"$((TIMEOUT + 120))"'; $ErrorActionPreference="Stop";
+R_BEGIN='<# scn:begin #> '"$PS_LINK"' $tok="'"$TOKEN"'"; $ttl='"$((TIMEOUT + 120))"'; $ErrorActionPreference="Stop";
 $s="C:\scenery-session"; $l="$s\lock"; $o="$l\owner";
-if (-not (Test-Path $s)) { [Console]::Error.WriteLine("C:\scenery-session is missing"); exit 77 };
+if (-not (Test-Path -LiteralPath $s)) { [Console]::Error.WriteLine("C:\scenery-session is missing"); exit 77 };
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds();
 $running = ((Get-ScheduledTask -TaskName ScenerySession).State -eq "Running");
-if (Test-Path $l) {
-  $exp = 0; if (Test-Path $o) { $p = (Get-Content -Raw -Path $o).Trim().Split(" "); if ($p.Count -ge 2) { $exp = [long]$p[1] } };
+if (Test-Path -LiteralPath $l) {
+  $exp = 0; if (Test-Path -LiteralPath $o) { $p = (Get-Content -Raw -LiteralPath $o).Trim().Split(" "); if ($p.Count -ge 2) { $exp = [long]$p[1] } };
   if ($running -or ($exp -gt $now)) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
-  Remove-Item -Recurse -Force $l
+  Remove-Item -Force -LiteralPath $o -ErrorAction SilentlyContinue; Remove-Item -Force -LiteralPath $l
 } elseif ($running) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
-try { New-Item -ItemType Directory -Path $l | Out-Null } catch {
-  if (Test-Path $l) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
+try { New-Item -ItemType Directory -LiteralPath $l | Out-Null } catch {
+  if (Test-Path -LiteralPath $l) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
   [Console]::Error.WriteLine("could not create the lock: " + $_.Exception.Message); exit 77 };
-Set-Content -Path $o -Value ("$tok " + ($now + $ttl)) -Encoding ASCII;
-Remove-Item -Force -ErrorAction SilentlyContinue "$s\secret\code";
+Set-Content -LiteralPath $o -Value ("$tok " + ($now + $ttl)) -Encoding ASCII;
+foreach ($f in @("$s\secret\code")) { if (Test-Path -LiteralPath $f) { Remove-Item -Force -LiteralPath $f -ErrorAction SilentlyContinue } };
 $job = [Console]::In.ReadToEnd();
-if (Test-Path "$s\out") { Remove-Item -Recurse -Force "$s\out" };
-New-Item -ItemType Directory -Force -Path "$s\out" | Out-Null;
-if (Test-Path "$s\out\done") { [Console]::Error.WriteLine("could not clear out\done"); exit 76 };
-Set-Content -Path "$s\job.ps1" -Value $job -Encoding UTF8; exit 0'
+$out = "$s\out";
+if (-not (Test-Path -LiteralPath $out) -or (Test-Link $out) -or -not (Get-Item -Force -LiteralPath $out).PSIsContainer) { [Console]::Error.WriteLine("out is missing, a link or not a folder; refusing"); exit 78 };
+foreach ($n in @("done", "job.log")) { $f = "$out\$n";
+  if (Test-Path -LiteralPath $f) { if (-not (Test-Plain $f)) { [Console]::Error.WriteLine("out\$n is a link or a folder; refusing"); exit 78 };
+    Remove-Item -Force -LiteralPath $f } };
+if (Test-Path -LiteralPath "$out\done") { [Console]::Error.WriteLine("could not clear out\done"); exit 76 };
+if (Test-Link "$s\job.ps1") { [Console]::Error.WriteLine("job.ps1 is a link; refusing"); exit 78 };
+Set-Content -LiteralPath "$s\job.ps1" -Value $job -Encoding UTF8; exit 0'
 # shellcheck disable=SC2016
-R_SECRET='<# scn:secret #> $ErrorActionPreference="Stop"; $c = [Console]::In.ReadToEnd().Trim();
-Set-Content -Path "C:\scenery-session\secret\code" -Value $c -NoNewline -Encoding ASCII; exit 0'
+R_SECRET='<# scn:secret #> '"$PS_LINK"' $ErrorActionPreference="Stop"; $c = [Console]::In.ReadToEnd().Trim();
+$d = "C:\scenery-session\secret"; $f = "$d\code";
+if ((Test-Link $d) -or (Test-Link $f)) { [Console]::Error.WriteLine("secret or secret\code is a link; refusing"); exit 78 };
+Set-Content -LiteralPath $f -Value $c -NoNewline -Encoding ASCII; exit 0'
 # shellcheck disable=SC2016
 R_START='<# scn:start #> $ErrorActionPreference="Stop"; Start-ScheduledTask -TaskName ScenerySession; exit 0'
 # shellcheck disable=SC2016
-R_POLL='<# scn:poll #> $f = "C:\scenery-session\out\done";
-if (Test-Path $f) { "DONE:" + ([string](Get-Content -Raw -Path $f)).Trim() } else { "PENDING" }; exit 0'
+R_POLL='<# scn:poll #> '"$PS_LINK"' $o = "C:\scenery-session\out"; $f = "$o\done";
+if ((Test-Link $o) -or (Test-Link $f)) { "UNSAFE" } elseif (Test-Path -LiteralPath $f) { if (Test-Plain $f) { "DONE:" + ([string](Get-Content -Raw -LiteralPath $f)).Trim() } else { "UNSAFE" } } else { "PENDING" }; exit 0'
 # shellcheck disable=SC2016
-R_LOG='<# scn:log #> $f = "C:\scenery-session\out\job.log"; if (Test-Path $f) { Get-Content -Raw -Path $f }; exit 0'
+R_LOG='<# scn:log #> '"$PS_LINK"' $o = "C:\scenery-session\out"; $f = "$o\job.log";
+if ((Test-Link $o) -or ((Test-Path -LiteralPath $f) -and -not (Test-Plain $f))) { [Console]::Error.WriteLine("out\job.log is a link or a folder; refusing to read it"); exit 78 };
+if (Test-Path -LiteralPath $f) { Get-Content -Raw -LiteralPath $f }; exit 0'
 # Removes the lock and the code file only if the lock holds our token; with
 # $stop=1 it also stops the task first (same token check).
 # shellcheck disable=SC2016,SC2329  # remote PowerShell; used from the EXIT trap
 make_cleanup() {
   printf '%s' '<# scn:cleanup #> $tok="'"$TOKEN"'"; $stop='"$1"'; $l="C:\scenery-session\lock"; $o="$l\owner";
-if ((Test-Path $o) -and ((Get-Content -Raw -Path $o).Trim().Split(" ")[0] -eq $tok)) {
+if ((Test-Path -LiteralPath $o) -and ((Get-Content -Raw -LiteralPath $o).Trim().Split(" ")[0] -eq $tok)) {
   if ($stop -eq 1) { Stop-ScheduledTask -TaskName ScenerySession -ErrorAction SilentlyContinue };
-  Remove-Item -Force -ErrorAction SilentlyContinue "C:\scenery-session\secret\code";
-  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $l }; exit 0'
+  Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath "C:\scenery-session\secret\code";
+  Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $o; Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $l }; exit 0'
 }
 
 LOCKED=0
@@ -159,6 +172,12 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'STOP=1; exit 130' INT TERM
+
+# Prints out\job.log without CR and without a leading UTF-8 BOM; returns ssh's status.
+showlog() {
+  rsh "$R_LOG" < /dev/null | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//'
+  return "${PIPESTATUS[0]}"
+}
 
 infra() { echo "win-session: $1" >&2; exit 125; }
 
@@ -217,11 +236,12 @@ while :; do
     FAILS=0
     case "$line" in
       DONE:*) DONE="${line#DONE:}"; break ;;
+      UNSAFE) STOP=1; infra "out\\done or out\\ on the box is a link or a folder; refusing to read it" ;;
     esac
   fi
   if [ $((SECONDS - START)) -ge "$TIMEOUT" ]; then
     STOP=1
-    rsh "$R_LOG" < /dev/null | tr -d '\r'
+    showlog
     echo "win-session: timed out after ${TIMEOUT}s; the job was stopped" >&2
     exit 124
   fi
@@ -229,8 +249,7 @@ while :; do
 done
 
 # 4. Print the log, then exit with the job's code.
-rsh "$R_LOG" < /dev/null | tr -d '\r'
-[ "${PIPESTATUS[0]}" = 0 ] || echo "win-session: warning: could not read out\\job.log" >&2
+showlog || echo "win-session: warning: could not read out\\job.log" >&2
 case "$DONE" in
   -[0-9]*)
     case "${DONE#-}" in

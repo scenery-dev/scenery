@@ -64,7 +64,7 @@ case "$kind" in
     else
       printf 'PENDING\r\n'
     fi ;;
-  log) printf 'fake job log line\r\n' ;;
+  log) [ "${FAKE_LOG_BOM:-0}" = 1 ] && printf '\357\273\277'; printf 'fake job log line\r\n' ;;
 esac
 exit 0
 FAKE
@@ -82,7 +82,7 @@ new_case() {
   REC="$TMP/rec.$1"
   rm -rf "$REC"; mkdir -p "$REC"
   export REC
-  unset FAKE_SSH_FAIL FAKE_BEGIN_RC FAKE_PENDING_POLLS FAKE_DONE_LINE FAKE_POLL_FAIL FAKE_NOW FAKE_TASK_RUNNING FAKE_NO_SESSION_DIR FAKE_STEAL_LOCK
+  unset FAKE_LOG_BOM FAKE_SSH_FAIL FAKE_BEGIN_RC FAKE_PENDING_POLLS FAKE_DONE_LINE FAKE_POLL_FAIL FAKE_NOW FAKE_TASK_RUNNING FAKE_NO_SESSION_DIR FAKE_STEAL_LOCK
 }
 
 # run_script <stdin-file> <args...>: runs with the fake PATH; sets RC, OUT, ERR.
@@ -105,7 +105,7 @@ kind_files() {
   done
 }
 count_kind() { kind_files "$1" kind | wc -l | tr -d ' '; }
-first_no() { local f; f=$(kind_files "$1" kind | head -1); f=${f%.kind}; echo "${f##*/}"; }
+first_no() { local f; f=$(kind_files "$1" kind | awk 'NR==1'); f=${f%.kind}; echo "${f##*/}"; }
 
 # 0. The script must exist (this is the case that fails first).
 if [ ! -f "$SCRIPT" ]; then
@@ -286,6 +286,34 @@ new_case 23
 FAKE_DONE_LINE="DONE:-1073741819" run_script "$TMP/empty" run -- 'x'
 check "run: negative exit code exits 1" 1 "$RC"
 case "$ERR" in *"-1073741819"*) ok "run: negative code named in the message";; *) bad "run: negative code not in message ($ERR)";; esac
+
+# 13. the box side never deletes or reads through a link in the shared out\ folder.
+new_case 24
+run_script "$TMP/empty" run -- 'x'
+bt=$(cat "$REC/$(first_no begin).args")
+if printf '%s' "$bt" | grep -q -F -e 'Recurse'; then bad "begin holds a recursive delete"; else ok "begin: no recursive delete anywhere"; fi
+if printf '%s' "$bt" | grep -q -F -e '$out = "$s\out"' && ! printf '%s' "$bt" | grep -q -e 'Remove-Item[^;]*\$out[^\\]*;' ; then ok "begin: out\\ itself is never deleted"; else bad "begin: out\\ may be deleted"; fi
+case "$bt" in *'@("done", "job.log")'*'Remove-Item -Force -LiteralPath $f'*) ok "begin: deletes done and job.log by literal name";; *) bad "begin: no by-name delete of done/job.log";; esac
+case "$bt" in *'ReparsePoint'*'out is missing, a link or not a folder'*) ok "begin: reparse-point check on out and on each file";; *) bad "begin: reparse-point check missing";; esac
+if printf '%s' "$bt" | grep -q -E 'New-Item[^;]*\$out'; then bad "begin: recreates out\\"; else ok "begin: does not recreate out\\"; fi
+for k in poll log begin cleanup; do
+  t=$(cat "$REC/$(first_no $k).args")
+  case "$t" in *Recurse*) bad "$k: recursive delete";; *) ok "$k: no recursive delete";; esac
+done
+case "$(cat "$REC/$(first_no poll).args")$(cat "$REC/$(first_no log).args")" in *'Test-Link'*'Test-Link'*) ok "poll and log: reparse-point check before reading";; *) bad "poll/log: no reparse-point check";; esac
+if cat "$REC"/*.args | grep -E 'Get-Content|Set-Content|Remove-Item' | grep -v -e 'LiteralPath' | grep -q .; then bad "a path cmdlet lacks -LiteralPath"; else ok "all box-side path cmdlets use -LiteralPath"; fi
+# UNSAFE poll answer stops the run with 125, not a timeout
+new_case 25
+FAKE_DONE_LINE=UNSAFE run_script "$TMP/empty" run -- 'x'
+check "poll: link in out\\ exits 125" 125 "$RC"
+check "poll: link case stops the task" 1 "$(kind_files cleanup args | xargs grep -l -F -e '$stop=1' | wc -l | tr -d ' ')"
+# timeout stops the task and the log has no BOM
+new_case 26
+POLL=1 FAKE_DONE_LINE=never run_script "$TMP/empty" run --timeout 2 -- 'x'
+check "timeout (124) cleanup asks to stop the task" 1 "$(kind_files cleanup args | xargs grep -l -F -e '$stop=1' | wc -l | tr -d ' ')"
+new_case 27
+FAKE_LOG_BOM=1 run_script "$TMP/empty" run -- 'x'
+if [ "$(head -c 3 "$TMP/out" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ]; then bad "log: BOM not stripped"; else ok "log: leading UTF-8 BOM stripped"; fi
 
 echo "---"
 echo "passed: $PASS  failed: $FAIL"
