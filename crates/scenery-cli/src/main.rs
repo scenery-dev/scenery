@@ -2256,10 +2256,12 @@ async fn direct_registry_install(
         db_path: db_path.clone(),
         block_third_party_inference: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
-    let registry = RegistryClient::new(&url).with_stored_auth(&state);
-
     let requested_version = version.map(|v| v.to_string());
+    // The registry client wraps a blocking HTTP client, which must not be
+    // built on the async executor thread (it panics there), so it is built
+    // inside the blocking task.
     let installed_version = tokio::task::spawn_blocking(move || {
+        let registry = RegistryClient::new(&url).with_stored_auth(&state);
         install_from_registry(&state, &registry, &skill_id, requested_version.as_deref())
     })
     .await
@@ -5388,7 +5390,8 @@ async fn cmd_plugin_install(
 }
 
 /// What `plugin install` says after the request was accepted. On Windows the
-/// daemon does no AI-client file work yet, so it does not promise one.
+/// daemon does not edit AI-client configs yet (Clients plan), so it does not
+/// promise one.
 fn plugin_requested_message() -> &'static str {
     if cfg!(windows) {
         "Requested. Adding plugins to Claude Code is not available on Windows yet in this \
@@ -6455,7 +6458,7 @@ mod commands_tests;
 
 #[cfg(test)]
 mod plugin_requested_message_tests {
-    /// Windows does no AI-client file work yet, so `plugin install` never
+    /// Windows does not edit AI-client configs yet, so `plugin install` never
     /// promises the daemon will register the plugin there.
     #[test]
     fn promises_registration_only_where_it_happens() {

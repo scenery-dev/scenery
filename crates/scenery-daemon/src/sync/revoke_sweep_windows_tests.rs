@@ -1,7 +1,7 @@
 //! The revoke-sweep fingerprint on Windows: it sees what a rewrite with its
 //! mtime put back, a file renamed over another or a swapped junction leave
 //! behind, it holds over an untouched tree, and a sweep the Windows client
-//! files gate held is never remembered as done.
+//! config gate held is never remembered as done.
 //!
 //! Every test points the walk at a temp home (`HomeOverride`):
 //! `dirs::home_dir` reads the profile folder whatever `HOME` says, and tests

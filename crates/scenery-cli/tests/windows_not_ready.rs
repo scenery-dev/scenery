@@ -24,14 +24,6 @@ use std::time::SystemTime;
 /// Path -> (is_dir, size, modified).
 type Fingerprint = BTreeMap<PathBuf, (bool, u64, Option<SystemTime>)>;
 
-fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_scenery"))
-        .args(args)
-        .env_remove("SCENERY_REGISTRY_URL")
-        .output()
-        .unwrap()
-}
-
 /// The real per-user locations a Scenery command could create or change.
 fn watched() -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -74,12 +66,22 @@ fn snapshot() -> Fingerprint {
     out
 }
 
+/// Runs `args` with a temp home and a temp data dir (nothing in either yet),
+/// returning the output and the data dir. Every child process in this file
+/// goes through here, so none reads or writes the real profile or a real
+/// `state.db`.
+fn run_temp(args: &[&str]) -> Output {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    run_in_temp_home(args, home.path(), &data.path().join("Scenery"))
+}
+
 #[test]
 fn unfinished_windows_paths_fail_loudly() {
     let cases: [&[&str]; 2] = [&["daemon", "install"], &["daemon", "uninstall"]];
     for args in cases {
         let before = snapshot();
-        let out = run(args);
+        let out = run_temp(args);
         let after = snapshot();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{args:?} exited 0; stderr: {stderr}");
@@ -93,7 +95,7 @@ fn unfinished_windows_paths_fail_loudly() {
 
 #[test]
 fn version_works_on_windows() {
-    let out = run(&["--version"]);
+    let out = run_temp(&["--version"]);
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -153,25 +155,29 @@ fn assert_refused(cases: &[&[&str]], message: &str) {
 }
 
 /// `skill install` is lifted: it reaches the (unreachable) registry and
-/// fails with a connection error, not the not-ready hold, and the real
-/// profile is unchanged.
+/// fails with exit 1 and the registry connection error, not a hold, a
+/// bootstrap failure or a panic, and the real profile is unchanged.
 #[test]
 fn skill_commands_run_in_the_test_home() {
     for args in [
         &["skill", "install", "some-skill"][..],
         &["skill", "install", "--link", "some-skill"][..],
     ] {
-        let home = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let root = data.path().join("Scenery");
         let before = snapshot();
-        let out = run_in_temp_home(args, home.path(), &root);
+        let out = run_temp(args);
         let after = snapshot();
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success(), "{args:?} exited 0; stderr: {stderr}");
+        assert_eq!(out.status.code(), Some(1), "{args:?}; stderr: {stderr}");
         assert!(
-            !stderr.contains(WINDOWS_NOT_READY) && !stderr.contains(NOT_OFFERED_ON_WINDOWS),
-            "{args:?} was refused: {stderr}"
+            stderr.contains("failed to reach registry at http://127.0.0.1:9/"),
+            "{args:?} did not fail on the registry connection: {stderr}"
+        );
+        assert!(
+            !stderr.contains(WINDOWS_NOT_READY)
+                && !stderr.contains(NOT_OFFERED_ON_WINDOWS)
+                && !stderr.contains("failed to bootstrap state")
+                && !stderr.contains("panicked"),
+            "{args:?} failed for another reason: {stderr}"
         );
         assert_eq!(before, after, "{args:?} changed the real profile");
     }
@@ -282,7 +288,7 @@ fn free_mode_and_mac_app_commands_are_not_offered() {
 }
 
 /// The read-only commands Windows keeps still run (whatever their answer, it
-/// is not a refusal) and create nothing.
+/// is not a refusal), in a temp home, and create nothing in the real profile.
 #[test]
 fn read_only_commands_still_run() {
     let cases: [&[&str]; 3] = [
@@ -291,16 +297,12 @@ fn read_only_commands_still_run() {
         &["sync", "status", "--json"],
     ];
     for args in cases {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".claude")).unwrap();
         let data = tempfile::tempdir().unwrap();
         let root = data.path().join("Scenery");
         let before = snapshot();
-        let out = Command::new(env!("CARGO_BIN_EXE_scenery"))
-            .args(args)
-            .env("SCENERY_TEST_DATA_DIR", &root)
-            .env("SCENERY_DISABLE_KEYCHAIN", "1")
-            .env_remove("SCENERY_REGISTRY_URL")
-            .output()
-            .unwrap();
+        let out = run_in_temp_home(args, home.path(), &root);
         let after = snapshot();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -308,6 +310,11 @@ fn read_only_commands_still_run() {
             "{args:?} was refused: {stderr}"
         );
         assert!(!root.exists(), "{args:?} created the data dir");
+        assert_eq!(
+            std::fs::read_dir(home.path()).unwrap().count(),
+            1,
+            "{args:?} wrote into the home"
+        );
         assert_eq!(before, after, "{args:?} changed the real profile");
     }
 }
