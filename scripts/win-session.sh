@@ -102,16 +102,25 @@ else
     [A-Za-z]:\\*.exe) ;;
     *) echo "SCENERY_WIN_RUNNER must be an absolute Windows path to an .exe" >&2; exit 2 ;;
   esac
-  case "${RUNNER#?:}" in
-    *[!A-Za-z0-9_.\\\ -]*) echo "SCENERY_WIN_RUNNER may hold only letters, digits, space, _ . - and \\" >&2; exit 2 ;;
-  esac
+  # LC_ALL=C: ranges like a-z then mean ASCII only, in every locale.
+  runner_chars_ok() {
+    local LC_ALL=C
+    case "${RUNNER#?:}" in *[!A-Za-z0-9_.\\\ -]*) return 1 ;; esac
+  }
+  runner_chars_ok || { echo "SCENERY_WIN_RUNNER may hold only ASCII letters, digits, space, _ . - and \\" >&2; exit 2; }
+  # Around the runner call the job uses Continue and merges the runner's stderr
+  # (its log and WARN lines) into the output as plain text, so no stderr line can
+  # end the job or change its exit code, which comes from $LASTEXITCODE right
+  # after the call. The finally still removes SCN_PAIR_CODE.
   # shellcheck disable=SC2016
   JOB='$ErrorActionPreference = "Stop"
 $exe = "'"$RUNNER"'"
 $f = "C:\scenery-session\secret\code"
 try { $env:SCN_PAIR_CODE = (Get-Content -Raw -Path $f).Trim() } finally { Remove-Item -Force -Path $f -ErrorAction SilentlyContinue }
-if (-not (Test-Path -LiteralPath $exe)) { Remove-Item Env:SCN_PAIR_CODE; [Console]::Error.WriteLine("win-session: no runner at $exe; set SCENERY_WIN_RUNNER"); exit 2 }
-try { $null | & $exe auth pair --registry-url https://dev.scenery.dev; $rc = $LASTEXITCODE } finally { Remove-Item Env:SCN_PAIR_CODE -ErrorAction SilentlyContinue }
+if (-not (Test-Path -LiteralPath $exe)) { Remove-Item Env:SCN_PAIR_CODE -ErrorAction SilentlyContinue; [Console]::Error.WriteLine("win-session: no runner at $exe; set SCENERY_WIN_RUNNER"); exit 2 }
+$rc = 1
+try { $ErrorActionPreference = "Continue"; $null | & $exe auth pair --registry-url https://dev.scenery.dev 2>&1 | ForEach-Object { "$_" }; $rc = $LASTEXITCODE }
+finally { $ErrorActionPreference = "Stop"; Remove-Item Env:SCN_PAIR_CODE -ErrorAction SilentlyContinue }
 exit $rc'
 fi
 # Put before every job: standard input becomes NUL for the job's powershell and
@@ -119,7 +128,9 @@ fi
 # input at once), so nothing can wait for a key nobody presses. Read-Host reads
 # the console itself, so it is replaced by a function that fails at once. Other
 # direct console reads ($Host.UI) still wait; the progress lines and the timeout
-# show them. A failure here is reported and the job still runs.
+# show them. A failure here is reported and the job still runs. It leaves
+# $ErrorActionPreference alone, so a run job's native stderr is no failure
+# unless the job itself sets Stop.
 # shellcheck disable=SC2016
 NOINPUT='try { Add-Type -Namespace ScnSession -Name NoInput -MemberDefinition @"
 [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

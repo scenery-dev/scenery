@@ -239,7 +239,11 @@ jobtxt=$(cat "$REC/$(first_no begin).stdin")
 case "$jobtxt" in *'SCN_PAIR_CODE'*'secret\code'*) ok "pair: job reads secret\\code into SCN_PAIR_CODE";; *'secret\code'*'SCN_PAIR_CODE'*) ok "pair: job reads secret\\code into SCN_PAIR_CODE";; *) bad "pair: job lacks SCN_PAIR_CODE/secret\\code";; esac
 case "$jobtxt" in *'Remove-Item'*) ok "pair: job deletes the code file";; *) bad "pair: job does not delete the code file";; esac
 case "$jobtxt" in *'$exe = "C:\Users\scntest\scenery-test\scenery.exe"'*'$null | & $exe auth pair --registry-url https://dev.scenery.dev'*) ok "pair: job runs the runner by its full path, no input, against dev";; *) bad "pair: job lacks the full-path auth pair command";; esac
-case "$jobtxt" in *'Test-Path -LiteralPath $exe'*) ok "pair: job says so when the runner is missing";; *) bad "pair: no check for the runner path";; esac
+case "$jobtxt" in *'Test-Path -LiteralPath $exe'*'Remove-Item Env:SCN_PAIR_CODE -ErrorAction SilentlyContinue; [Console]::Error.WriteLine("win-session: no runner'*) ok "pair: job says so when the runner is missing";; *) bad "pair: no check for the runner path";; esac
+case "$jobtxt" in *'try { $ErrorActionPreference = "Continue"; $null | & $exe auth pair --registry-url https://dev.scenery.dev 2>&1 | ForEach-Object { "$_" }; $rc = $LASTEXITCODE }'*) ok "pair: runner stderr merged as text under Continue, exit code from LASTEXITCODE right after";; *) bad "pair: runner call can be failed by its stderr";; esac
+case "$jobtxt" in *'finally { $ErrorActionPreference = "Stop"; Remove-Item Env:SCN_PAIR_CODE -ErrorAction SilentlyContinue }'*'exit $rc'*) ok "pair: finally removes SCN_PAIR_CODE, then exits with the runner code";; *) bad "pair: no finally around the runner call";; esac
+pre=${jobtxt%%\$ErrorActionPreference = \"Stop\"*}
+case "$pre" in *ErrorActionPreference*) bad "preamble sets ErrorActionPreference";; *'SetStdHandle'*) ok "preamble leaves ErrorActionPreference alone";; *) bad "preamble missing before the pair job";; esac
 if [ "$(first_no begin)" -lt "$sec_no" ] && [ "$sec_no" -lt "$(first_no start)" ]; then ok "pair: order is job, secret, start"; else bad "pair: wrong call order"; fi
 case "$OUT$ERR" in *"$CODE"*) bad "pair: code echoed";; *) ok "pair: code not echoed";; esac
 
@@ -455,6 +459,10 @@ new_case 48
 printf '%s\n' "$CODE" > "$TMP/code_in"
 SCENERY_WIN_RUNNER='C:\x"; whoami; ".exe' run_script "$TMP/code_in" pair
 check "pair: unsafe SCENERY_WIN_RUNNER refused before ssh" "2 0" "$RC $(cat "$REC/n" 2>/dev/null || echo 0)"
+new_case 53
+printf '%s\n' "$CODE" > "$TMP/code_in"
+LC_ALL=en_US.UTF-8 SCENERY_WIN_RUNNER=$'C:\\Us\xc3\xa9rs\\scenery.exe' run_script "$TMP/code_in" pair
+check "pair: non-ASCII SCENERY_WIN_RUNNER refused in a UTF-8 locale" "2 0" "$RC $(cat "$REC/n" 2>/dev/null || echo 0)"
 # 16e. the secret write only writes under our own lock.
 new_case 49
 printf '%s\n' "$CODE" > "$TMP/code_in"
