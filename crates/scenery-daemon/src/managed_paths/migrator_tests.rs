@@ -564,6 +564,8 @@ fn copy_dir_recursive_copies_nested_files() {
 }
 
 /// Helpers for the marketplace-adoption tests below.
+// Windows: only the held marketplace test uses it, held until the Clients plan.
+#[cfg(unix)]
 fn marketplace_plugin_item(home: &std::path::Path, mkt: &str, slug: &str) -> MigrationItem {
     let dir = home
         .join(".claude/plugins/marketplaces")
@@ -583,7 +585,7 @@ fn marketplace_plugin_item(home: &std::path::Path, mkt: &str, slug: &str) -> Mig
     }
 }
 
-// Windows: writes ~/.claude/plugins/known_marketplaces.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/known_marketplaces.json, held until the Clients plan.
 #[cfg(unix)]
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // HOME is process-global; serialised via ENV_MUTEX

@@ -26,6 +26,8 @@ impl Home {
             _guard: guard,
         }
     }
+    // Windows: only the held install test reads it, held until the Clients plan.
+    #[cfg(unix)]
     fn claude_json(&self) -> std::path::PathBuf {
         self._tmp.path().join(".claude.json")
     }
@@ -192,7 +194,7 @@ async fn only_the_signed_definition_is_stored_never_the_unsigned_siblings() {
     );
 }
 
-// Windows: writes ~/.claude.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude.json, held until the Clients plan.
 #[cfg(unix)]
 #[tokio::test]
 async fn verified_stdio_install_registers_pushes_and_aggregates_immediately() {

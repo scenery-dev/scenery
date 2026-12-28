@@ -1526,7 +1526,7 @@ mod market_plugins {
         assert_ne!(it["content_hash"], h0, "{it}");
     }
 
-    // Windows: an edited ~/.codex/hooks.json entry reads as not checked, held until the Clients plan (Clients plan).
+    // Windows: market is not offered on Windows; config_parts::store_needles matches the literal "/market/plugins/", which the "\" store path never holds, so the edited hook reads as not checked (a defect if a Windows-offered feature reuses it).
     #[cfg(unix)]
     #[test]
     fn a_flagged_hook_command_is_checked_with_its_event_label() {

@@ -749,7 +749,7 @@ async fn first_run_device_exchange_succeeds_and_starts_session() {
     );
 }
 
-// Windows: writes ~/.claude.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude.json, held until the Clients plan.
 #[cfg(unix)]
 /// Claude Code `/mcp` Authenticate on a never-paired daemon: once the
 /// device exchange saves the session and sync starts, the deferred start-up

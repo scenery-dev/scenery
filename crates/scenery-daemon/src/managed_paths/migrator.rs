@@ -585,7 +585,6 @@ fn buffer_audit_event(
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-// Windows: writes ~/.claude/plugins/known_marketplaces.json, held until the Clients plan (Clients plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "migrator_tests.rs"]
 mod migrator_tests;

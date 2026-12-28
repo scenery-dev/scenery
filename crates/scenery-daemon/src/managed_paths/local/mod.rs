@@ -561,10 +561,10 @@ mod toml_block_tests;
 #[cfg(all(test, unix))]
 mod ops_tests;
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude.json, held until the Clients plan.
 #[cfg(all(test, unix))]
 mod device_remove_plugin_tests;
-// Windows: free local mode is not offered on Windows (design non-goal).
+// Windows: the setup pushes the server into ~/.claude.json, held until the Clients plan (this is Teams Remove, not free mode).
 #[cfg(all(test, unix))]
 mod device_remove_tests;
 // Unix only: these tests build skill trees with symlinks and Unix modes.

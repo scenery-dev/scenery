@@ -130,7 +130,7 @@ fn read_installed_plugins(home: &std::path::Path) -> serde_json::Value {
 
 // ── list_governed_plugins ───────────────────────────────────────────────────
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn list_governed_plugins_scopes_to_scenery_marketplace() {
@@ -158,7 +158,7 @@ fn list_governed_plugins_scopes_to_scenery_marketplace() {
 
 // ── Snapshot plugin reconciliation ──────────────────────────────────────────
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn snapshot_plugin_not_installed_produces_one_install_event() {
@@ -183,7 +183,7 @@ fn snapshot_plugin_not_installed_produces_one_install_event() {
     }
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn snapshot_plugin_already_installed_is_noop() {
@@ -201,7 +201,7 @@ fn snapshot_plugin_already_installed_is_noop() {
     assert!(diff.silent_purges.is_empty());
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn snapshot_plugin_empty_array_is_noop_for_existing_installs() {
@@ -225,7 +225,7 @@ fn snapshot_plugin_empty_array_is_noop_for_existing_installs() {
     );
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn snapshot_plugin_orphan_is_queued_for_silent_purge_and_diff_is_pure() {
@@ -274,7 +274,7 @@ fn snapshot_plugin_orphan_is_queued_for_silent_purge_and_diff_is_pure() {
     );
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn snapshot_plugin_deactivated_state_emits_event_without_mutating_filesystem() {
@@ -311,7 +311,7 @@ fn snapshot_plugin_deactivated_state_emits_event_without_mutating_filesystem() {
     );
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn snapshot_plugin_removed_state_is_queued_for_silent_purge_and_diff_is_pure() {
@@ -337,7 +337,7 @@ fn snapshot_plugin_removed_state_is_queued_for_silent_purge_and_diff_is_pure() {
     );
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn build_derived_plugin_events_blocking_never_touches_filesystem() {
@@ -427,7 +427,7 @@ fn temp_root(label: &str) -> camino::Utf8PathBuf {
     .expect("temp path utf-8")
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[tokio::test]
 async fn concurrent_live_and_snapshot_install_for_same_slug_are_serialized() {
@@ -596,7 +596,7 @@ async fn concurrent_live_and_snapshot_install_for_same_slug_are_serialized() {
 // orphan/"removed" handling), while "deactivated" still goes through the
 // existing DeactivatePlugin event.
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[tokio::test]
 async fn concurrent_live_install_and_snapshot_derived_orphan_purge_for_same_slug_are_serialized() {
@@ -747,7 +747,7 @@ async fn concurrent_live_install_and_snapshot_derived_orphan_purge_for_same_slug
 // spawn_deactivate_plugin / spawn_purge_plugin — still converges local state
 // correctly for all three removal cases in one snapshot, non-concurrently.
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(unix)]
 #[tokio::test]
 async fn dispatch_event_snapshot_converges_deactivated_and_orphan_and_removed_plugins() {

@@ -190,7 +190,6 @@ fn unsigned_content(components: &serde_json::Value) -> Result<ImportedPluginCont
     Ok(ImportedPluginContent { files, executables })
 }
 
-// Windows: writes ~/.claude/plugins/marketplaces/scenery, held until the Clients plan (Clients plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "plugin_verify_tests.rs"]
 mod tests;

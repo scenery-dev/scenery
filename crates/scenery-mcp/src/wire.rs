@@ -289,7 +289,6 @@ pub(crate) fn configured_memo(
     })
 }
 
-// Windows: writes ~/.claude.json, held until the Clients plan (Clients plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "wire_tests.rs"]
 mod tests;

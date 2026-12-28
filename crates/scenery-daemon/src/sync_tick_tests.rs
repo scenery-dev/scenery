@@ -25,6 +25,26 @@ use std::{
 use crate::managed_paths::ENV_MUTEX;
 use crate::run_sync_tick;
 
+/// The test's own home folder for the length of a tick: the tick reads the
+/// home (client configs, skill folders), and no test may reach a real profile.
+/// Holds the crate's environment lock, so it is made before anything else.
+struct TestHome {
+    _home: scenery_core::home::HomeOverride,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl TestHome {
+    fn new(root: &Utf8PathBuf) -> Self {
+        let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        Self {
+            _home: scenery_core::home::HomeOverride::set(home.as_str()),
+            _lock: lock,
+        }
+    }
+}
+
 fn temp_root(label: &str) -> Utf8PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -45,6 +65,7 @@ fn empty_cache() -> UpdateCheckCache {
 #[test]
 fn gap04_update_cache_populated_when_newer_version_available() {
     let root = temp_root("gap04-newer");
+    let _test_home = TestHome::new(&root);
     let state = AppState::bootstrap_in(root.clone()).unwrap();
 
     // Insert a skill row at version 1.0.0 so the cache population query finds it.
@@ -139,6 +160,7 @@ fn gap04_update_cache_populated_when_newer_version_available() {
 #[test]
 fn gap04_update_cache_empty_when_no_installed_skills() {
     let root = temp_root("gap04-empty");
+    let _test_home = TestHome::new(&root);
     let state = AppState::bootstrap_in(root.clone()).unwrap();
 
     let mut server = Server::new();
@@ -190,6 +212,7 @@ fn gap04_update_cache_empty_when_no_installed_skills() {
 #[test]
 fn revocation_snapshot_applied_even_with_no_reconciler_present() {
     let root = temp_root("revloop-mcp-sync-unrevoke");
+    let _test_home = TestHome::new(&root);
     let state = AppState::bootstrap_in(root.clone()).unwrap();
 
     // A device_id must be on disk for `run_sync_tick` to even attempt the
@@ -288,6 +311,7 @@ fn revocation_snapshot_applied_even_with_no_reconciler_present() {
 #[test]
 fn org_policy_snapshot_flips_the_caller_supplied_atomic() {
     let root = temp_root("org-policy-caller-atomic");
+    let _test_home = TestHome::new(&root);
     let state = AppState::bootstrap_in(root.clone()).unwrap();
     state
         .set_sync_state("device_id", "mcp-sync-device")
@@ -364,6 +388,7 @@ fn org_policy_snapshot_flips_the_caller_supplied_atomic() {
 #[test]
 fn org_policy_snapshot_absent_key_leaves_flag_untouched() {
     let root = temp_root("org-policy-absent-key");
+    let _test_home = TestHome::new(&root);
     let state = AppState::bootstrap_in(root.clone()).unwrap();
     state
         .set_sync_state("device_id", "mcp-sync-device")
@@ -421,6 +446,7 @@ fn org_policy_snapshot_absent_key_leaves_flag_untouched() {
 #[test]
 fn gap05_unsynced_rating_flushed_on_tick() {
     let root = temp_root("gap05-flush");
+    let _test_home = TestHome::new(&root);
     let state = AppState::bootstrap_in(root.clone()).unwrap();
 
     // Record an unsynced rating.
@@ -477,6 +503,7 @@ fn gap05_unsynced_rating_flushed_on_tick() {
 #[test]
 fn gap05_no_upload_when_no_ratings() {
     let root = temp_root("gap05-empty");
+    let _test_home = TestHome::new(&root);
     let state = AppState::bootstrap_in(root.clone()).unwrap();
 
     let mut server = Server::new();
@@ -620,6 +647,8 @@ fn gap06_unmanaged_server_buffered_as_audit_event() {
 
 /// When all MCP servers in an AI client config are managed (i.e. only
 /// `scenery`), no `unmanaged_server_detected` events are buffered.
+// Windows: the unmanaged-server scan is held until path masking (Task 12), so the zero-events assertion would pass without running it.
+#[cfg(unix)]
 #[test]
 fn gap06_no_events_when_all_servers_managed() {
     let root = temp_root("gap06-managed");
@@ -692,7 +721,7 @@ fn gap06_no_events_when_all_servers_managed() {
 /// The daemon's shared `RegistryClient` only gets a Bearer token on a sync
 /// tick. A restart before the first tick (or after a token rotation) must
 /// still upload authenticated on the final flush, not 401 and WARN.
-// Windows: sends a path-carrying upload, held until path masking (Task 12).
+// Windows: the audit flush as a whole is held until path masking (Task 12).
 #[cfg(unix)]
 #[test]
 fn final_audit_flush_reloads_stored_credentials() {

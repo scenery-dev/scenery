@@ -1874,7 +1874,7 @@ mod tests {
 
     /// `pusher::push_mcp`'s per-server entry is Scenery's own with the marker
     /// row it writes; the same text with no row is reported.
-    // Windows: writes ~/.claude.json, held until the Clients plan (Clients plan).
+    // Windows: writes ~/.claude.json, held until the Clients plan.
     #[cfg(unix)]
     #[test]
     fn pushed_per_server_entry_needs_its_marker_row() {

@@ -1087,7 +1087,6 @@ async fn validate_jwt(state: &McpHttpState, token: &str) -> Result<McpClaims> {
     Ok(claims)
 }
 
-// Windows: writes ~/.claude.json, held until the Clients plan (Clients plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "mcp_http_tests.rs"]
 mod tests;

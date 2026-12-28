@@ -24,7 +24,7 @@ fn bundle() -> PluginBundle {
     }
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn install_plugin_bundle_writes_full_state() {
@@ -84,7 +84,7 @@ fn install_plugin_bundle_writes_full_state() {
     assert!(extra_mkt_ok, "settings declares the marketplace");
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn install_plugin_bundle_writes_imported_file_tree_verbatim() {
@@ -144,6 +144,8 @@ fn install_plugin_bundle_writes_imported_file_tree_verbatim() {
 /// L1: a backend-supplied file key that is absolute or climbs out with `..`
 /// aborts the install (it is not silently skipped) and writes nothing outside
 /// the plugin source dir. Names like `a..b` stay legal.
+// Windows: install_plugin_bundle writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan.
+#[cfg(unix)]
 #[test]
 fn install_plugin_bundle_rejects_absolute_and_traversal_file_keys() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -239,6 +241,8 @@ fn install_plugin_bundle_keeps_executable_files_executable() {
     );
 }
 
+// Windows: install_plugin_bundle writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan.
+#[cfg(unix)]
 #[test]
 fn install_then_uninstall_is_clean_and_preserves_other_marketplaces() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -338,7 +342,7 @@ fn install_plugin_bundle_refuses_traversal_in_version_or_slug() {
     );
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn uninstall_plugin_bundle_refuses_traversal_in_slug() {
@@ -370,7 +374,7 @@ fn uninstall_plugin_bundle_refuses_traversal_in_slug() {
     assert!(cache_kept, "plugin cache must survive");
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn uninstall_plugin_bundle_runs_every_step_when_installed_plugins_is_corrupt() {
@@ -450,6 +454,8 @@ fn single_path_component_check_accepts_versions_and_rejects_traversal() {
     }
 }
 
+// Windows: only the held Claude plugin tests use it, held until the Clients plan.
+#[cfg(unix)]
 fn with_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
@@ -459,7 +465,7 @@ fn with_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
     r
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn unparseable_user_settings_json_is_left_untouched_and_install_errors() {
@@ -475,7 +481,7 @@ fn unparseable_user_settings_json_is_left_untouched_and_install_errors() {
     });
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn unparseable_installed_plugins_json_is_left_untouched_on_uninstall() {
@@ -489,7 +495,7 @@ fn unparseable_installed_plugins_json_is_left_untouched_on_uninstall() {
     });
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan (Clients plan).
+// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn absent_user_files_are_created() {

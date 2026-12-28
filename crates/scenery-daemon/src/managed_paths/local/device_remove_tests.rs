@@ -122,8 +122,6 @@ fn derive(fx: &Fx, state: &str) -> Vec<SyncEvent> {
     build_derived_mcp_events_blocking(snapshot(state), &fx.state, &BackendRegistry::new(), None)
 }
 
-// Windows: free local mode is not offered on Windows (design non-goal).
-#[cfg(unix)]
 /// Offline Remove: out of the client config, the row and `managed-mcp.json`,
 /// the PATCH queued (nothing listens on the registry port), and neither a
 /// stale `installed` snapshot nor a later `deactivated` one does anything.
@@ -182,8 +180,6 @@ fn a_row_left_behind_is_torn_down_by_the_next_snapshot() {
     ));
 }
 
-// Windows: free local mode is not offered on Windows (design non-goal).
-#[cfg(unix)]
 #[test]
 fn a_revoked_server_is_refused_and_nothing_changes() {
     let fx = installed();
@@ -205,8 +201,6 @@ fn a_revoked_server_is_refused_and_nothing_changes() {
     assert!(queued(&fx).is_empty());
 }
 
-// Windows: free local mode is not offered on Windows (design non-goal).
-#[cfg(unix)]
 #[test]
 fn a_server_scenery_did_not_install_is_refused() {
     let fx = installed();

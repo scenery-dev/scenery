@@ -5788,7 +5788,7 @@ mod backstop_tests;
 #[path = "mcp_reconciler_tests.rs"]
 mod mcp_tests;
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan (Clients plan).
+// Windows: every test writes ~/.claude/plugins/installed_plugins.json, held until the Clients plan.
 #[cfg(all(test, unix))]
 #[path = "plugin_reconciler_tests.rs"]
 mod plugin_tests;
@@ -5810,8 +5810,7 @@ mod revocation_scope_tests;
 #[path = "revoke_redelivery_tests.rs"]
 mod revoke_redelivery_tests;
 
-// Windows: writes ~/.claude.json, held until the Clients plan (Clients plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "signed_mcp_tests.rs"]
 mod signed_mcp_tests;
 

@@ -152,6 +152,7 @@ fn tampered_envelope_is_rejected() {
 /// A real plugin: commands, agents, a skill, a hook with an exec bit, a binary
 /// file. Verified, then written: every file lands in the marketplace source and
 /// the install cache, and the hook keeps its exec bit.
+// Windows: writes the plugin into ~/.claude/plugins/marketplaces/scenery and its cache, held until the Clients plan.
 #[cfg(unix)]
 #[test]
 fn a_full_plugin_bundle_installs_every_file_and_exec_bit() {

@@ -974,7 +974,6 @@ pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-// Windows: writes ~/.claude/plugins/installed_plugins.json and ~/.claude/settings.json, held until the Clients plan (Clients plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "plugin_marketplace_tests.rs"]
 mod tests;
