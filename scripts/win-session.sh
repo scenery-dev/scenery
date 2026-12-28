@@ -11,9 +11,21 @@
 #         the task, waits up to --timeout (default 600) for out\done, prints
 #         out\job.log and exits with the job's exit code.
 #   pair  reads a pairing code (hidden, `read -s`), then pairs the runner to
-#         dev: scenery.exe auth pair --registry-url https://dev.scenery.dev.
+#         dev: <runner> auth pair --registry-url https://dev.scenery.dev, with
+#         the code only in that child's SCN_PAIR_CODE and no input. <runner> is
+#         SCENERY_WIN_RUNNER (default C:\Users\scntest\scenery-test\scenery.exe;
+#         the runner is not on the test user's PATH). Default --timeout 120.
 #         The code reaches the box only on ssh stdin (C:\scenery-session\secret\code);
 #         it is in no argument list, job file or log, and the file is always removed.
+#
+# Every job starts with standard input set to NUL (a short preamble put before
+# the job text in job.ps1): the task's console never gets input, so a command
+# that reads stdin would otherwise wait forever (seen live with findstr). While
+# it waits the script prints the elapsed time on stderr every
+# SCENERY_WIN_PROGRESS seconds (default 30); on a timeout the box lists the
+# command lines still running before it ends them. An interrupt (Ctrl-C, TERM,
+# HUP) runs the cleanup with further interrupts ignored, so a second Ctrl-C
+# cannot leave the lock, the code file or the job behind.
 #
 # Exit codes: the job's own code; 124 timeout; 125 ssh failed, host not found,
 # out\done missing/non-numeric, an unsafe out\ or a job that could not be
@@ -58,11 +70,12 @@ set -u
 MODE="${1:-}"
 case "$MODE" in
   run|pair) shift ;;
-  -h|--help) sed -n 2,28p "$0"; exit 0 ;;
+  -h|--help) awk 'NR > 1 && /^set \+x/ { exit } NR > 1' "$0"; exit 0 ;;
   *) echo "usage: $0 run [--timeout <s>] -- <PowerShell command> | $0 pair [--timeout <s>]" >&2; exit 2 ;;
 esac
 
 TIMEOUT=600
+[ "$MODE" = pair ] && TIMEOUT=120   # pairing takes seconds
 if [ "${1:-}" = "--timeout" ]; then
   TIMEOUT="${2:-}"
   shift; [ $# -gt 0 ] && shift
@@ -84,16 +97,48 @@ else
   # The job reads the code from the file the Mac writes over stdin, then deletes
   # the file. The code itself is not in this text.
   # shellcheck disable=SC2016
+  RUNNER="${SCENERY_WIN_RUNNER:-C:\Users\scntest\scenery-test\scenery.exe}"
+  case "$RUNNER" in
+    [A-Za-z]:\\*.exe) ;;
+    *) echo "SCENERY_WIN_RUNNER must be an absolute Windows path to an .exe" >&2; exit 2 ;;
+  esac
+  case "${RUNNER#?:}" in
+    *[!A-Za-z0-9_.\\\ -]*) echo "SCENERY_WIN_RUNNER may hold only letters, digits, space, _ . - and \\" >&2; exit 2 ;;
+  esac
+  # shellcheck disable=SC2016
   JOB='$ErrorActionPreference = "Stop"
+$exe = "'"$RUNNER"'"
 $f = "C:\scenery-session\secret\code"
 try { $env:SCN_PAIR_CODE = (Get-Content -Raw -Path $f).Trim() } finally { Remove-Item -Force -Path $f -ErrorAction SilentlyContinue }
-scenery.exe auth pair --registry-url https://dev.scenery.dev
-exit $LASTEXITCODE'
+if (-not (Test-Path -LiteralPath $exe)) { Remove-Item Env:SCN_PAIR_CODE; [Console]::Error.WriteLine("win-session: no runner at $exe; set SCENERY_WIN_RUNNER"); exit 2 }
+try { $null | & $exe auth pair --registry-url https://dev.scenery.dev; $rc = $LASTEXITCODE } finally { Remove-Item Env:SCN_PAIR_CODE -ErrorAction SilentlyContinue }
+exit $rc'
 fi
+# Put before every job: standard input becomes NUL for the job's powershell and
+# everything it starts (findstr, cmd /c set /p and [Console]::In see end of
+# input at once), so nothing can wait for a key nobody presses. Read-Host reads
+# the console itself, so it is replaced by a function that fails at once. Other
+# direct console reads ($Host.UI) still wait; the progress lines and the timeout
+# show them. A failure here is reported and the job still runs.
+# shellcheck disable=SC2016
+NOINPUT='try { Add-Type -Namespace ScnSession -Name NoInput -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr CreateFileW(string name, uint access, uint share, System.IntPtr sa, uint disposition, uint flags, System.IntPtr template);
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool SetStdHandle(int which, System.IntPtr handle);
+"@
+  $scnNul = [ScnSession.NoInput]::CreateFileW("NUL", [uint32]2147483648, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)
+  if (-not [ScnSession.NoInput]::SetStdHandle(-10, $scnNul)) { throw "SetStdHandle failed" }
+  [Console]::SetIn([IO.TextReader]::Null) } catch { [Console]::Error.WriteLine("win-session: could not give the job an empty input: " + $_.Exception.Message) }
+function global:Read-Host { throw "win-session: this job runs with no input, so Read-Host cannot be answered" }
+'
+JOB="$NOINPUT$JOB"
 
 KEY="${SCENERY_WIN_KEY:-$HOME/.ssh/vh_home.pem}"
 HOST="${SCENERY_WIN_HOST:-}"
 POLL="${SCENERY_WIN_POLL:-2}"
+PROGRESS="${SCENERY_WIN_PROGRESS:-30}"
+case "$PROGRESS" in ''|*[!0-9]*|0) PROGRESS=30 ;; esac
 if [ -z "$HOST" ]; then
   read -r STATE HOST < <(aws ec2 describe-instances --region "${AWS_REGION:-us-east-2}" \
     --filters "Name=tag:Name,Values=scenery-wintest" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
@@ -134,11 +179,12 @@ function Test-Plain($p) { $i = Get-Item -Force -LiteralPath $p -ErrorAction Sile
 # ends them (each only if its start time still matches, so a reused id is not
 # hit), repeats while new children appear, and answers whether none is left.
 # shellcheck disable=SC2016
-PS_JOB='function Get-JobTree { $u = [string](Get-ScheduledTask -TaskName ScenerySession).Principal.UserId; $u = $u.Split([char]92)[-1];
+PS_JOB='function Test-JobRoot($p) { return (($p.Name -eq "powershell.exe") -and ([string]$p.CommandLine -match "(?i)\s-File\s+\W?C:\\scenery-session\\(run|job)\.ps1(\W|\z)")) };
+function Get-JobTree { $u = [string](Get-ScheduledTask -TaskName ScenerySession).Principal.UserId; $u = $u.Split([char]92)[-1];
   if (-not $u) { throw "the ScenerySession task names no user" };
   $all = @(Get-CimInstance -ClassName Win32_Process); $set = @{};
   $own = { param($p) try { $r = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction Stop; (($r.ReturnValue -eq 0) -and ($r.User -eq $u) -and ($r.Domain -eq $env:COMPUTERNAME)) } catch { $false } };
-  foreach ($p in $all) { if (($p.Name -eq "powershell.exe") -and ([string]$p.CommandLine -match "(?i)\s-File\s+\W?C:\\scenery-session\\(run|job)\.ps1(\W|\z)") -and (& $own $p)) { $set[[int]$p.ProcessId] = $p } };
+  foreach ($p in $all) { if ((Test-JobRoot $p) -and (& $own $p)) { $set[[int]$p.ProcessId] = $p } };
   do { $more = $false; foreach ($p in $all) { $id = [int]$p.ProcessId; $pp = [int]$p.ParentProcessId;
     if ((-not $set.ContainsKey($id)) -and $set.ContainsKey($pp) -and ($p.CreationDate -ge $set[$pp].CreationDate) -and (& $own $p)) { $set[$id] = $p; $more = $true } } } while ($more);
   return @($set.Values | Sort-Object CreationDate) };
@@ -178,7 +224,8 @@ if (Test-Link "$s\job.ps1") { [Console]::Error.WriteLine("job.ps1 is a link; ref
 Set-Content -LiteralPath "$s\job.ps1" -Value $job -Encoding UTF8;
 if ($start -eq 1) { try { Start-ScheduledTask -TaskName ScenerySession } catch { [Console]::Error.WriteLine("could not start ScenerySession: " + $_.Exception.Message); exit 80 } }; exit 0'
 # shellcheck disable=SC2016
-R_SECRET='<# scn:secret #> '"$PS_LINK"' $ErrorActionPreference="Stop"; $c = [Console]::In.ReadToEnd().Trim();
+R_SECRET='<# scn:secret #> '"$PS_LINK"' $tok="'"$TOKEN"'"; $ErrorActionPreference="Stop"; $c = [Console]::In.ReadToEnd().Trim();
+$o = "C:\scenery-session\lock\owner"; if (-not ((Test-Path -LiteralPath $o) -and ((Get-Content -Raw -LiteralPath $o).Trim().Split(" ")[0] -eq $tok))) { [Console]::Error.WriteLine("the session lock is not ours; the code was not written"); exit 82 };
 $d = "C:\scenery-session\secret"; $f = "$d\code";
 if ((Test-Link $d) -or (Test-Link $f)) { [Console]::Error.WriteLine("secret or secret\code is a link; refusing"); exit 78 };
 Set-Content -LiteralPath $f -Value $c -NoNewline -Encoding ASCII; exit 0'
@@ -198,7 +245,10 @@ if ((Test-Link $o) -or (Test-Link $f)) { "UNSAFE" } elseif (Test-Path -LiteralPa
 make_cleanup() {
   printf '%s' '<# scn:cleanup #> '"$PS_LINK $PS_JOB"' $tok="'"$TOKEN"'"; $stop='"$1"'; $log='"$2"'; $rc = 0; $l="C:\scenery-session\lock"; $o="$l\owner";
 if (-not ((Test-Path -LiteralPath $o) -and ((Get-Content -Raw -LiteralPath $o).Trim().Split(" ")[0] -eq $tok))) { exit 82 };
-if ($stop -eq 1) { $gone = $false; try { $gone = Stop-JobTree } catch { };
+if ($stop -eq 1) { $gone = $false;
+  try { $said = 0; $tree = @(Get-JobTree); foreach ($p in $tree) { $c = [string]$p.CommandLine; if (($p.Name -ne "conhost.exe") -and -not (Test-JobRoot $p)) { if ($c.Length -gt 300) { $c = $c.Substring(0, 300) + "..." }; [Console]::Error.WriteLine("win-session: still running: " + $c); $said++ } };
+    if (($said -eq 0) -and ($tree.Count -gt 0)) { [Console]::Error.WriteLine("win-session: still running: only the job PowerShell itself (no child process)") } } catch { };
+  try { $gone = Stop-JobTree } catch { };
   Stop-ScheduledTask -TaskName ScenerySession -ErrorAction SilentlyContinue;
   try { if (@(Get-JobTree).Count -gt 0) { $gone = $false } } catch { $gone = $false };
   if (-not $gone) { [Console]::Error.WriteLine("win-session: the job on the box could not be ended; the lock C:\scenery-session\lock was kept"); $rc = 79 } }
@@ -236,15 +286,22 @@ after_finish() {
 # shellcheck disable=SC2329  # runs from the EXIT trap
 cleanup() {
   local rc=$? frc
-  trap - EXIT INT TERM
+  # Ignored, not reset: ssh inherits this, so a second Ctrl-C (or a closed
+  # terminal) cannot cut the cleanup short and leave the lock or the code file.
+  trap '' INT TERM HUP
+  trap - EXIT
   if [ "$LOCKED" = 1 ]; then
+    [ "$FINISHED" = 1 ] || echo "win-session: cleaning up on the box (ending the job, removing the lock and any code file); please wait" >&2
     finish "$((1 - FINISHED))" 0; frc=$?
     after_finish "$frc" || rc=125
   fi
   exit "$rc"
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+say() { echo "win-session: $1" >&2; }
 
 infra() { echo "win-session: $1" >&2; exit 125; }
 
@@ -262,8 +319,13 @@ if [ "$MODE" = pair ]; then
 fi
 
 # 1. Take the lock, end a leftover job, clear out\, write the job (run: and start it).
+say "preparing the job on $HOST (each step over ssh takes a few seconds)"
+# From here an interrupt runs the cleanup: begin may already have taken the lock
+# on the box (the cleanup touches it only if it holds our token).
+LOCKED=1
 send "$JOB" "$R_BEGIN"
 rc=$?
+case "$rc" in 75|77|79) LOCKED=0 ;; esac
 if [ "$rc" = 75 ]; then
   echo "win-session: another job is already running on the box; try again when it ends" >&2
   exit 126
@@ -274,13 +336,12 @@ fi
 if [ "$rc" = 79 ]; then
   infra "a leftover job on the box could not be ended (see the message above); nothing was started"
 fi
-# Any other result may have created the lock; cleanup only removes it if the token is ours.
-LOCKED=1
 [ "$rc" = 80 ] && infra "could not start the ScenerySession task (see the message above)"
 [ "$rc" = 0 ] || infra "ssh to Administrator@$HOST failed or the box could not take the job (exit $rc)"
 
 # 2. Pair: the code goes over stdin into secret\code, then the task starts.
 if [ "$MODE" = pair ]; then
+  say "sending the pairing code over ssh"
   send "$code" "$R_SECRET"
   rc=$?
   unset code
@@ -289,7 +350,11 @@ if [ "$MODE" = pair ]; then
 fi
 
 # 3. Wait for out\done.
+WHAT="the job"
+[ "$MODE" = pair ] && WHAT="scenery.exe auth pair"
+say "job started; waiting up to ${TIMEOUT}s for $WHAT to finish"
 START=$SECONDS
+LAST_SAID=0
 FAILS=0
 DONE=""
 while :; do
@@ -312,11 +377,15 @@ while :; do
     # End the job's whole tree, print what it logged, release the lock: one call.
     finish 1 1; frc=$?
     if ! after_finish "$frc"; then
-      echo "win-session: timed out after ${TIMEOUT}s, and the job could not be ended" >&2
+      echo "win-session: timed out after ${TIMEOUT}s while running $WHAT, and the job could not be ended" >&2
       exit 125
     fi
-    echo "win-session: timed out after ${TIMEOUT}s; the job and its processes were ended" >&2
+    echo "win-session: timed out after ${TIMEOUT}s while running $WHAT; the job and its processes were ended" >&2
     exit 124
+  fi
+  if [ $((SECONDS - START - LAST_SAID)) -ge "$PROGRESS" ]; then
+    LAST_SAID=$((SECONDS - START))
+    say "waiting for the job: ${LAST_SAID}s of ${TIMEOUT}s"
   fi
   sleep "$POLL"
 done

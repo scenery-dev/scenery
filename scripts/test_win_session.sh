@@ -62,12 +62,19 @@ case "$kind" in
     [ "$(flag start)" = 1 ] && start_task
     exit 0 ;;
   start) start_task; exit 0 ;;
+  secret)
+    [ -f "$BOX/lock" ] && read -r owner _ < "$BOX/lock" && [ "$owner" = "$tok" ] && cp "$REC/$n.stdin" "$BOX/code"
+    sleep "${FAKE_SECRET_SLEEP:-0}"
+    exit 0 ;;
   cleanup)
+    sleep "${FAKE_CLEANUP_SLEEP:-0}"
     [ -f "$BOX/lock" ] || exit 82
     read -r owner _ < "$BOX/lock"
     if [ "$owner" != "$tok" ]; then echo left > "$BOX/cleanup-result"; exit 82; fi
     rc=0
+    rm -f "$BOX/code"
     if [ "$(flag stop)" = 1 ] && [ -f "$BOX/job" ]; then
+      echo "win-session: still running: fake child" >&2
       if [ "${FAKE_UNKILLABLE:-0}" = 1 ]; then rc=79; else rm -f "$BOX/job"; echo killed > "$BOX/killed"; fi
     fi
     if [ "$(flag log)" = 1 ]; then
@@ -76,6 +83,7 @@ case "$kind" in
     if [ "$rc" = 0 ]; then rm -f "$BOX/lock"; echo removed > "$BOX/cleanup-result"; else echo kept > "$BOX/cleanup-result"; fi
     exit "$rc" ;;
   poll)
+    sleep "${FAKE_POLL_SLEEP:-0}"
     [ "${FAKE_POLL_FAIL:-0}" = 1 ] && { echo "ssh: connection reset" >&2; exit 255; }
     p=$(cat "$REC/polls" 2>/dev/null || echo 0); p=$((p + 1)); echo "$p" > "$REC/polls"
     if [ "${FAKE_DONE_LINE:-DONE:0}" != never ] && [ "$p" -gt "${FAKE_PENDING_POLLS:-1}" ]; then
@@ -101,7 +109,7 @@ new_case() {
   REC="$TMP/rec.$1"
   rm -rf "$REC"; mkdir -p "$REC"
   export REC
-  unset FAKE_UNKILLABLE FAKE_LINGER FAKE_LOG_BOM FAKE_SSH_FAIL FAKE_BEGIN_RC FAKE_PENDING_POLLS FAKE_DONE_LINE FAKE_POLL_FAIL FAKE_NOW FAKE_TASK_RUNNING FAKE_NO_SESSION_DIR FAKE_STEAL_LOCK
+  unset FAKE_POLL_SLEEP FAKE_CLEANUP_SLEEP FAKE_SECRET_SLEEP FAKE_UNKILLABLE FAKE_LINGER FAKE_LOG_BOM FAKE_SSH_FAIL FAKE_BEGIN_RC FAKE_PENDING_POLLS FAKE_DONE_LINE FAKE_POLL_FAIL FAKE_NOW FAKE_TASK_RUNNING FAKE_NO_SESSION_DIR FAKE_STEAL_LOCK
 }
 
 # run_script <stdin-file> <args...>: runs with the fake PATH; sets RC, OUT, ERR.
@@ -140,7 +148,10 @@ run_script "$TMP/empty" run -- "$CMD"
 check "run: exit code 0" 0 "$RC"
 printf '%s' "$CMD" > "$TMP/expected"
 begin_stdin="$REC/$(first_no begin).stdin"
-if cmp -s "$TMP/expected" "$begin_stdin"; then ok "run: job text arrives byte for byte on stdin"; else bad "run: job text differs on stdin"; fi
+job_tail=$(tail -c "$(wc -c < "$TMP/expected" | tr -d ' ')" "$begin_stdin")
+if [ "$job_tail" = "$CMD" ] && [ "$(wc -c < "$begin_stdin")" -gt "$(wc -c < "$TMP/expected")" ]; then ok "run: job text arrives byte for byte on stdin, after the no-input preamble"; else bad "run: job text differs on stdin"; fi
+case "$(cat "$begin_stdin")" in *'CreateFileW("NUL"'*'SetStdHandle(-10'*'[Console]::SetIn([IO.TextReader]::Null)'*) ok "run: every job starts with an empty stdin (NUL as standard input)";; *) bad "run: no empty-stdin preamble";; esac
+case "$(cat "$begin_stdin")" in *'function global:Read-Host { throw'*) ok "run: Read-Host fails at once instead of waiting";; *) bad "run: Read-Host can still wait";; esac
 if grep -qF -e 'quoted' "$REC"/*.args; then bad "run: job text leaked into an argument list"; else ok "run: job text is in no argument"; fi
 case "$OUT" in *"fake job log line"*) ok "run: job log is printed";; *) bad "run: job log missing from stdout";; esac
 seq=""; i=1; n=$(cat "$REC/n")
@@ -227,7 +238,8 @@ if grep -qF -e "$CODE" "$sec_stdin" && ! grep -qF -e "$CODE" "$REC/$sec_no.args"
 jobtxt=$(cat "$REC/$(first_no begin).stdin")
 case "$jobtxt" in *'SCN_PAIR_CODE'*'secret\code'*) ok "pair: job reads secret\\code into SCN_PAIR_CODE";; *'secret\code'*'SCN_PAIR_CODE'*) ok "pair: job reads secret\\code into SCN_PAIR_CODE";; *) bad "pair: job lacks SCN_PAIR_CODE/secret\\code";; esac
 case "$jobtxt" in *'Remove-Item'*) ok "pair: job deletes the code file";; *) bad "pair: job does not delete the code file";; esac
-case "$jobtxt" in *'scenery.exe auth pair --registry-url https://dev.scenery.dev'*) ok "pair: job runs scenery.exe auth pair against dev";; *) bad "pair: job lacks the auth pair command";; esac
+case "$jobtxt" in *'$exe = "C:\Users\scntest\scenery-test\scenery.exe"'*'$null | & $exe auth pair --registry-url https://dev.scenery.dev'*) ok "pair: job runs the runner by its full path, no input, against dev";; *) bad "pair: job lacks the full-path auth pair command";; esac
+case "$jobtxt" in *'Test-Path -LiteralPath $exe'*) ok "pair: job says so when the runner is missing";; *) bad "pair: no check for the runner path";; esac
 if [ "$(first_no begin)" -lt "$sec_no" ] && [ "$sec_no" -lt "$(first_no start)" ]; then ok "pair: order is job, secret, start"; else bad "pair: wrong call order"; fi
 case "$OUT$ERR" in *"$CODE"*) bad "pair: code echoed";; *) ok "pair: code not echoed";; esac
 
@@ -399,6 +411,86 @@ new_case 38
 printf '%s\n' "$CODE" > "$TMP/code_in"
 run_script "$TMP/code_in" pair
 if grep -q -F -e '$start=0;' "$REC/$(first_no begin).args"; then ok "pair: begin does not start the task"; else bad "pair: begin starts the task before the code is written"; fi
+
+# 16. Round 5 (live): pair looked hung (no output for 35 s) and an interrupt left the lock.
+# 16a. pair waits 120 s by default; --timeout still overrides.
+new_case 40
+printf '%s\n' "$CODE" > "$TMP/code_in"
+run_script "$TMP/code_in" pair
+if grep -q -F -e '$ttl=240;' "$REC/$(first_no begin).args"; then ok "pair: default timeout 120 s"; else bad "pair: default timeout is not 120 s"; fi
+new_case 41
+printf '%s\n' "$CODE" > "$TMP/code_in"
+run_script "$TMP/code_in" pair --timeout 30
+if grep -q -F -e '$ttl=150;' "$REC/$(first_no begin).args"; then ok "pair: --timeout overrides the default"; else bad "pair: --timeout ignored"; fi
+new_case 42
+run_script "$TMP/empty" run -- 'x'
+if grep -q -F -e '$ttl=720;' "$REC/$(first_no begin).args"; then ok "run: default timeout stays 600 s"; else bad "run: default timeout changed"; fi
+# 16b. progress on stderr while waiting, and a line for each phase.
+new_case 43
+POLL=1 SCENERY_WIN_PROGRESS=1 FAKE_PENDING_POLLS=3 run_script "$TMP/empty" run --timeout 30 -- 'x'
+case "$ERR" in *"waiting for the job: "*"s of 30s"*) ok "progress: elapsed seconds on stderr while waiting";; *) bad "progress: no waiting line ($ERR)";; esac
+case "$ERR" in *"preparing the job"*"job started"*) ok "progress: says when it prepares and starts the job";; *) bad "progress: no phase lines ($ERR)";; esac
+case "$OUT" in *"waiting for the job"*) bad "progress: written to stdout";; *) ok "progress: not on stdout";; esac
+new_case 44
+printf '%s\n' "$CODE" > "$TMP/code_in"
+POLL=1 SCENERY_WIN_PROGRESS=1 FAKE_PENDING_POLLS=3 run_script "$TMP/code_in" pair
+case "$ERR" in *"sending the pairing code"*"waiting for the job"*) ok "progress: pair says it sends the code, then waits";; *) bad "progress: pair phase lines missing ($ERR)";; esac
+case "$OUT$ERR" in *"$CODE"*) bad "progress: code in a progress line";; *) ok "progress: no code in any line";; esac
+# 16c. a timeout says what was still running.
+new_case 45
+POLL=1 FAKE_DONE_LINE=never run_script "$TMP/empty" run --timeout 2 -- 'x'
+case "$ERR" in *"still running: fake child"*"timed out after 2s"*) ok "timeout: names what was still running";; *) bad "timeout: does not say what was running ($ERR)";; esac
+case "$(cat "$REC/$(first_no cleanup).args")" in *'CommandLine'*'still running: '*'Stop-JobTree'*) ok "timeout: box lists the tree's command lines before ending it";; *) bad "timeout: box does not list what runs";; esac
+new_case 46
+printf '%s\n' "$CODE" > "$TMP/code_in"
+POLL=1 FAKE_DONE_LINE=never run_script "$TMP/code_in" pair --timeout 2
+case "$ERR" in *"timed out after 2s while running scenery.exe auth pair"*) ok "timeout: pair names auth pair";; *) bad "timeout: pair message unclear ($ERR)";; esac
+check "timeout: pair code file gone" "" "$(cat "$REC/box/code" 2>/dev/null)"
+# 16d. the runner path comes from SCENERY_WIN_RUNNER, checked.
+new_case 47
+printf '%s\n' "$CODE" > "$TMP/code_in"
+SCENERY_WIN_RUNNER='D:\tools\scenery.exe' run_script "$TMP/code_in" pair
+case "$(cat "$REC/$(first_no begin).stdin")" in *'$exe = "D:\tools\scenery.exe"'*) ok "pair: SCENERY_WIN_RUNNER sets the runner path";; *) bad "pair: SCENERY_WIN_RUNNER ignored";; esac
+new_case 48
+printf '%s\n' "$CODE" > "$TMP/code_in"
+SCENERY_WIN_RUNNER='C:\x"; whoami; ".exe' run_script "$TMP/code_in" pair
+check "pair: unsafe SCENERY_WIN_RUNNER refused before ssh" "2 0" "$RC $(cat "$REC/n" 2>/dev/null || echo 0)"
+# 16e. the secret write only writes under our own lock.
+new_case 49
+printf '%s\n' "$CODE" > "$TMP/code_in"
+FAKE_STEAL_LOCK=0 run_script "$TMP/code_in" pair
+case "$(cat "$REC/$(first_no secret).args")" in *'$tok="'*'-eq $tok'*) ok "secret: written only while the lock holds our token";; *) bad "secret: no token check";; esac
+# 16f. an interrupt (and a second one during cleanup) still ends the job and leaves nothing.
+interrupt_case() { # interrupt_case <name> <second signal 0|1> <mode args...>
+  local name=$1 twice=$2; shift 2
+  set -m
+  PATH="$TMP/bin:$PATH" SCENERY_WIN_HOST=203.0.113.9 SCENERY_WIN_KEY="$TMP/key" SCENERY_WIN_POLL=1 \
+    bash "$SCRIPT" "$@" < "$TMP/code_in" > "$TMP/out" 2> "$TMP/err" &
+  local pid=$!
+  set +m
+  local i=0
+  while [ "$i" -lt 50 ] && [ "$(count_kind "$WAIT_KIND")" = 0 ]; do sleep 0.1; i=$((i + 1)); done
+  sleep 0.3
+  kill -INT -- "-$pid" 2>/dev/null
+  if [ "$twice" = 1 ]; then
+    i=0; while [ "$i" -lt 50 ] && [ "$(count_kind cleanup)" = 0 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 0.3; kill -INT -- "-$pid" 2>/dev/null
+  fi
+  wait "$pid"; RC=$?
+  ERR=$(cat "$TMP/err")
+  check "interrupt ($name): exits 130" 130 "$RC"
+  check "interrupt ($name): cleanup ended the job and released the lock" "removed " "$(cat "$REC/box/cleanup-result" 2>/dev/null) $(cat "$REC/box/job" 2>/dev/null)"
+  check "interrupt ($name): no code file left" "" "$(cat "$REC/box/code" 2>/dev/null)"
+}
+printf '%s\n' "$CODE" > "$TMP/code_in"
+new_case 50; export FAKE_DONE_LINE=never FAKE_POLL_SLEEP=2; WAIT_KIND=poll
+interrupt_case "while waiting" 0 run --timeout 60 -- 'x'
+case "$ERR" in *"cleaning up on the box"*) ok "interrupt: says it is cleaning up";; *) bad "interrupt: no cleanup line ($ERR)";; esac
+new_case 51; export FAKE_DONE_LINE=never FAKE_POLL_SLEEP=2 FAKE_CLEANUP_SLEEP=2; WAIT_KIND=poll
+interrupt_case "twice, second during cleanup" 1 run --timeout 60 -- 'x'
+new_case 52; export FAKE_SECRET_SLEEP=2; WAIT_KIND=secret
+interrupt_case "pair, during the code write" 0 pair
+unset FAKE_DONE_LINE FAKE_POLL_SLEEP FAKE_CLEANUP_SLEEP FAKE_SECRET_SLEEP
 
 echo "---"
 echo "passed: $PASS  failed: $FAIL"
