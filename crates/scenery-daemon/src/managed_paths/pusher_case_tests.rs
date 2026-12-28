@@ -414,3 +414,52 @@ fn a_file_for_a_client_skills_folder_is_no_case_clash() {
         assert!(!format!("{e:#}").contains("capital"), "{e:#}");
     }
 }
+
+/// A stale row already sits at the new spelling: the move keeps that row and
+/// drops the one under the old spelling, so one row is left, never two.
+#[test]
+fn a_rename_onto_an_existing_row_leaves_one_row() {
+    let f = fixture();
+    let pusher = ManagedPathsPusher::new(&f.state);
+    pusher
+        .push_skill("myskill", Some("inst-1"), b"v1", &[])
+        .unwrap();
+    if !f.agents.join("MySkill").exists() {
+        // A case-sensitive volume: the two spellings are two folders.
+        return;
+    }
+    let conn = rusqlite::Connection::open(&f.state.db_path).unwrap();
+    insert_db_marker(
+        &conn,
+        &ManagedPathMarker {
+            path: f.agents.join("MySkill").to_string_lossy().to_string(),
+            kind: "skill".into(),
+            slug: "MySkill".into(),
+            installation_id: Some("inst-1".into()),
+            source_sha256: "x".into(),
+            migrated_at: "2026-01-01T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    // Unix keys rows by their text, so there are two rows now. Windows keys
+    // them by place (`path_row_key`): the insert replaced the one row, and
+    // the rest must still hold.
+    assert_eq!(marker_rows(&f.state), if cfg!(windows) { 1 } else { 2 });
+    pusher
+        .push_skill("MySkill", Some("inst-1"), b"v2", &[])
+        .unwrap();
+    let paths: Vec<String> = {
+        let mut st = conn
+            .prepare("SELECT path FROM managed_path_markers")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|p| p.unwrap())
+            .collect()
+    };
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert!(paths[0].ends_with("MySkill"), "{paths:?}");
+    let out = pusher.remove_skill_for_revoke("MySkill").unwrap();
+    assert!(out.removed && out.left_in_place.is_none(), "{out:?}");
+    assert!(names(&f.agents).is_empty());
+}

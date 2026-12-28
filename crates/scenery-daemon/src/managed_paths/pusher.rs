@@ -455,6 +455,16 @@ fn unread_after_teardown(slug: &str, e: anyhow::Error) -> anyhow::Error {
     ))
 }
 
+/// An error that shows nothing is at the path: only `NotFound`, or
+/// `NotADirectory` (a file where a folder on the way should be). Any other
+/// error (no permission, I/O) shows nothing.
+fn is_absent(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
 /// See [`ManagedPathsPusher::client_entry_verdict`].
 enum ClientEntry {
     Ours,
@@ -763,47 +773,119 @@ impl ManagedPathsPusher {
         slug: &str,
         installation_id: Option<&str>,
     ) -> Result<()> {
+        // The push's gate listed this folder a moment ago; a listing that
+        // fails now is that gate's error, so there is nothing to follow.
         let Ok(Some(existing)) = scenery_core::path_key::case_variant(skills_root, slug) else {
             return Ok(());
         };
         let old_dir = skills_root.join(&existing);
         let new_dir = skills_root.join(slug);
-        let conn = Connection::open(&self.db_path)
+        let old_key = scenery_core::path_key::stored(&old_dir);
+        let new_key = scenery_core::path_key::stored(&new_dir);
+        let mut conn = Connection::open(&self.db_path)
             .context("pusher: failed to open state DB to follow a renamed skill")?;
-        let Ok(Some(row)) = super::marker::tracked_marker_for_path(&conn, "skill", &old_dir) else {
-            return Ok(());
-        };
-        if Path::new(&row.path).file_name() == Some(std::ffi::OsStr::new(slug))
-            || !row_is_this_skill(&conn, &old_dir, slug, installation_id)
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Whose row is under the old spelling is decided before the
+        // transaction (it reads several tables); the move itself is keyed by
+        // the exact texts, all in ONE transaction.
+        let old_is_this_skill = match conn
+            .query_row(
+                "SELECT 1 FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
+                [&old_key],
+                |_| Ok(()),
+            )
+            .optional()
+            .context("pusher: failed to read the marker row under the old spelling")?
         {
+            Some(()) => row_is_this_skill(&conn, &old_dir, slug, installation_id),
+            None => return Ok(()),
+        };
+        if !old_is_this_skill {
             return Ok(());
         }
-        let new_key = scenery_core::path_key::stored(&new_dir);
-        let old_canonical = row.path.clone();
-        conn.execute(
-            "UPDATE OR IGNORE managed_path_markers SET path = ?1, slug = ?2 WHERE path = ?3",
-            rusqlite::params![new_key, slug, row.path],
-        )
-        .context("pusher: failed to move the marker row to the new spelling")?;
-        // A recorded link copy follows too: its canonical, and its own name
-        // (`~/.claude/skills/myskill` is recorded as `.../MySkill`).
-        let copies: Vec<String> = conn
-            .prepare("SELECT path FROM skill_link_copies WHERE canonical = ?1")
-            .and_then(|mut st| {
-                st.query_map([&old_canonical], |r| r.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap_or_default();
+        // The other client folders' names this skill's entries use.
+        let client_roots: Vec<PathBuf> = [
+            resolve_claude_link_dir().ok(),
+            antigravity_skills_link_dir(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .context("pusher: failed to start the move to the new spelling")?;
+        // A row already at the new spelling is this skill's (it is spelled
+        // as the skill now is) and is kept; the row under the old spelling is
+        // then the stale one and goes. Otherwise the old row moves.
+        let new_exists = tx
+            .query_row(
+                "SELECT 1 FROM managed_path_markers WHERE path = ?1",
+                [&new_key],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if new_exists {
+            tx.execute(
+                "DELETE FROM managed_path_markers WHERE path = ?1",
+                [&old_key],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE managed_path_markers SET path = ?1, slug = ?2 WHERE path = ?3",
+                rusqlite::params![new_key, slug, old_key],
+            )?;
+        }
+        // A recorded link copy follows: its canonical, and its own name
+        // (`~/.claude/skills/myskill` is recorded as `.../MySkill`), the same
+        // way (a record already at the new name wins).
+        let copies: Vec<String> = {
+            let mut st = tx.prepare("SELECT path FROM skill_link_copies WHERE canonical = ?1")?;
+            let rows = st.query_map([&old_key], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
         for copy in copies {
             let renamed = Path::new(&copy)
                 .parent()
                 .map(|p| scenery_core::path_key::stored(&p.join(slug)))
                 .unwrap_or_else(|| copy.clone());
-            let _ = conn.execute(
-                "UPDATE OR IGNORE skill_link_copies SET path = ?1, canonical = ?2 WHERE path = ?3",
-                rusqlite::params![renamed, new_key, copy],
-            );
+            let taken = renamed != copy
+                && tx
+                    .query_row(
+                        "SELECT 1 FROM skill_link_copies WHERE path = ?1",
+                        [&renamed],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+            if taken {
+                tx.execute("DELETE FROM skill_link_copies WHERE path = ?1", [&copy])?;
+            } else {
+                tx.execute(
+                    "UPDATE skill_link_copies SET path = ?1, canonical = ?2 WHERE path = ?3",
+                    rusqlite::params![renamed, new_key, copy],
+                )?;
+            }
         }
+        tx.execute(
+            "UPDATE skill_link_copies SET canonical = ?1 WHERE canonical = ?2",
+            rusqlite::params![new_key, old_key],
+        )?;
+        // An entry a removal left in an unlistable client folder, recorded
+        // under the old name, follows to the new one (a record there wins).
+        for root in &client_roots {
+            let from = unreadable_key(&root.join(&existing));
+            let to = unreadable_key(&root.join(slug));
+            if from != to {
+                tx.execute(
+                    "UPDATE OR IGNORE sync_state SET key = ?1 WHERE key = ?2",
+                    rusqlite::params![to, from],
+                )?;
+                tx.execute("DELETE FROM sync_state WHERE key = ?1", [&from])?;
+            }
+        }
+        tx.commit()
+            .context("pusher: failed to move the record to the new spelling")?;
         info!(slug, previous = %existing, "pusher: the skill's name changed case; its folder is kept and its record follows the new spelling");
         Ok(())
     }
@@ -1134,20 +1216,32 @@ impl ManagedPathsPusher {
     /// row is this skill's, and the entry is a link to the canonical folder
     /// (`links::points_at`) or a copy the state DB recorded: ours, removed.
     /// Nothing there: ours too (there is nothing to remove). Anything else
-    /// cannot be proven Scenery's: left, and reported.
+    /// cannot be proven Scenery's: left, and reported. Only NotFound or
+    /// NotADirectory shows nothing is there; an entry that cannot be looked
+    /// at is never taken for absent.
     fn client_entry_verdict(&self, root: &Path, slug: &str, skill_dir: &Path) -> ClientEntry {
         match self.foreign_case_variant(root, slug, Some(skill_dir), None) {
             Ok(None) => ClientEntry::Ours,
             Ok(Some(_)) => ClientEntry::UsersCaseVariant,
             Err(_) => {
                 let at = root.join(slug);
-                let proven = self.owns_path_for(skill_dir, slug, None)
-                    && (scenery_core::links::points_at(&at, skill_dir)
-                        || self.records_link_copy(skill_dir, &at));
-                if proven || at.symlink_metadata().is_err() {
-                    ClientEntry::Ours
-                } else {
-                    ClientEntry::Unprovable
+                match at.symlink_metadata() {
+                    // Only these show nothing is there.
+                    Err(e) if is_absent(&e) => ClientEntry::Ours,
+                    // The entry cannot even be looked at (a folder with no
+                    // search permission): nothing can be removed or proven
+                    // absent, so a recorded copy keeps its record too.
+                    Err(_) => ClientEntry::Unprovable,
+                    Ok(_) => {
+                        let proven = self.owns_path_for(skill_dir, slug, None)
+                            && (scenery_core::links::points_at(&at, skill_dir)
+                                || self.records_link_copy(skill_dir, &at));
+                        if proven {
+                            ClientEntry::Ours
+                        } else {
+                            ClientEntry::Unprovable
+                        }
+                    }
                 }
             }
         }

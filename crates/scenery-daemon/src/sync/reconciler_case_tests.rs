@@ -233,3 +233,74 @@ fn a_removal_with_an_unlistable_client_folder_removes_what_it_proves() {
         "the canonical folder is removed"
     );
 }
+
+/// A client skills folder with no search permission (`0o600`): not even the
+/// entry in it can be looked at, so nothing proves it absent. Scenery's
+/// recorded copy there is left (it cannot be removed), its record is KEPT
+/// (it is still Scenery's), and IT is told once.
+#[cfg(unix)]
+#[test]
+fn a_removal_with_an_untraversable_client_folder_keeps_the_copy_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let _home = scenery_core::home::HomeOverride::set(&home);
+    let state = AppState::bootstrap_in(
+        camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap(),
+    )
+    .unwrap();
+    let claude = home.join(".claude").join("skills");
+    std::fs::create_dir_all(&claude).unwrap();
+    let pusher = ManagedPathsPusher::new(&state);
+    pusher
+        .push_skill("myskill", Some("inst-1"), b"catalog", &[])
+        .unwrap();
+    // Claude Code's entry is a copy Scenery made and recorded.
+    let link = claude.join("myskill");
+    let canonical = home.join(".agents").join("skills").join("myskill");
+    std::fs::remove_file(&link).unwrap();
+    std::fs::create_dir(&link).unwrap();
+    std::fs::write(link.join("SKILL.md"), b"catalog").unwrap();
+    let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+    crate::managed_paths::marker::record_link_copy(&conn, &link, &canonical);
+    let copies = |conn: &rusqlite::Connection| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM skill_link_copies", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(copies(&conn), 1);
+    conn.execute(
+        "INSERT INTO installed_skills(skill_id, active_version, install_root, channel, current_status) \
+         VALUES ('myskill','1.0.0',?1,'stable','active')",
+        [state.root_dir.join("skills").join("myskill").to_string()],
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if link.symlink_metadata().is_ok() {
+        // Run as root: permissions do not apply, nothing to show here.
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    deactivate_skill_blocking(&state, "myskill").unwrap();
+    let outs: Vec<_> = (0..2)
+        .map(|_| teardown_after_deactivate(&state, &pusher, "myskill", false))
+        .collect();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let first = outs[0].as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(first.unreadable.as_deref(), Some(link.as_path()));
+    assert_eq!(
+        std::fs::read(link.join("SKILL.md")).unwrap(),
+        b"catalog",
+        "the entry is left"
+    );
+    assert_eq!(copies(&conn), 1, "the copy record is kept");
+    let reports: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE event_type = 'skill_removal_incomplete' \
+             AND payload LIKE '%unreadable_client_folder%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reports, 1, "told once");
+}
