@@ -1167,12 +1167,11 @@ impl ManagedPathsPusher {
     /// before the layout, so it refuses only when something changed in
     /// between (a file became online-only, a folder of the same name in
     /// other capitals appeared) or the removal lock was busy. By then the
-    /// layout has made the new version active and reported `installed`; the
-    /// reconciler (`put_back_prior`) then makes the previous version active
-    /// again (update) or removes the `active` link and the row (first
-    /// install), and the backend gets `error`. Only a row that was not active
-    /// before the layout (deactivated, unreadable) is left with the new
-    /// version active while the backend row is `error`.
+    /// layout has made the new version active (its `installed_skills` row
+    /// written) and reported `installed`; nothing is put back, the client
+    /// folders are untouched and the backend gets `error`. The next install
+    /// command converges it (see the push call in
+    /// `reconciler::install_verified_version`).
     fn held_folder_gate(
         &self,
         slug: &str,

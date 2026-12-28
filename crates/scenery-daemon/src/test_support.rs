@@ -183,6 +183,68 @@ pub(crate) fn prepare_event(
     }
 }
 
+/// Serve `files` (`(path, bytes)`) as the signed artifact of
+/// `skill_id@version` on `server` (metadata and download), with the device
+/// paired to it, so an install downloads, verifies and lays it out for real.
+pub(crate) fn mock_skill_artifact(
+    server: &mut mockito::ServerGuard,
+    state: &AppState,
+    skill_id: &str,
+    version: &str,
+    files: &[(&str, &[u8])],
+) -> (mockito::Mock, mockito::Mock) {
+    use sha2::{Digest, Sha256};
+    let url = server.url();
+    pair_device(state, &url);
+    let src = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for (rel, bytes) in files {
+        let at = src.path().join(rel);
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent).unwrap_or_default();
+        }
+        std::fs::write(at, bytes).unwrap_or_default();
+    }
+    let tgz = scenery_core::pack::pack_dir_to_tar_gz(src.path()).unwrap_or_default();
+    let sha = hex::encode(Sha256::digest(&tgz));
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "skill_id": skill_id, "version": version, "sha256": sha,
+        "size_bytes": tgz.len(), "org": TEST_ORG,
+    }))
+    .unwrap_or_default();
+    let st = statement_json(
+        scenery_core::signed::TYP_SKILL_ARTIFACT,
+        &origin_of(&url),
+        TEST_ORG,
+        &format!("skill:{skill_id}@{version}"),
+        next_seq(),
+        STATUS_ACTIVE,
+        Some(&payload),
+    );
+    let env = envelope(1, TEST_KID, &st, Some(&payload));
+    let dl = format!("/dl/{skill_id}-{version}.cskill");
+    let meta = server
+        .mock(
+            "GET",
+            format!("/skills/{skill_id}/versions/{version}").as_str(),
+        )
+        .with_status(200)
+        .with_body(
+            serde_json::json!({
+                "skill_id": skill_id, "version": version,
+                "download_url": format!("{url}{dl}"), "sha256": sha,
+                "size_bytes": tgz.len(), "signed": env,
+            })
+            .to_string(),
+        )
+        .create();
+    let body = server
+        .mock("GET", dl.as_str())
+        .with_status(200)
+        .with_body(tgz)
+        .create();
+    (meta, body)
+}
+
 /// A platform-wide `revocation.v1` statement with the given status.
 #[cfg(unix)]
 pub(crate) fn sign_revocation(
