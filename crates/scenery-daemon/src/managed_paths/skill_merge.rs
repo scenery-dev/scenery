@@ -1113,7 +1113,6 @@ pub async fn share_branch(
     }
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "skill_merge_tests.rs"]
 mod tests;

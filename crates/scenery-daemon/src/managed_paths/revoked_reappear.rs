@@ -580,8 +580,7 @@ fn record(state: &AppState, target: &Target, entry: &Path, backup: &Path) {
     info!(slug = %target.slug, backup = %backup.display(), "revoked skills: recorded the reappearance");
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "revoked_reappear_tests.rs"]
 mod tests;
 

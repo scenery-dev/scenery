@@ -472,18 +472,13 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // BEFORE anything can push, so the user's directory is whole again and the
     // half-finished tree is never rediscovered as a "user skill". Runs even
     // under the killswitch: it only restores, never installs.
-    //
-    // Windows: held with all client file work (nothing can have been
-    // converted there yet).
-    if scenery_core::platform::require_client_files_ready("start-up conversion recovery").is_ok() {
-        managed_paths::drift::settle_sync_use(&state);
-        let recovery = managed_paths::recover_interrupted_conversions(&state);
-        if !recovery.failed.is_empty() {
-            warn!(
-                failed = ?recovery.failed,
-                "startup: could not roll back interrupted skill conversions (will retry next start)"
-            );
-        }
+    managed_paths::drift::settle_sync_use(&state);
+    let recovery = managed_paths::recover_interrupted_conversions(&state);
+    if !recovery.failed.is_empty() {
+        warn!(
+            failed = ?recovery.failed,
+            "startup: could not roll back interrupted skill conversions (will retry next start)"
+        );
     }
 
     // ── Authoring with Scenery ────────────────────────────────────────────────
@@ -494,10 +489,11 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     managed_paths::authoring::init(Arc::new(state.clone()));
 
     // Servers activated from a 2.2.0 pending hold were removed from the
-    // clients' configs; put them back. Windows: held (client configs).
+    // clients' configs; put them back. Windows: held (client configs,
+    // Clients plan).
     if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err()
         && !activated_mcp.is_empty()
-        && scenery_core::platform::require_client_files_ready("start-up MCP entry push").is_ok()
+        && scenery_core::platform::require_client_config_ready("start-up MCP entry push").is_ok()
     {
         let one_shot_pusher = managed_paths::ManagedPathsPusher::new(&state);
         for row in &activated_mcp {
@@ -529,10 +525,9 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // when mode=quarantine, moves aside until IT approves when mode=approve_required.
     // Killswitch: same SCENERY_DISABLE_FILESYSTEM_RECONCILER env var.
     let tick_kicks = Arc::new(socket_dispatch::TickKicks::default());
-    // Windows: not spawned (it moves and quarantines client files).
-    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err()
-        && scenery_core::platform::require_client_files_ready("drift scanner").is_ok()
-    {
+    // Windows: MCP and plugin markers are skipped while client configs are
+    // held (`DriftScanner::scan_once`).
+    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
         let state_arc_f3 = Arc::new(state.clone());
         // Persist registry_url so the SSE drift-resolution handler can find it.
         if let Err(e) = state_arc_f3.set_sync_state("registry_url", &registry_url) {
@@ -563,11 +558,8 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // successful MCP `initialize` handshake triggers an immediate scan instead
     // of waiting for the next periodic tick. Debounced to 10 s inside the loop.
     let discoveries_kick = Arc::new(Notify::new());
-    // Windows: not spawned (its ticks auto-manage, hand over and take back
-    // skills in client folders).
-    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err()
-        && scenery_core::platform::require_client_files_ready("discoveries scanner").is_ok()
-    {
+    // MCP entries are read and reported, never written.
+    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
         let discoveries_state = Arc::new(state.clone());
         Arc::new(
             managed_paths::discoveries::DiscoveriesScanner::new(
@@ -652,10 +644,8 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     let sync_state_arc = Arc::new(state.clone());
 
     // F2: Build the managed-paths pusher (gated by the same env var as F1).
-    // Windows: no pusher (the reconciler holds its file work anyway).
-    let f2_pusher = if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err()
-        && scenery_core::platform::require_client_files_ready("managed-paths pusher").is_ok()
-    {
+    // Windows: its MCP entry writes are held (`push_mcp`, Clients plan).
+    let f2_pusher = if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
         let pusher_state = state.clone();
         Some(Arc::new(managed_paths::ManagedPathsPusher::new(
             &pusher_state,
@@ -3212,10 +3202,7 @@ pub fn run_sync_tick(
         }
     };
 
-    // Windows: lifecycle enforcement and updates write client folders; held.
-    if !skill_ids.is_empty()
-        && scenery_core::platform::require_client_files_ready("skill lifecycle and updates").is_ok()
-    {
+    if !skill_ids.is_empty() {
         // check_skill_updates performs lifecycle enforcement (uninstall unknown,
         // deactivate unpublished) AND voluntary version updates. It also calls
         // check_skill_status internally, so there is no separate lifecycle-only call.
@@ -3892,8 +3879,7 @@ mod unmanaged_scan_tests;
 #[path = "sync_controller_hook_tests.rs"]
 mod sync_controller_hook_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "signed_in_setup_tests.rs"]
 mod signed_in_setup_tests;
 

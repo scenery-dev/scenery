@@ -2,6 +2,8 @@
 //! directive/policy parsing, the suspicious check, and a full tick against a
 //! mock backend.
 #![allow(clippy::unwrap_used, clippy::await_holding_lock)]
+// Windows: some helpers here serve only tests that stay Unix-only.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::managed_paths::ENV_MUTEX;
@@ -88,8 +90,6 @@ fn the_report_carries_the_local_verdict_in_detail_and_convert_is_explicit() {
     assert_eq!(by("plain").local.as_ref().unwrap().tree_hash.len(), 64);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn edited_auto_managed_and_catalog_skills_are_not_reported_suspicious() {
     use crate::managed_paths::ManagedPathsPusher;
@@ -160,6 +160,8 @@ fn two_noncanonical_sources_for_one_slug_are_both_reported_held() {
     }
 }
 
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(unix)]
 #[tokio::test]
 async fn the_upload_sends_the_runner_version_and_parses_directives_and_policy() {
     let env = Env::new();
@@ -200,6 +202,8 @@ async fn the_upload_sends_the_runner_version_and_parses_directives_and_policy() 
     );
 }
 
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(unix)]
 #[tokio::test]
 async fn an_old_backend_body_with_no_directives_parses_to_nothing_to_do() {
     let env = Env::new();
@@ -218,9 +222,9 @@ async fn an_old_backend_body_with_no_directives_parses_to_nothing_to_do() {
     assert!(resp.directives.is_none() && resp.policy.is_none());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// A whole tick: scan, report, directive back, upload, convert. One token read.
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(unix)]
 #[tokio::test]
 async fn run_once_scans_reports_and_converts_from_the_directive() {
     let env = Env::new();
@@ -331,7 +335,7 @@ fn skip_all(server: &mut mockito::ServerGuard, src: &str, hits: usize) -> mockit
         .create()
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(unix)]
 #[tokio::test]
 async fn an_unchanged_batch_is_uploaded_once_and_a_restart_does_not_resend_it() {
@@ -353,7 +357,7 @@ async fn an_unchanged_batch_is_uploaded_once_and_a_restart_does_not_resend_it() 
     assert!(load_upload_memo(&env.state).is_some());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(unix)]
 #[tokio::test]
 async fn an_edit_or_a_new_skill_is_uploaded_on_the_next_tick() {
@@ -376,7 +380,7 @@ async fn an_edit_or_a_new_skill_is_uploaded_on_the_next_tick() {
     m.assert();
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_upload_is_retried_every_tick_until_it_succeeds() {
@@ -411,7 +415,7 @@ async fn a_failed_upload_is_retried_every_tick_until_it_succeeds() {
     up.assert();
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(unix)]
 #[tokio::test]
 async fn an_unchanged_batch_is_re_sent_once_the_refresh_interval_passed() {
@@ -436,7 +440,7 @@ async fn an_unchanged_batch_is_re_sent_once_the_refresh_interval_passed() {
     m.assert();
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(unix)]
 #[tokio::test]
 async fn work_left_for_auto_manage_keeps_the_batch_uploading() {
@@ -506,7 +510,7 @@ fn the_fingerprint_ignores_listing_order_but_not_content_or_identity() {
 
 // ── Free-mode skills are never discovered ─────────────────────────────────────
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free mode is not offered on Windows.
 #[cfg(unix)]
 #[test]
 fn free_mode_rows_are_never_discovered() {
@@ -566,10 +570,10 @@ fn claude_skills_root_hides_only_what_state_db_records() {
     fs::write(marked.join(".scenery-managed.json"), "").unwrap();
     // A link to a folder outside every root.
     let outside = env.skill(&env.home.join("dev"), "linked");
-    std::os::unix::fs::symlink(&outside, claude.join("linked")).unwrap();
+    scenery_core::links::create_dir_link(&outside, &claude.join("linked")).unwrap();
     // A link to an unmanaged copy in `~/.agents/skills` (scanned there).
     let plain = env.skill(&env.agents(), "plain");
-    std::os::unix::fs::symlink(&plain, claude.join("plain")).unwrap();
+    scenery_core::links::create_dir_link(&plain, &claude.join("plain")).unwrap();
     // A genuine managed copy and its Claude Code link.
     let pusher = crate::managed_paths::pusher::ManagedPathsPusher::new(&env.state);
     pusher
@@ -613,8 +617,7 @@ fn claude_skills_root_hides_only_what_state_db_records() {
 // ── A FIFO or device file never stalls the scan ───────────────────────────────
 
 #[cfg(unix)]
-use crate::test_support::mkfifo;
-use crate::test_support::within_5s;
+use crate::test_support::{mkfifo, within_5s};
 
 /// A `SKILL.md` that is a FIFO or a link to `/dev/zero` makes that one skill
 /// held `unreadable`; the scan returns at once and reports the others.

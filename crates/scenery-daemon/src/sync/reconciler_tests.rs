@@ -54,8 +54,8 @@ fn seed_skill_with_fs(state: &AppState, skill_id: &str, version: &str, deactivat
         if active_dir.exists() || active_dir.is_symlink() {
             let _ = std::fs::remove_file(active_dir.as_std_path());
         }
-        #[cfg(target_family = "unix")]
-        std::os::unix::fs::symlink(version_dir.as_std_path(), active_dir.as_std_path()).unwrap();
+        scenery_core::links::set_active(version_dir.as_std_path(), active_dir.as_std_path())
+            .unwrap();
     }
 }
 
@@ -148,8 +148,6 @@ fn snapshot_installs_missing_desired_skill() {
     cleanup(&root);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn snapshot_no_op_when_skill_already_installed() {
     let root = temp_root("snapshot-noop");
@@ -323,8 +321,6 @@ fn snapshot_no_purge_when_skill_not_locally_present() {
     cleanup(&root);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn snapshot_mixed_batch_generates_correct_events() {
     let root = temp_root("snapshot-mixed");
@@ -452,8 +448,6 @@ fn snapshot_installed_state_treated_like_desired_when_missing_locally() {
     cleanup(&root);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn snapshot_installed_state_noop_when_already_present_locally() {
     let root = temp_root("snapshot-installed-noop");
@@ -841,8 +835,6 @@ fn with_fake_home<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
     }
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn purge_skill_blocking_removes_f2_claude_skills_projection() {
     let root = temp_root("purge-f2-removes");
@@ -884,8 +876,6 @@ fn purge_skill_blocking_removes_f2_claude_skills_projection() {
     cleanup(&root);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn purge_removes_an_edited_skill_when_its_backup_fails_and_tells_it() {
     let root = temp_root("purge-backup-fails");
@@ -924,8 +914,6 @@ fn purge_removes_an_edited_skill_when_its_backup_fails_and_tells_it() {
     cleanup(&root);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn purge_skill_blocking_removes_f2_projection_even_when_mode_is_warn() {
     let root = temp_root("purge-f2-warn-mode");
@@ -995,8 +983,6 @@ fn purge_skill_blocking_does_not_touch_foreign_unmanaged_projection() {
     cleanup(&root);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// `handle_deactivate` is async and must hold `HOME` steady across its one
 /// `.await` (the blocking `deactivate_skill_blocking` task plus the PATCH
 /// status report), so — unlike the sync Purge tests above — this can't go
@@ -1070,8 +1056,6 @@ async fn handle_deactivate_removes_f2_claude_skills_projection() {
     cleanup(&root);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// See `handle_deactivate_removes_f2_claude_skills_projection` above for the
 /// `await_holding_lock` justification.
 #[allow(clippy::await_holding_lock)]
@@ -1336,8 +1320,6 @@ async fn f2_marker_alone_is_not_phantom_but_pending_takeover_is() {
     cleanup(&root);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// End to end: install + push + uninstall leaves nothing the phantom check
 /// (marker row or local content) could latch onto.
 #[tokio::test]
@@ -1932,6 +1914,8 @@ async fn deactivate_with_active(
 /// A kill switch never stops on what sits at `active`: an entry Scenery will
 /// not move (here a FIFO, like an online-only file on Windows) is left as it
 /// is, and the skill is still deactivated and taken out of every client.
+// Unix only: the test makes a FIFO, which a test cannot make on Windows.
+#[cfg(unix)]
 #[tokio::test]
 async fn deactivate_goes_on_when_active_cannot_be_cleared() {
     let (changed, flag, torn_down, install_root, root) =
@@ -1981,6 +1965,8 @@ async fn deactivate_moves_a_real_folder_at_active_aside() {
 
 /// After such a deactivation the next snapshot does not ask again for an
 /// entry it cannot clear, so a revoke is not repeated forever.
+// Unix only: the test makes a FIFO, which a test cannot make on Windows.
+#[cfg(unix)]
 #[test]
 fn snapshot_does_not_redo_a_deactivation_it_cannot_finish() {
     let root = temp_root("snapshot-fifo-active");

@@ -44,14 +44,17 @@ impl CleanupReport {
     }
 }
 
-/// Run the cleanup against the real `~/.claude/plugins` tree.
-pub fn cleanup_native_markers(state: &AppState) -> Result<CleanupReport> {
+/// Run the cleanup against the real `~/.claude/plugins` tree. With
+/// `include_plugins` false (Windows, while client configs and plugin files
+/// are held) only skill marker rows, their journal entries and their
+/// sidecars are cleaned up; plugin rows are left for the Clients plan.
+pub fn cleanup_native_markers(state: &AppState, include_plugins: bool) -> Result<CleanupReport> {
     let Some(plugins_dir) = ownership::claude_plugins_dir() else {
         return Ok(CleanupReport::default());
     };
     let marketplaces =
         ownership::read_known_marketplaces_at(&plugins_dir.join("known_marketplaces.json"));
-    cleanup_native_markers_in(state, &plugins_dir, marketplaces.as_ref())
+    cleanup_native_markers_kinds_in(state, &plugins_dir, marketplaces.as_ref(), include_plugins)
 }
 
 /// Testable core. If `marketplaces` is `None` (unreadable) nothing is done: the
@@ -61,6 +64,18 @@ pub fn cleanup_native_markers_in(
     state: &AppState,
     plugins_dir: &Path,
     marketplaces: Option<&Map<String, Value>>,
+) -> Result<CleanupReport> {
+    cleanup_native_markers_kinds_in(state, plugins_dir, marketplaces, true)
+}
+
+/// [`cleanup_native_markers_in`]; with `include_plugins` false only skill
+/// marker rows are removed, and only the journal entries whose target is one
+/// of those rows' paths.
+pub fn cleanup_native_markers_kinds_in(
+    state: &AppState,
+    plugins_dir: &Path,
+    marketplaces: Option<&Map<String, Value>>,
+    include_plugins: bool,
 ) -> Result<CleanupReport> {
     let mut report = CleanupReport::default();
     let Some(marketplaces) = marketplaces else {
@@ -83,11 +98,13 @@ pub fn cleanup_native_markers_in(
         let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         it.collect::<rusqlite::Result<_>>()?
     };
+    let mut skill_paths: Vec<PathBuf> = Vec::new();
     for (path, kind, slug, sha) in rows {
         let dir = PathBuf::from(&path);
-        if !is_native(&dir) {
+        if !is_native(&dir) || (!include_plugins && kind != "skill") {
             continue;
         }
+        skill_paths.push(dir.clone());
         ours.push((dir, vec![sha]));
         conn.execute(
             "DELETE FROM managed_path_markers WHERE path = ?1",
@@ -99,7 +116,10 @@ pub fn cleanup_native_markers_in(
 
     // ── journal entries ───────────────────────────────────────────────────────
     let journal = RestoreJournal::for_state(state);
-    let removed = journal.remove_where(|e| is_native(Path::new(&e.target_path)))?;
+    let removed = journal.remove_where(|e| {
+        let target = Path::new(&e.target_path);
+        is_native(target) && (include_plugins || skill_paths.iter().any(|p| p == target))
+    })?;
     for e in &removed {
         info!(
             target_path = %e.target_path,

@@ -542,10 +542,6 @@ pub fn desired_neutralization(state: &AppState, row: &TrackedRow) -> Option<&'st
 /// what must be, restore what no longer must be. Idempotent and cheap; called
 /// on every discovery tick and after revoke/unrevoke/user-revoke/device-revoke.
 pub fn reconcile(state: &AppState) {
-    // Windows: neutralizing and sweeping act on client folders; held.
-    if scenery_core::platform::require_client_files_ready("tracked-skill kill switch").is_err() {
-        return;
-    }
     // A skill folder an IT removal had to leave in place (it holds an
     // online-only file): one quiet try at finishing the removal. One query
     // when nothing is held.
@@ -628,7 +624,6 @@ pub fn on_skill_revoked(state: &AppState, skill_id: &str, version: Option<&str>)
     changed
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "tracked_tests.rs"]
 mod tests;

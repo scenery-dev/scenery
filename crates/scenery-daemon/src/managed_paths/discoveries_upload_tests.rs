@@ -1,8 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 
-// Windows: paths come out with backslash separators (Files plan).
-#[cfg(unix)]
 #[test]
 fn uploaded_discoveries_carry_no_local_user_name() {
     let home = dirs::home_dir().unwrap();
@@ -118,8 +116,6 @@ mod tracked_free_mode {
         ]
     }
 
-    // Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-    #[cfg(unix)]
     #[test]
     fn linked_repo_skill_is_reported_tracked() {
         let env = Env::new();
@@ -148,8 +144,6 @@ mod tracked_free_mode {
         assert!(wire.contains("~/.agents/skills/mk"), "{wire}");
     }
 
-    // Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-    #[cfg(unix)]
     #[test]
     fn turned_off_skill_is_reported_tracked() {
         let env = Env::new();
@@ -182,8 +176,6 @@ mod tracked_free_mode {
         );
     }
 
-    // Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-    #[cfg(unix)]
     #[test]
     fn turned_off_path_is_masked_to_home_when_the_data_folder_is_under_it() {
         let env = Env::new_data_under_home();
@@ -207,8 +199,6 @@ mod tracked_free_mode {
         );
     }
 
-    // Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-    #[cfg(unix)]
     #[test]
     fn turned_off_linked_repo_skill_keeps_its_source() {
         let env = Env::new();
@@ -264,8 +254,6 @@ mod tracked_free_mode {
         assert_eq!(held, 0);
     }
 
-    // Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-    #[cfg(unix)]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn a_hold_answer_for_a_turned_off_skill_records_nothing() {
@@ -324,8 +312,6 @@ mod tracked_free_mode {
         assert!(items.iter().all(|i| i.kind != "skill"), "{items:?}");
     }
 
-    // Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-    #[cfg(unix)]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn fifty_linked_repo_skills_go_in_one_batch() {
@@ -435,7 +421,6 @@ mod installed_plugins {
         tmp
     }
 
-    #[cfg(unix)]
     fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
         fn walk(dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
             let mut es: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
@@ -454,8 +439,6 @@ mod installed_plugins {
         v
     }
 
-    // Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-    #[cfg(unix)]
     #[test]
     fn installed_plugins_are_reported_each_tick() {
         let tmp = home_with(&["alpha@acme", "beta@scn-linked"]);

@@ -23,6 +23,27 @@ pub fn fold_name(name: &str) -> String {
     lower.nfd().collect()
 }
 
+/// A path with a component Windows cannot hold (`win_names::check_component`,
+/// for example `docs/aux.md`). Its text names only the relative `/` path, so
+/// it can be shown to IT as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsNameRefused {
+    /// The relative path, `/` separated, up to the refused component.
+    pub path: String,
+}
+
+impl std::fmt::Display for WindowsNameRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "this skill has a file name Windows cannot use: {}",
+            self.path
+        )
+    }
+}
+
+impl std::error::Error for WindowsNameRefused {}
+
 /// Collects archive or tree paths and fails on the first collision.
 #[derive(Default)]
 pub struct Collisions {
@@ -50,7 +71,7 @@ impl Collisions {
             exact.push_str(c.as_ref());
             #[cfg(windows)]
             if crate::win_names::check_component(c.as_ref()).is_err() {
-                bail!("this skill has a file name Windows cannot use: {exact}");
+                return Err(anyhow::Error::new(WindowsNameRefused { path: exact }));
             }
             folded.push_str(&fold_name(c.as_ref()));
             match self.seen.get(&folded) {

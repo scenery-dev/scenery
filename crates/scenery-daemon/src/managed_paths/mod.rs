@@ -127,7 +127,7 @@ static SIGNED_IN_SETUP_DONE: std::sync::atomic::AtomicBool =
 pub(crate) static SIGNED_IN_SETUP_RUNS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn reset_signed_in_setup() {
     SIGNED_IN_SETUP_DONE.store(false, std::sync::atomic::Ordering::SeqCst);
     SIGNED_IN_SETUP_RUNS.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -171,15 +171,13 @@ pub async fn signed_in_setup(
         info!("managed_paths: SCENERY_DISABLE_FILESYSTEM_RECONCILER set — skipping migration");
         return false;
     }
-    // Windows: the built-in skill write and the migration are client file
-    // work. The done flag stays unset, so it runs once the gate opens.
-    if scenery_core::platform::require_client_files_ready(
-        "signed-in setup (built-in skill and migration)",
+    // Windows: the migration edits plugin files and `~/.claude.json`, so it
+    // is held until the Clients plan; the built-in skill is still written.
+    // The done flag stays unset, so the migration runs once the gate opens.
+    let migrate = scenery_core::platform::require_client_config_ready(
+        "signed-in setup (plugin and MCP migration)",
     )
-    .is_err()
-    {
-        return false;
-    }
+    .is_ok();
     let probe = Arc::clone(&state);
     if tokio::task::spawn_blocking(move || never_paired(&probe))
         .await
@@ -187,7 +185,7 @@ pub async fn signed_in_setup(
     {
         return false;
     }
-    if SIGNED_IN_SETUP_DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if migrate && SIGNED_IN_SETUP_DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return false;
     }
     #[cfg(test)]
@@ -204,7 +202,7 @@ pub async fn signed_in_setup(
     let joined = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         setup_test_hold();
-        handle.block_on(setup_work(state, registry_url, alert));
+        handle.block_on(setup_work(state, registry_url, alert, migrate));
     })
     .await;
     if let Err(e) = joined {
@@ -221,14 +219,19 @@ pub(crate) fn setup_gate() -> &'static tokio::sync::RwLock<()> {
 }
 
 /// True while [`signed_in_setup`] is doing its file work.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn setup_in_progress() -> bool {
     setup_gate().try_read().is_err()
 }
 
-/// The body of [`signed_in_setup`], in order: built-in skill, then F1
-/// migration with the adoption alert. Runs on a blocking thread.
-async fn setup_work(state: Arc<AppState>, registry_url: String, alert: PendingAlert) {
+/// The body of [`signed_in_setup`], in order: built-in skill, then (when
+/// `migrate`) F1 migration with the adoption alert. Runs on a blocking thread.
+async fn setup_work(
+    state: Arc<AppState>,
+    registry_url: String,
+    alert: PendingAlert,
+    migrate: bool,
+) {
     // The built-in skill that teaches the AI client to use Scenery's
     // authoring tools is written (or refreshed after an upgrade) before
     // anything is scanned.
@@ -237,6 +240,10 @@ async fn setup_work(state: Arc<AppState>, registry_url: String, alert: PendingAl
         Err(e) => {
             warn!(error = %e, "startup: could not write the built-in authoring skill (non-fatal)")
         }
+    }
+
+    if !migrate {
+        return;
     }
 
     // ── F1: Managed-paths first-run migration ─────────────────────────────
@@ -293,10 +300,13 @@ pub async fn startup_file_work(state: &AppState, registry_url: &str, alert: Pend
         info!("managed_paths: SCENERY_DISABLE_FILESYSTEM_RECONCILER set — skipping start-up file work");
         return;
     }
-    // Windows: every step below works on client folders or configs.
-    if scenery_core::platform::require_client_files_ready("start-up file work").is_err() {
-        return;
-    }
+    // Windows: the steps that edit a client config or plugin file (the
+    // stale MCP entry repair, the command-skill de-bloat and the plugin
+    // marker clean-up) are held until the Clients plan.
+    let configs = scenery_core::platform::require_client_config_ready(
+        "start-up client config work (MCP entry repair, de-bloat, plugin markers)",
+    )
+    .is_ok();
 
     // Self-heal: re-push any active installed skill whose canonical
     // ~/.agents/skills dir is missing (e.g. removed by the v1.0.67 cleanup
@@ -326,7 +336,7 @@ pub async fn startup_file_work(state: &AppState, registry_url: &str, alert: Pend
     let unpaired = never_paired(state);
     if unpaired && !scenery_core::pkg_mode::is_pkg_managed() {
         info!("heal: never paired — stale scenery MCP entries are left until sign-in");
-    } else {
+    } else if configs {
         let repaired_mcp_clients = scenery_mcp::setup::repair_stale_mcp_entries();
         if !repaired_mcp_clients.is_empty() {
             info!(
@@ -338,7 +348,7 @@ pub async fn startup_file_work(state: &AppState, registry_url: &str, alert: Pend
 
     // De-bloat: remove Scenery's own management command-skills (/scenery,
     // /skill-*, /mcp-*) from ~/.claude/skills/. User skills are untouched.
-    if !unpaired {
+    if !unpaired && configs {
         match scenery_mcp::setup::uninstall_claude_skills() {
             Ok(removed) if !removed.is_empty() => info!(
                 removed = removed.len(),
@@ -352,7 +362,7 @@ pub async fn startup_file_work(state: &AppState, registry_url: &str, alert: Pend
     // Native-content cleanup: earlier builds adopted plugins from Anthropic's
     // official marketplace (`external_plugins/`). Undo that bookkeeping
     // before migration runs. Idempotent; never modifies plugin files.
-    match native_cleanup::cleanup_native_markers(state) {
+    match native_cleanup::cleanup_native_markers(state, configs) {
         Ok(r) if r.is_noop() => {}
         Ok(r) => info!(
             sidecars = r.sidecars_removed,
@@ -585,8 +595,7 @@ fn own_marketplace_names(
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "mod_tests.rs"]
 mod mod_tests;
 
@@ -596,13 +605,11 @@ mod mod_tests;
 #[path = "links_tests.rs"]
 mod links_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "uninstall_hook_tests.rs"]
 mod uninstall_hook_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "unpaired_tests.rs"]
 mod unpaired_tests;
 

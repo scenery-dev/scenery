@@ -851,11 +851,10 @@ async fn dispatch_event(
     // the backend. Spawned as its own task so SSE dispatch isn't blocked on
     // the disk + HTTP round-trip.
     //
-    // Windows: held (puts files back or quarantines them); not acked, so the
-    // backend keeps it pending.
-    if event_type == "managed_paths_drift_resolution"
-        && scenery_core::platform::require_client_files_ready("drift resolution").is_ok()
-    {
+    // Windows: an MCP or plugin resolution is held (it edits a client config
+    // or plugin file, Clients plan); it is not acked, so the backend keeps it
+    // pending. Skill resolutions run.
+    if event_type == "managed_paths_drift_resolution" {
         #[derive(serde::Deserialize)]
         struct WireDriftResolution {
             drift_id: String,
@@ -871,6 +870,15 @@ async fn dispatch_event(
             failure_ack: bool,
         }
         match serde_json::from_str::<WireDriftResolution>(event_data) {
+            Ok(w)
+                if w.kind != "skill"
+                    && scenery_core::platform::require_client_config_ready(
+                        "drift resolution of an MCP or plugin entry",
+                    )
+                    .is_err() =>
+            {
+                debug!(drift_id = %w.drift_id, kind = %w.kind, "drift: resolution held on Windows; not acked");
+            }
             Ok(w) => {
                 let state_arc: Arc<AppState> = Arc::new(state.clone());
                 let registry_url = state

@@ -267,6 +267,17 @@ fn forget_copy_hash(db: &Path, link_path: &Path) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static NO_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: on this thread, no link can be made (copy mode).
+#[cfg(test)]
+pub(crate) fn no_links_on_this_thread(on: bool) {
+    NO_LINKS.with(|f| f.set(on));
+}
+
 /// Remove `link_path`, whether it is a symlink or a copied directory.
 /// Idempotent — absent is success. Never touches the canonical directory.
 ///
@@ -285,17 +296,6 @@ fn forget_copy_hash(db: &Path, link_path: &Path) {
 /// carries the marker too). So it goes through [`backup_and_remove`] like
 /// every other destructive step on this path, not `remove_dir_all`.
 ///
-#[cfg(test)]
-thread_local! {
-    static NO_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Tests: on this thread, no link can be made (copy mode).
-#[cfg(test)]
-pub(crate) fn no_links_on_this_thread(on: bool) {
-    NO_LINKS.with(|f| f.set(on));
-}
-
 /// A symlink is unlinked outright: removing a link destroys no data.
 pub fn unlink_dir(link_path: &Path, copy_is_ours: bool) -> Result<()> {
     unlink_dir_in(link_path, copy_is_ours, None)

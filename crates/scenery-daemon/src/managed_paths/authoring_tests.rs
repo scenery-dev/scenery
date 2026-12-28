@@ -3,6 +3,8 @@
 //! disk (`skills/<slug>/versions/<v>`), so no signed download is needed while
 //! the conversion, marker and links are the production code.
 #![allow(clippy::unwrap_used, clippy::await_holding_lock)]
+// Windows: some helpers here serve only tests that stay Unix-only.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::managed_paths::ENV_MUTEX;
@@ -93,7 +95,7 @@ fn managed_body(slug: &str) -> String {
     .to_string()
 }
 
-// Windows: paths come out with backslash separators (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(unix)]
 #[tokio::test]
 async fn registers_and_converts_the_new_folder_in_place() {
@@ -145,7 +147,7 @@ async fn registers_and_converts_the_new_folder_in_place() {
     assert!(found.iter().all(|i| i.slug != "notes"), "{found:?}");
 }
 
-// Windows: paths come out with backslash separators (Files plan).
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
 #[cfg(unix)]
 #[tokio::test]
 async fn nothing_changes_on_disk_unless_the_registry_accepts() {
@@ -190,8 +192,6 @@ async fn nothing_changes_on_disk_unless_the_registry_accepts() {
     assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), before);
 }
 
-// Windows: paths come out with backslash separators (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn signed_out_or_unpaired_or_unreachable_is_offline_and_touches_nothing() {
     let env = Env::new().await;

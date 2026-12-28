@@ -134,8 +134,6 @@ fn hex_of(p: &Path) -> String {
     super::super::drift::hex_sha256(&fs::read(p).unwrap())
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn puts_a_skill_back_with_exec_bits_and_a_baseline_the_scan_calls_clean() {
     let fx = Fx::new();
@@ -176,8 +174,6 @@ fn puts_a_skill_back_with_exec_bits_and_a_baseline_the_scan_calls_clean() {
     assert!(leftovers.is_empty());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn never_overwrites_what_now_exists_and_keeps_the_copy() {
     let fx = Fx::new();
@@ -213,8 +209,6 @@ fn a_symlink_at_the_path_counts_as_something_there() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn picks_the_copy_the_event_names_when_moved_aside_twice() {
     let fx = Fx::new();
@@ -262,8 +256,6 @@ fn a_copy_changed_in_quarantine_is_never_restored() {
 
 /// A copy moved aside before provenance was kept in `state.db` has no row: it
 /// is refused with a plain message (no fallback to the file), and kept.
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_copy_moved_aside_before_provenance_was_recorded_is_refused() {
     let fx = Fx::new();
@@ -287,8 +279,6 @@ fn a_copy_moved_aside_before_provenance_was_recorded_is_refused() {
     assert!(copy.join("SKILL.md").exists());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_repeat_of_the_same_event_is_a_no_op() {
     let fx = Fx::new();
@@ -302,8 +292,6 @@ fn a_repeat_of_the_same_event_is_a_no_op() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_run_that_stopped_before_cleanup_finishes_on_repeat() {
     let fx = Fx::new();
@@ -411,8 +399,6 @@ fn two_moves_in_the_same_second_keep_separate_copies() {
 
 // ── The snapshot / self-heal puts the approved copy back first ────────────────
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn after_the_self_heal_reinstalled_the_approved_copy_the_edit_swaps_in_and_stays() {
     let fx = Fx::new();
@@ -457,8 +443,6 @@ fn after_the_self_heal_reinstalled_the_approved_copy_the_edit_swaps_in_and_stays
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_reinstalled_copy_that_was_edited_is_not_swapped() {
     let fx = Fx::new();
@@ -472,8 +456,6 @@ fn a_reinstalled_copy_that_was_edited_is_not_swapped() {
     assert!(dir.join("notes.md").exists() && copy.join("SKILL.md").exists());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn a_reinstalled_copy_without_a_marker_is_not_swapped() {
     let fx = Fx::new();
@@ -516,8 +498,6 @@ async fn run_resolution(
     .await
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn success_acks_ok_true_and_a_failure_acks_ok_false_with_a_plain_reason() {
     let fx = Fx::new();
@@ -592,8 +572,6 @@ fn the_reason_sent_to_the_backend_has_no_paths() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// A file the runner itself put back after approval is Scenery-managed: the
 /// discovery scan must not report it as suspicious (and auto-manage must not
 /// hold it).
@@ -621,8 +599,6 @@ fn a_skill_put_back_after_approval_is_not_reported_as_suspicious_or_held() {
     assert!(suspicious.is_empty(), "{suspicious:?}");
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// The instant the folder becomes visible at its path, the row that makes it
 /// Scenery's own is already there: a scan in that gap would call it suspicious.
 #[test]
@@ -694,8 +670,6 @@ fn marker_rows_at(state: &AppState, dest: &Path) -> i64 {
         .unwrap()
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// The rename fails (something non-empty appeared at the path): a marker row
 /// that was there before is kept; one this put-back wrote is taken back.
 #[test]
@@ -731,8 +705,6 @@ fn a_failed_rename_keeps_an_earlier_marker_row_and_drops_only_its_own() {
     }
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// Crash point: the process dies after the marker is written and before the
 /// rename. The next settle pass drops the row and the leftover folder; a skill
 /// the user deleted (row, no leftover) is not touched.
@@ -764,8 +736,6 @@ fn a_crash_between_the_marker_and_the_rename_leaves_nothing_behind() {
     assert_eq!(leftovers(parent), 0);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// R7-M2: a tool IT revoked since it was moved aside is not put back; the copy
 /// stays aside and the refusal carries `not_allowed`.
 #[test]

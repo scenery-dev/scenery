@@ -363,7 +363,7 @@ fn watch_home() -> Option<PathBuf> {
 /// everything (see [`Unseen`]), a final `("walk limit", <unique>)` item is
 /// added: the result never equals an earlier one, so the caller sweeps
 /// everything (a root checked after the limit could hide an edit).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn world_digests(root_dir: &Path) -> Vec<(String, String)> {
     world_digests_with(root_dir, MAX_ENTRIES, MAX_WALK)
 }
@@ -485,12 +485,6 @@ fn record_unseen(state: &AppState, unseen: &UnseenSet) {
     let roots: HashSet<&PathBuf> = unseen.iter().map(|(_, r)| r).collect();
     let value = serde_json::json!({"causes": causes, "roots": roots.len()}).to_string();
     store_mode(state, Some(value));
-}
-
-/// Drops the record: no walk ran (the Windows client files gate held the
-/// sweep), so an earlier run's record would be stale.
-pub(super) fn forget_mode(state: &AppState) {
-    store_mode(state, None);
 }
 
 fn store_mode(state: &AppState, value: Option<String>) {

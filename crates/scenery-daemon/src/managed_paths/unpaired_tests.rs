@@ -2,6 +2,8 @@
 //! Every test runs in a temporary HOME and data dir; nothing touches the real
 //! home, and every HTTP call would hit a local mock that expects none.
 #![allow(clippy::unwrap_used)]
+// Windows: some helpers here serve only tests that stay Unix-only.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use super::local::{self, LocalOutcome, SkillSource};
 use super::marker::ORIGIN_AUTO_MANAGED;
@@ -400,7 +402,7 @@ async fn unpaired_daemon_keeps_client_configs_and_named_skill_folders() {
     }
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: the done flag stays unset while migrate_existing is held (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn signed_in_setup_runs_once() {
@@ -497,6 +499,8 @@ fn wire_paired_brew_wires_as_today() {
 
 // ── Crash reports ─────────────────────────────────────────────────────────────
 
+// Windows: sends a path-carrying upload, held until path masking (Task 12).
+#[cfg(unix)]
 #[test]
 fn never_paired_daemon_keeps_crash_reports_queued() {
     let env = Env::new();

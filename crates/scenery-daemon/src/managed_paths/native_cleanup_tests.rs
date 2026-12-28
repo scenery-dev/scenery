@@ -168,3 +168,35 @@ fn cleanup_counts_every_native_dir_not_just_rows() {
     assert_eq!(report.sidecars_removed, 3);
     assert_eq!(report.native_dirs_with_state_removed, 3);
 }
+
+/// While plugin files are held (Windows, Clients plan) only skill rows go:
+/// a plugin row, its journal entry and its sidecar stay for later.
+#[test]
+fn cleanup_without_plugins_removes_only_skill_rows() {
+    let (state, tmp) = temp_state();
+    let plugins = tmp.path().join("plugins");
+    let base = plugins.join("marketplaces/claude-plugins-official/external_plugins");
+    let plugin_dir = base.join("github");
+    adopt(&state, &plugin_dir, "github");
+    let skill_dir = base.join("github").join("skills").join("review");
+    adopt(&state, &skill_dir, "review");
+    Connection::open(state.db_path.as_std_path())
+        .unwrap()
+        .execute(
+            "UPDATE managed_path_markers SET kind = 'skill' WHERE slug = 'review'",
+            [],
+        )
+        .unwrap();
+
+    let mkts = marketplaces(&plugins);
+    let report = cleanup_native_markers_kinds_in(&state, &plugins, Some(&mkts), false).unwrap();
+    assert_eq!(report.marker_rows_removed, 1);
+    assert_eq!(report.journal_entries_removed, 1);
+    assert_eq!(report.sidecars_removed, 1);
+    assert!(!skill_dir.join(MANAGED_MARKER_FILENAME).exists());
+    assert!(plugin_dir.join(MANAGED_MARKER_FILENAME).exists());
+    assert_eq!(row_count(&state), 1);
+    let journal = RestoreJournal::for_state(&state).read_all().unwrap();
+    assert_eq!(journal.len(), 1);
+    assert_eq!(journal[0].slug.as_deref(), Some("github"));
+}

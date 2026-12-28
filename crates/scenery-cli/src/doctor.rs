@@ -619,8 +619,7 @@ fn unreadable(id: &'static str) -> Check {
 /// How the revoke sweep's change check runs (recorded by the daemon,
 /// `REVOKE_SWEEP_MODE_KEY`). A note about speed, never a problem: a full
 /// sweep still applies every revocation, and the user cannot change it, so
-/// every state is `Ok`. No record: no walk has run yet (never synced, or
-/// the Windows client files gate holds the sweep).
+/// every state is `Ok`. No record: no walk has run yet (never synced).
 fn kill_switch_check(db: &Db) -> Check {
     const ID: &str = "kill_switch_check";
     const FULL: &str = "checks every blocked tool in full each time, which is slower";

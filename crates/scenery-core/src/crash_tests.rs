@@ -122,7 +122,7 @@ fn held_upload_keeps_records_pending_on_windows() {
     let (_d, root) = root();
     write_record(&root, &sample(CrashKind::Panic)).unwrap();
     let err = upload_pending(&root, &authed(server.url())).unwrap_err();
-    assert!(crate::platform::is_path_masking_hold(&err), "{err:#}");
+    assert!(crate::platform::is_platform_hold(&err), "{err:#}");
     assert_eq!(list_pending(&root).len(), 1, "the record stays pending");
     mock.assert();
 }

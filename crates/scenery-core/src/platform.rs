@@ -168,15 +168,18 @@ pub fn require_path_masking_ready(_what: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `e` is (or wraps) the [`WINDOWS_NOT_READY`] hold of
-/// [`require_path_masking_ready`], so a caller can log it as "held, retried
-/// later" instead of as a failure.
-pub fn is_path_masking_hold(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| c.to_string() == WINDOWS_NOT_READY)
+/// Whether `e` is (or wraps) a platform hold: the [`WINDOWS_NOT_READY`] text
+/// of [`require_path_masking_ready`] or [`require_package_ready`], or a
+/// [`PlatformNotReady`] from [`require_client_files_ready`] or
+/// [`require_client_config_ready`]. A caller logs it as "held, retried later"
+/// instead of as a failure.
+pub fn is_platform_hold(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| c.is::<PlatformNotReady>() || c.to_string() == WINDOWS_NOT_READY)
 }
 
-/// The hold [`require_client_files_ready`] returns on Windows. Displays as
-/// [`WINDOWS_NOT_READY`], so [`is_path_masking_hold`] also recognises it.
+/// The hold [`require_client_files_ready`] and [`require_client_config_ready`]
+/// return on Windows. Displays as [`WINDOWS_NOT_READY`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatformNotReady;
 
@@ -215,6 +218,64 @@ pub fn require_client_files_ready(what: &'static str) -> Result<(), PlatformNotR
 /// `Ok(())`: every platform but Windows does its client file work.
 #[cfg(not(windows))]
 pub fn require_client_files_ready(_what: &'static str) -> Result<(), PlatformNotReady> {
+    Ok(())
+}
+
+/// `Err(PlatformNotReady)` on Windows until the Clients plan; `Ok(())`
+/// elsewhere.
+///
+/// Holds every write of a client config file (`~/.claude.json` and every
+/// other MCP config, Claude Code's `settings.json` and plugin files), the MCP
+/// and plugin events, and the legacy `uninstall_claude_skills` clean-up. A
+/// held step does nothing and records nothing as done. Same warn-once rule as
+/// [`require_client_files_ready`].
+#[cfg(windows)]
+pub fn require_client_config_ready(what: &'static str) -> Result<(), PlatformNotReady> {
+    if first_client_files_hold(what) {
+        tracing::warn!(
+            entry_point = what,
+            "{WINDOWS_NOT_READY}: client config work is held (Clients plan)"
+        );
+    } else {
+        tracing::debug!(entry_point = what, "client config work held");
+    }
+    Err(PlatformNotReady)
+}
+
+/// `Ok(())`: every platform but Windows edits client configs.
+#[cfg(not(windows))]
+pub fn require_client_config_ready(_what: &'static str) -> Result<(), PlatformNotReady> {
+    Ok(())
+}
+
+/// `Err(anyhow!(WINDOWS_NOT_READY))` on Windows until the Package plan;
+/// `Ok(())` elsewhere. Holds `scenery uninstall`.
+#[cfg(windows)]
+pub fn require_package_ready(what: &'static str) -> anyhow::Result<()> {
+    tracing::debug!(what, "holding a path the Package plan builds");
+    Err(anyhow::anyhow!(WINDOWS_NOT_READY))
+}
+
+/// `Ok(())` on every platform but Windows.
+#[cfg(not(windows))]
+pub fn require_package_ready(_what: &'static str) -> anyhow::Result<()> {
+    Ok(())
+}
+
+/// The refusal of a command Windows never offers.
+pub const NOT_OFFERED_ON_WINDOWS: &str = "This command is not offered on Windows. Scenery on Windows is managed from the Scenery portal and the tray icon.";
+
+/// `Err(anyhow!(NOT_OFFERED_ON_WINDOWS))` on Windows, for good; `Ok(())`
+/// elsewhere. `command` is logged, never shown in place of the message.
+#[cfg(windows)]
+pub fn not_offered_on_windows(command: &str) -> anyhow::Result<()> {
+    tracing::debug!(command, "refusing a command not offered on Windows");
+    Err(anyhow::anyhow!(NOT_OFFERED_ON_WINDOWS))
+}
+
+/// `Ok(())` on every platform but Windows.
+#[cfg(not(windows))]
+pub fn not_offered_on_windows(_command: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
@@ -291,6 +352,35 @@ mod tests {
         assert!(!is_elevated());
         assert!(require_path_masking_ready("audit").is_ok());
         assert_eq!(require_client_files_ready("drift scanner"), Ok(()));
+        assert_eq!(
+            require_client_config_ready("start-up MCP entry push"),
+            Ok(())
+        );
+        assert!(require_package_ready("uninstall").is_ok());
+        assert!(not_offered_on_windows("local").is_ok());
+    }
+
+    #[test]
+    fn a_platform_hold_is_recognised_through_context() {
+        let held = anyhow::Error::new(PlatformNotReady).context("pusher: push_mcp");
+        assert!(is_platform_hold(&held));
+        let text = anyhow::anyhow!(WINDOWS_NOT_READY).context("audit upload");
+        assert!(is_platform_hold(&text));
+        assert!(!is_platform_hold(&anyhow::anyhow!("disk full")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn new_gates_refuse_on_windows() {
+        assert!(require_client_config_ready("t").is_err());
+        assert!(require_package_ready("t")
+            .unwrap_err()
+            .to_string()
+            .contains(WINDOWS_NOT_READY));
+        assert_eq!(
+            not_offered_on_windows("local").unwrap_err().to_string(),
+            NOT_OFFERED_ON_WINDOWS
+        );
     }
 
     #[cfg(windows)]
@@ -303,7 +393,7 @@ mod tests {
         assert!(!first_client_files_hold("test entry point"));
         assert!(first_client_files_hold("another test entry point"));
         let e = anyhow::Error::new(PlatformNotReady);
-        assert!(is_path_masking_hold(&e));
+        assert!(is_platform_hold(&e));
         assert_eq!(PlatformNotReady.to_string(), WINDOWS_NOT_READY);
     }
 }

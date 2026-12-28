@@ -163,6 +163,8 @@ fn nothing_back_means_nothing_done() {
     assert!(!h.state.root_dir.join("restore-backups").exists());
 }
 
+// Windows: free mode is not offered on Windows.
+#[cfg(unix)]
 #[test]
 fn a_free_mode_skill_of_the_same_name_is_never_touched() {
     let h = Home::new();

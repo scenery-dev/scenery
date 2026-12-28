@@ -5,6 +5,8 @@
 //! non-fatally, so a snapshot redelivery has to finish a partial teardown. The
 //! redelivery gate may only silence the duplicate log line and audit event.
 #![allow(clippy::unwrap_used)]
+// Windows: some helpers here serve only tests that stay Unix-only.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,8 +80,7 @@ pub(super) fn seed_skill(state: &AppState, id: &str, version: &str, active: bool
     )
     .unwrap();
     if active {
-        #[cfg(target_family = "unix")]
-        std::os::unix::fs::symlink(
+        scenery_core::links::set_active(
             vdir.as_std_path(),
             install_root.join("active").as_std_path(),
         )
@@ -190,8 +191,6 @@ fn skill_row_exists(state: &AppState, id: &str) -> bool {
 
 // ── Skills ────────────────────────────────────────────────────────────────────
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn leftover_native_dir_and_link_are_removed_on_redelivery() {
     // A previous teardown deleted the internal dir and rows, then failed to
@@ -219,8 +218,6 @@ async fn leftover_native_dir_and_link_are_removed_on_redelivery() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_dangling_claude_link_is_removed_on_redelivery() {
     let home = FakeHome::new();
@@ -256,8 +253,6 @@ async fn revoke_removes_the_projection_under_the_local_slug() {
     assert!(!skill_row_exists(&state, "local-skill"));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn version_scoped_revoke_of_an_inactive_version_keeps_the_active_one() {
     let home = FakeHome::new();
@@ -301,8 +296,6 @@ async fn offline_revoke_new_to_the_cache_applies_and_audits_as_first_pass() {
     assert_eq!(a[0]["repeat_pass"], false);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn unrevoke_reinstall_rerevoke_removes_the_content_again() {
     let home = FakeHome::new();
@@ -389,7 +382,7 @@ async fn teardown_still_runs_when_the_revocation_cache_is_unreadable() {
 
 // ── Plugin bundling the skill ─────────────────────────────────────────────────
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_plugin_that_bundles_the_skill_is_stripped_and_redelivery_is_silent() {
@@ -445,7 +438,7 @@ fn mcp_row(sid: &str) -> McpInstallRow {
     }
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn mcp_config_entry_is_removed_even_when_writing_managed_mcp_json_fails() {
@@ -489,6 +482,8 @@ async fn mcp_config_entry_is_removed_even_when_writing_managed_mcp_json_fails() 
     assert_eq!(managed["servers"], serde_json::json!([]));
 }
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn mcp_redelivery_with_nothing_left_is_silent() {
     let _home = FakeHome::new();
@@ -513,7 +508,7 @@ fn mcp_marker_rows(state: &AppState) -> Vec<String> {
         .collect()
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn revoke_removes_scenery_owned_entry_even_when_the_row_is_gone() {
@@ -583,7 +578,7 @@ async fn install_verified_version_refuses_a_revoked_skill() {
     }
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[test]
 fn sweep_reports_a_removed_entry_apart_from_a_marker_only_cleanup() {
@@ -611,7 +606,7 @@ fn sweep_reports_a_removed_entry_apart_from_a_marker_only_cleanup() {
     assert_eq!(cfg["mcpServers"]["user-edited"]["command"], "my-own-thing");
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn sweep_skips_a_slug_whose_row_appears_after_the_initial_read() {
@@ -669,7 +664,7 @@ fn stamp(p: &Path) -> (Vec<u8>, std::time::SystemTime) {
     )
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn redelivered_revoke_of_a_removed_plugin_does_not_rewrite_json_files() {
@@ -702,7 +697,7 @@ async fn redelivered_revoke_of_a_removed_plugin_does_not_rewrite_json_files() {
     assert_eq!(audits(&state, "plugin_revoked").len(), 1);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn partial_plugin_leftover_is_cleaned_on_redelivery() {
@@ -731,7 +726,7 @@ async fn partial_plugin_leftover_is_cleaned_on_redelivery() {
     assert_eq!(a[1]["repeat_pass"], true);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn corrupt_installed_plugins_does_not_block_settings_cleanup_or_spam_audits() {
@@ -760,7 +755,7 @@ async fn corrupt_installed_plugins_does_not_block_settings_cleanup_or_spam_audit
     assert_eq!(a[0]["removed_locally"], true);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn corrupt_settings_json_is_left_alone_but_the_rest_is_removed_and_audited() {
@@ -793,8 +788,6 @@ async fn corrupt_settings_json_is_left_alone_but_the_rest_is_removed_and_audited
 
 // ── No-op snapshot must not write outcomes ───────────────────────────────────
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 pub(super) fn snapshot_noop_for_an_installed_skill_writes_no_projection_outcome() {
     use crate::managed_paths::projection_outcome::read_since;
@@ -837,8 +830,6 @@ fn private_pdf(state: &AppState) {
     project(state, "pdf");
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn revoking_the_private_registry_id_removes_the_local_private_skill() {
     let home = FakeHome::new();
@@ -852,8 +843,6 @@ async fn revoking_the_private_registry_id_removes_the_local_private_skill() {
     assert!(revocation::is_revoked(&state, "skill", "adam~pdf", None).unwrap());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn revoking_the_catalog_skill_with_the_same_bare_slug_leaves_the_private_skill() {
     let home = FakeHome::new();
@@ -871,8 +860,6 @@ async fn revoking_the_catalog_skill_with_the_same_bare_slug_leaves_the_private_s
     assert!(!revocation::is_revoked(&state, "skill", "adam~pdf", None).unwrap());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn an_unrelated_users_private_id_does_not_reach_this_users_folder() {
     let home = FakeHome::new();
@@ -910,8 +897,6 @@ async fn install_gates_check_the_registry_id() {
 
 // ── A catalog event never acts on a folder the user's own skill occupies ──────
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn catalog_install_deactivate_and_purge_for_a_held_folder_are_refused() {
     let home = FakeHome::new();
@@ -959,8 +944,6 @@ async fn catalog_install_deactivate_and_purge_for_a_held_folder_are_refused() {
     assert!(home.projected("pdf"));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_snapshot_with_the_catalog_record_leaves_the_private_skill_alone() {
     use crate::sync::sse_client::InstallationRecord;
@@ -994,8 +977,6 @@ async fn a_snapshot_with_the_catalog_record_leaves_the_private_skill_alone() {
 
 // ── Revoking an EDITED own skill keeps the edits ──────────────────────────────
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn revoking_an_edited_own_skill_backs_up_the_current_tree_first() {
     let home = FakeHome::new();
@@ -1030,8 +1011,6 @@ async fn revoking_an_edited_own_skill_backs_up_the_current_tree_first() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn revoking_an_unedited_own_skill_takes_no_backup() {
     let home = FakeHome::new();
@@ -1069,8 +1048,6 @@ async fn converted_own_pdf(home: &FakeHome, state: &AppState) -> PathBuf {
     dir
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn portal_uninstall_removes_the_own_skill_without_restoring_the_original() {
     let home = FakeHome::new();
@@ -1107,8 +1084,6 @@ async fn portal_uninstall_removes_the_own_skill_without_restoring_the_original()
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn portal_uninstall_of_an_edited_own_skill_keeps_a_removed_own_backup() {
     let home = FakeHome::new();
@@ -1132,8 +1107,6 @@ async fn portal_uninstall_of_an_edited_own_skill_keeps_a_removed_own_backup() {
         .any(|p| p.ends_with("removed-own/pdf/SKILL.md")));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_revoke_style_deactivate_never_restores_and_leaves_the_journal() {
     let home = FakeHome::new();

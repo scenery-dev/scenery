@@ -495,32 +495,34 @@ async fn dispatch_event(
     list_changed_tx: broadcast::Sender<()>,
     pusher: Option<Arc<ManagedPathsPusher>>,
 ) {
-    // Windows: no client file work and no install status report until the
-    // Files and Clients plans. A snapshot still pins the org, applies the org
-    // policy and records revocations in the database; a revoke is recorded;
-    // an unrevoke is lifted. Everything else is left as it is in the
-    // database, so it is still due when the gate opens, and nothing is
-    // reported to the backend as installed or failed.
-    let files_held = scenery_core::platform::require_client_files_ready(
-        "reconciler (install, remove, revoke teardown, status reports)",
-    )
-    .is_err();
-    if files_held {
+    // Windows: skill events run. MCP and plugin events edit client configs
+    // and plugin files, so they are held until the Clients plan: an MCP or
+    // plugin revoke is recorded in the database only, every other MCP or
+    // plugin event (and a snapshot's MCP and plugin work) is left as it is,
+    // so it is still due when the gate opens, and nothing about it is
+    // reported to the backend.
+    let config_held =
+        scenery_core::platform::require_client_config_ready("reconciler (MCP and plugin events)")
+            .is_err();
+    if config_held {
         match &event {
-            SyncEvent::Snapshot { .. } | SyncEvent::Unrevoke { .. } => {}
             SyncEvent::Revoke {
                 artifact_type,
                 artifact_key,
                 version,
-            } => {
+            } if artifact_type != "skill" => {
                 record_revocation_only(state, artifact_type, artifact_key, version.as_deref())
                     .await;
                 return;
             }
-            other => {
+            other @ (SyncEvent::InstallMcp { .. }
+            | SyncEvent::DeactivateMcp { .. }
+            | SyncEvent::InstallPlugin { .. }
+            | SyncEvent::DeactivatePlugin { .. }) => {
                 debug!(event = event_kind(other), "reconciler: held on Windows");
                 return;
             }
+            _ => {}
         }
     }
     // A CATALOG event (key `K`, unmapped) for a folder the user's private skill
@@ -899,17 +901,10 @@ async fn dispatch_event(
                 // 50 MB of reads per 5-minute snapshot: see `revoke_sweep`.
                 // The fingerprint walk is blocking I/O with its own time
                 // limit; a timeout or a panic means "everything is due".
-                // Windows: the teardown (and its fingerprint walk of client
-                // folders) is client file work; the merge above already
-                // recorded every entry. No walk ran, so nothing may claim
-                // how the check runs: drop any record of an earlier run.
-                if files_held {
-                    let st = Arc::clone(state);
-                    let _ =
-                        tokio::task::spawn_blocking(move || super::revoke_sweep::forget_mode(&st))
-                            .await;
-                }
-                if !files_held {
+                // Windows: an MCP or plugin entry's teardown edits a client
+                // config, so it is skipped while configs are held; it is
+                // never recorded as applied and stays due.
+                {
                     let plan = {
                         let (st, en, seen) =
                             (Arc::clone(state), entries.clone(), already_applied.clone());
@@ -934,6 +929,9 @@ async fn dispatch_event(
                         if !plan.due.get(i).copied().unwrap_or(true) {
                             continue;
                         }
+                        if config_held && rec.artifact_type != "skill" {
+                            continue;
+                        }
                         spawn_revoke(
                             rec.artifact_type.clone(),
                             rec.artifact_key.clone(),
@@ -949,12 +947,6 @@ async fn dispatch_event(
                         );
                     }
                 }
-            }
-
-            // Windows: nothing below runs (installs, removals, their status
-            // reports and the outbox settling are all held).
-            if files_held {
-                return;
             }
 
             // ── Skill reconciliation (unchanged) ─────────────────────────────
@@ -1032,6 +1024,13 @@ async fn dispatch_event(
             // that does emit the key, even when `records` is empty (a device
             // with zero MCP installs) — reconcile against it, including
             // removing every local install as orphans.
+            //
+            // Windows: the MCP and plugin work below (installs, removals,
+            // their status reports and outbox settling) is held while client
+            // configs are.
+            if config_held {
+                return;
+            }
             if mcp_installations.is_none() {
                 // No list: pending removals are only verified.
                 let st = Arc::clone(state);
@@ -3017,6 +3016,14 @@ pub(crate) fn install_error_body(e: &anyhow::Error) -> serde_json::Value {
     if let Some(c) = e.downcast_ref::<crate::managed_paths::pusher::NameCaseCollision>() {
         return serde_json::json!({ "state": "error", "error_message": c.to_string() });
     }
+    // A file name Windows cannot hold (`docs/aux.md`): its own sentence,
+    // which names only the relative path inside the skill.
+    if let Some(w) = e
+        .chain()
+        .find_map(|c| c.downcast_ref::<scenery_core::name_collision::WindowsNameRefused>())
+    {
+        return serde_json::json!({ "state": "error", "error_message": w.to_string() });
+    }
     installation_status_body("error", Some(&e.to_string()))
 }
 
@@ -4343,7 +4350,7 @@ fn align_manifest_version(pkg: &mut scenery_manifest::SkillPackage, requested: &
 // ── Deactivate handler ────────────────────────────────────────────────────────
 
 /// Handle one `Deactivate` event.  Returns `true` if the tool list changed.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 async fn handle_deactivate(
     installation_id: Uuid,
     skill_id: &str,
@@ -5618,7 +5625,7 @@ pub(crate) fn build_derived_mcp_events_blocking_for_test(
     build_derived_mcp_events_blocking(records, state, backend_registry, None)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn build_derived_plugin_events_blocking_for_test(
     records: Vec<PluginInstallationRecord>,
 ) -> PluginDiff {
@@ -5756,8 +5763,7 @@ pub(crate) async fn handle_deactivate_mcp_for_test(
 
 // ── Unit tests ────────────────────────────────────────────────────────────────
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "reconciler_tests.rs"]
 mod tests;
 
@@ -5768,6 +5774,10 @@ mod held_tests;
 #[cfg(test)]
 #[path = "reconciler_case_tests.rs"]
 mod case_tests;
+
+#[cfg(all(test, windows))]
+#[path = "reconciler_windows_tests.rs"]
+mod windows_tests;
 
 #[cfg(test)]
 #[path = "reconciler_backstop_tests.rs"]
@@ -5782,8 +5792,7 @@ mod mcp_tests;
 #[path = "plugin_reconciler_tests.rs"]
 mod plugin_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "revoke_reconciler_tests.rs"]
 mod revoke_tests;
 
@@ -5792,13 +5801,11 @@ mod revoke_tests;
 #[path = "own_off_revoke_tests.rs"]
 mod own_off_revoke_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "revocation_scope_tests.rs"]
 mod revocation_scope_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "revoke_redelivery_tests.rs"]
 mod revoke_redelivery_tests;
 

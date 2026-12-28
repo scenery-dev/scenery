@@ -218,7 +218,6 @@ pub fn refresh_if_modified(state: &AppState) {
     }
 }
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "builtin_tests.rs"]
 mod tests;

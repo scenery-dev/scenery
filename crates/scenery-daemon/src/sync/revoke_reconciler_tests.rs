@@ -50,8 +50,7 @@ fn seed_installed_skill(state: &AppState, skill_id: &str, version: &str) {
     let version_dir = install_root.join("versions").join(version);
     let active_dir = install_root.join("active");
     std::fs::create_dir_all(version_dir.as_std_path()).unwrap();
-    #[cfg(target_family = "unix")]
-    std::os::unix::fs::symlink(version_dir.as_std_path(), active_dir.as_std_path()).unwrap();
+    scenery_core::links::set_active(version_dir.as_std_path(), active_dir.as_std_path()).unwrap();
 }
 
 fn revocation_row_exists(state: &AppState, artifact_type: &str, artifact_key: &str) -> bool {
@@ -379,6 +378,8 @@ async fn install_event_succeeds_after_a_live_unrevoke() {
 
 // ── Live `revoke` event: MCP server ────────────────────────────────────────────
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn revoke_event_tears_down_a_running_mcp_backend_and_persists_the_block() {
     let root = temp_root("revoke-mcp");
@@ -876,8 +877,6 @@ async fn revoke_removes_a_dirty_skill(label: &str, dirty: fn(&std::path::Path)) 
     cleanup(&root);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn revoke_removes_a_skill_whose_edit_was_not_uploaded() {
     revoke_removes_a_dirty_skill("revoke-dirty", |dir| {
@@ -886,8 +885,6 @@ async fn revoke_removes_a_skill_whose_edit_was_not_uploaded() {
     .await;
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn revoke_removes_a_held_or_unhashable_catalog_skill_whose_update_was_skipped() {
     revoke_removes_a_dirty_skill("revoke-unhashable", |dir| {

@@ -530,8 +530,19 @@ impl DriftScanner {
         let conn = Connection::open(self.state.db_path.as_std_path())
             .context("drift: failed to open state DB")?;
         let markers = list_markers(&conn)?;
+        // Windows: an MCP or plugin marker names a client config entry or
+        // plugin file; its drift handling writes there, so it is not scanned
+        // while client configs are held (Clients plan).
+        let configs_held = markers.iter().any(|m| m.kind != "skill")
+            && scenery_core::platform::require_client_config_ready(
+                "drift scan of MCP and plugin markers",
+            )
+            .is_err();
         let mut out = Vec::with_capacity(markers.len());
         for marker in markers {
+            if configs_held && marker.kind != "skill" {
+                continue;
+            }
             // Anthropic's official marketplace is never governed: a stale row
             // pointing into it is neither scanned nor reported (the startup
             // cleanup removes it).
@@ -1629,7 +1640,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
 #[path = "drift_held_tests.rs"]
 mod held_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn quarantine_and_record_for_tests(
     state: &AppState,
     outcome: &DriftOutcome,
@@ -1637,7 +1648,7 @@ pub(super) fn quarantine_and_record_for_tests(
     quarantine_and_record(state, outcome)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn classify_for_tests(
     state: &AppState,
     conn: &Connection,
@@ -1646,7 +1657,7 @@ pub(super) fn classify_for_tests(
     classify(state, conn, marker)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn list_markers_for_tests(conn: &Connection) -> Vec<ManagedPathMarker> {
     list_markers(conn).unwrap_or_default()
 }
@@ -1858,8 +1869,7 @@ pub(super) fn hex_sha256(bytes: &[u8]) -> String {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "drift_tests.rs"]
 mod drift_tests;
 

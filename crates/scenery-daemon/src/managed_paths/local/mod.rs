@@ -131,7 +131,7 @@ use rusqlite::Connection;
 use scenery_core::fs_retry;
 use scenery_core::state::AppState;
 use serde::Serialize;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::fs;
 use std::{
     io,

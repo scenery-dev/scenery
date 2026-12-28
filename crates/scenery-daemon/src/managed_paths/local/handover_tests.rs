@@ -4,6 +4,9 @@
 //! no signed download is needed while the install, marker and rows are the
 //! production code. Nothing touches the real home.
 #![allow(clippy::unwrap_used, clippy::await_holding_lock)]
+// Windows: most tests here build free-mode skills with the Unix-only free-mode
+// helpers (`super::super::tests`), so their imports go unused there.
+#![cfg_attr(windows, allow(unused_imports, dead_code))]
 
 use super::super::super::auto_manage::get_attempt;
 use super::super::super::conversion::Conversion;
@@ -447,8 +450,6 @@ async fn a_stale_off_policy_from_a_previous_sign_in_does_not_block_first_tick_ha
     }
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 /// No free-mode rows and nothing discoverable: no network call at all.
 #[tokio::test]
 async fn a_tick_with_nothing_to_do_makes_no_network_call() {

@@ -2,7 +2,6 @@
 //! test trust root, and mint correctly signed statements for it.
 
 use scenery_core::signed::testing::{envelope, statement_json, trusted, TEST_KID};
-#[cfg(unix)]
 use scenery_core::signed::TYP_PLUGIN_VERSION;
 use scenery_core::signed::{Envelope, STATUS_ACTIVE, TYP_MCP_SERVER};
 use scenery_core::state::AppState;
@@ -76,7 +75,6 @@ pub(crate) fn sign_mcp(
 
 /// A signed `plugin_version.v1` envelope listing `files` as
 /// `(path, bytes, executable)`.
-#[cfg(unix)]
 pub(crate) fn sign_plugin(
     registry_url: &str,
     slug: &str,
@@ -112,7 +110,6 @@ pub(crate) fn sign_plugin(
 /// Pair the device against `registry_url`, then sign any `InstallMcp` event
 /// so reconciler tests exercise install
 /// behavior rather than signature plumbing. Other events pass through.
-#[cfg(unix)]
 pub(crate) fn prepare_event(
     event: crate::sync::SyncEvent,
     state: &AppState,
@@ -246,7 +243,6 @@ pub(crate) fn mock_skill_artifact(
 }
 
 /// A platform-wide `revocation.v1` statement with the given status.
-#[cfg(unix)]
 pub(crate) fn sign_revocation(
     registry_url: &str,
     artifact_type: &str,
@@ -272,7 +268,6 @@ pub(crate) fn sign_revocation(
 /// Serve a signed, empty-listing plugin content response for any
 /// `slug`/`version` (the shape of a Scenery-published plugin that only
 /// bundles registry skills).
-#[cfg(unix)]
 pub(crate) fn mock_plugin_content(server: &mut mockito::ServerGuard) -> mockito::Mock {
     let origin = origin_of(&server.url());
     server

@@ -2328,6 +2328,8 @@ impl ManagedPathsPusher {
         if reconciler_disabled() {
             return Ok(());
         }
+        // Windows: client configs are held until the Clients plan.
+        scenery_core::platform::require_client_config_ready("MCP entry write")?;
 
         let claude_json = resolve_claude_json()?;
 
@@ -2401,6 +2403,9 @@ impl ManagedPathsPusher {
         if reconciler_disabled() {
             return Ok(false);
         }
+        // Windows: client configs are held until the Clients plan; nothing
+        // (not even the marker row) is removed.
+        scenery_core::platform::require_client_config_ready("MCP entry removal")?;
 
         let claude_json = resolve_claude_json()?;
         let path_key = format!("{}:{}", claude_json.display(), slug);
@@ -2473,6 +2478,8 @@ impl ManagedPathsPusher {
         if reconciler_disabled() {
             return Ok(OrphanSweep::default());
         }
+        // Windows: client configs are held until the Clients plan.
+        scenery_core::platform::require_client_config_ready("orphaned MCP entry sweep")?;
         let claude_json = resolve_claude_json()?;
         let prefix = format!("{}:", scenery_core::path_key::stored(&claude_json));
 
@@ -3141,8 +3148,7 @@ where
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "pusher_tests.rs"]
 mod tests;
 
@@ -3198,7 +3204,6 @@ mod revoke_tests;
 #[path = "pusher_case_tests.rs"]
 mod case_tests;
 
-// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "pusher_replaced_tests.rs"]
 mod replaced_tests;

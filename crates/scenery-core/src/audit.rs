@@ -301,7 +301,7 @@ fn unix_now() -> u64 {
 pub fn note_if_upload_held(e: &anyhow::Error) -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WARNED: AtomicBool = AtomicBool::new(false);
-    if !crate::platform::is_path_masking_hold(e) {
+    if !crate::platform::is_platform_hold(e) {
         return false;
     }
     if WARNED.swap(true, Ordering::Relaxed) {

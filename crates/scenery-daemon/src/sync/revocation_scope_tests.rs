@@ -11,6 +11,8 @@
 //! under `~/.claude/plugins`) and uses a temp state root. The daemon test
 //! binary already forces `SCENERY_DISABLE_KEYCHAIN=1` via its ctor.
 #![allow(clippy::unwrap_used)]
+// Windows: some helpers here serve only tests that stay Unix-only.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,8 +110,8 @@ fn seed_skill_version(state: &AppState, skill_id: &str, version: &str, body: &st
     if active {
         let active_dir = install_root.join("active");
         let _ = std::fs::remove_file(active_dir.as_std_path());
-        #[cfg(target_family = "unix")]
-        std::os::unix::fs::symlink(version_dir.as_std_path(), active_dir.as_std_path()).unwrap();
+        scenery_core::links::set_active(version_dir.as_std_path(), active_dir.as_std_path())
+            .unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO installed_skills \
              (skill_id, active_version, install_root, current_status, deactivated) \
@@ -187,7 +189,7 @@ fn governed_version(slug: &str) -> Option<String> {
 
 // ── F6: plugin install gate for bundled skills ──────────────────────────────
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn plugin_install_skips_a_revoked_bundled_skill_and_installs_the_rest() {
@@ -245,7 +247,7 @@ async fn plugin_install_skips_a_bundled_skill_revoked_at_the_referenced_version(
     cleanup(&state);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn plugin_install_bundles_the_referenced_version_not_whatever_is_active() {
@@ -277,7 +279,7 @@ async fn plugin_install_bundles_the_referenced_version_not_whatever_is_active() 
 
 // ── F6: revoking a skill strips it from plugins installed earlier ───────────
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn revoking_a_skill_strips_it_from_a_plugin_installed_before_the_revoke() {
@@ -318,7 +320,7 @@ async fn revoking_a_skill_strips_it_from_a_plugin_installed_before_the_revoke() 
     cleanup(&state);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn version_scoped_skill_revoke_only_strips_plugins_bundling_that_version() {
@@ -351,7 +353,7 @@ async fn version_scoped_skill_revoke_only_strips_plugins_bundling_that_version()
     cleanup(&state);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+// Windows: writes a client config, held until the Clients plan (Clients plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn revoking_a_skill_never_touches_imported_or_user_plugins() {
@@ -446,6 +448,8 @@ fn snapshot_reinstalls_a_governed_plugin_with_no_bundled_skill_record() {
 
 // ── F15: version-scoped plugin revocations ──────────────────────────────────
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn plugin_install_is_blocked_by_a_revoke_of_that_version() {
     let _home = FakeHome::new();
@@ -469,6 +473,8 @@ async fn plugin_install_is_blocked_by_a_revoke_of_that_version() {
     cleanup(&state);
 }
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn version_scoped_plugin_revoke_leaves_a_different_installed_version() {
     let _home = FakeHome::new();
@@ -540,6 +546,8 @@ async fn pinned_mcp_install_is_blocked_by_a_revoke_of_the_pinned_version() {
     cleanup(&state);
 }
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn pinned_mcp_install_of_another_version_is_allowed() {
     let _home = FakeHome::new();
@@ -573,6 +581,8 @@ async fn unpinned_mcp_install_fails_closed_on_a_version_scoped_revoke() {
     cleanup(&state);
 }
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn version_scoped_mcp_revoke_leaves_a_server_pinned_to_another_version() {
     let _home = FakeHome::new();
@@ -596,6 +606,8 @@ async fn version_scoped_mcp_revoke_leaves_a_server_pinned_to_another_version() {
     cleanup(&state);
 }
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn version_scoped_mcp_revoke_tears_down_an_unpinned_server() {
     let _home = FakeHome::new();
@@ -618,8 +630,6 @@ async fn version_scoped_mcp_revoke_tears_down_an_unpinned_server() {
 
 // ── F15: version-scoped skill revoke teardown ───────────────────────────────
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[tokio::test]
 async fn version_scoped_skill_revoke_keeps_a_different_active_version() {
     let _home = FakeHome::new();
@@ -644,6 +654,8 @@ async fn version_scoped_skill_revoke_keeps_a_different_active_version() {
 
 // ── Lock ordering: skill revoke racing a plugin install ─────────────────────
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn skill_revoke_racing_a_plugin_install_neither_deadlocks_nor_leaves_the_skill() {
     let home = FakeHome::new();

@@ -27,8 +27,7 @@ pub use reconciler::ReconcilerHandle;
 /// `{"causes": [<plain words>], "roots": <count>}`. Empty causes: every
 /// watched folder was seen, so a pass redoes work only when something
 /// changed; otherwise every pass is a full sweep (slower, never less safe).
-/// Absent: no walk has run (never synced, or the Windows client files gate
-/// holds the sweep).
+/// Absent: no walk has run (never synced).
 pub const REVOKE_SWEEP_MODE_KEY: &str = "revoke_sweep_mode";
 pub use sse_client::SyncEvent;
 

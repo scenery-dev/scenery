@@ -51,10 +51,10 @@ impl Env {
         env
     }
     fn dir(&self) -> PathBuf {
-        self.home.join(".agents/skills").join(SLUG)
+        self.home.join(".agents").join("skills").join(SLUG)
     }
     fn link(&self) -> PathBuf {
-        self.home.join(".claude/skills").join(SLUG)
+        self.home.join(".claude").join("skills").join(SLUG)
     }
     fn conn(&self) -> Connection {
         Connection::open(&self.state.db_path).unwrap()
@@ -214,12 +214,12 @@ fn a_link_the_user_put_there_survives() {
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("SKILL.md"), b"my dev copy").unwrap();
     scenery_core::fs_retry::remove_dir_all(&env.dir()).unwrap();
-    std::os::unix::fs::symlink(&target, env.dir()).unwrap();
+    scenery_core::links::create_dir_link(&target, &env.dir()).unwrap();
 
     let out = env.pusher.remove_skill_outcome(SLUG).unwrap();
 
     assert_eq!(out.left_in_place, Some(env.dir()));
-    assert_eq!(fs::read_link(env.dir()).unwrap(), target);
+    assert!(scenery_core::links::points_at(&env.dir(), &target));
     assert_eq!(fs::read(target.join("SKILL.md")).unwrap(), b"my dev copy");
     assert!(!env.has_row());
 }
@@ -257,6 +257,8 @@ fn an_untouched_folder_without_its_sidecar_is_removed() {
 
 /// A delete cut short part-way leaves the sidecar (it goes last), so the
 /// retry still knows the rest is Scenery's.
+// Unix only: the delete is cut short with a read-only Unix folder mode.
+#[cfg(unix)]
 #[test]
 fn a_delete_cut_short_leaves_the_sidecar_and_the_retry_finishes() {
     use std::os::unix::fs::PermissionsExt;

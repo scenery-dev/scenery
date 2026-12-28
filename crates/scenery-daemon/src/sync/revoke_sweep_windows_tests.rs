@@ -297,38 +297,24 @@ fn snapshot(keys: &[(&str, &str)]) -> SyncEvent {
     }
 }
 
-/// The real gate: on Windows `dispatch_event` holds every teardown
-/// (`require_client_files_ready`), so snapshots and a live revoke only record
-/// the revocations. The gate opening is simulated at the only seam it has:
-/// the snapshot path past the gate, which computes `seen` with
-/// `entries_already_cached` (true now, the revocations are recorded) and
-/// calls `plan`. Every recorded revocation must be due on that first sweep.
+/// The real gate: on Windows `dispatch_event` holds an MCP or plugin
+/// teardown (`require_client_config_ready`, it edits a client config), so a
+/// snapshot only records those revocations and never marks them applied:
+/// each stays due on every later sweep until the Clients plan opens the gate.
 #[tokio::test(flavor = "current_thread")]
-async fn a_revoke_held_by_the_gate_is_due_on_the_first_sweep_after_it_opens() {
+async fn an_mcp_revoke_held_by_the_config_gate_stays_due() {
     let _home = TempHome::new();
     let (_t, state) = new_state();
-    assert!(scenery_core::platform::require_client_files_ready("test").is_err());
-    // MCP entries for the two that get finished below: `applied` of a skill
-    // also stats the client skill roots, which here would be the real
-    // profile's (a revoke under the real gate never gets that far).
+    assert!(scenery_core::platform::require_client_config_ready("test").is_err());
     let listed = [("mcp_server", "a"), ("mcp_server", "b")];
     dispatch(snapshot(&listed), &state).await;
     dispatch(snapshot(&listed), &state).await;
-    dispatch(
-        SyncEvent::Revoke {
-            artifact_type: "skill".into(),
-            artifact_key: "c".into(),
-            version: None,
-        },
-        &state,
-    )
-    .await;
     let mcp = |k: &str| RevocationEntry {
         artifact_type: "mcp_server".into(),
         artifact_key: k.into(),
         version: None,
     };
-    let list = [mcp("a"), mcp("b"), entry("c")];
+    let list = [mcp("a"), mcp("b")];
     for e in &list {
         assert!(
             revocation::is_revoked(&state, &e.artifact_type, &e.artifact_key, None).unwrap(),
@@ -337,17 +323,11 @@ async fn a_revoke_held_by_the_gate_is_due_on_the_first_sweep_after_it_opens() {
         );
         assert!(!is_applied(&state, &e.artifact_key, &e.artifact_type, None));
     }
-    assert!(!has_sweep(&state), "a held pass made no sweep");
-
-    // The gate opens: the snapshot path computes `seen`, then plans.
+    assert!(has_sweep(&state), "the snapshot ran the sweep");
     let seen = crate::sync::revoke_gate::entries_already_cached(&state, &list);
-    assert_eq!(seen, vec![true, true, true], "all recorded meanwhile");
+    assert_eq!(seen, vec![true, true], "both recorded");
     let p = plan(&state, &list, &seen);
-    assert_eq!(p.due, vec![true, true, true], "every held revoke is due");
-    assert_eq!(p.new_sweep.as_deref(), Some("first sweep since start"));
-    // Only a teardown that ran and finished is remembered.
-    finish(&state, p.generation, &list, &[0, 1]);
-    assert_eq!(pass(&state, &list).0, vec![false, false, true]);
+    assert_eq!(p.due, vec![true, true], "a held teardown stays due");
 }
 
 /// `~/.claude.json` as a file symlink to a dotfiles copy (the build box is
@@ -434,23 +414,21 @@ fn only_an_own_reparse_point_is_opened_itself() {
     assert!(!opens_itself(ARCHIVE, true), "a plain file");
 }
 
-/// While the client files gate holds the sweep no walk runs, so a record of
-/// an earlier run is dropped and `scenery doctor` says "not checked yet".
+/// A snapshot runs the sweep on Windows now (skill teardown is not held), so
+/// `scenery doctor` has a record of how the check runs.
 #[tokio::test]
-async fn a_gated_snapshot_drops_a_stored_check_record() {
+async fn a_snapshot_records_how_the_check_runs() {
     let _home = TempHome::new();
     let (_t, state) = new_state();
-    assert!(scenery_core::platform::require_client_files_ready("test").is_err());
-    let _ = plan(&state, &[entry("a")], &[true]);
-    assert!(state
-        .get_sync_state(crate::sync::REVOKE_SWEEP_MODE_KEY)
-        .unwrap()
-        .is_some());
-    dispatch(snapshot(&[("mcp_server", "a")]), &state).await;
     assert_eq!(
         state
             .get_sync_state(crate::sync::REVOKE_SWEEP_MODE_KEY)
             .unwrap(),
         None
     );
+    dispatch(snapshot(&[("mcp_server", "a")]), &state).await;
+    assert!(state
+        .get_sync_state(crate::sync::REVOKE_SWEEP_MODE_KEY)
+        .unwrap()
+        .is_some());
 }

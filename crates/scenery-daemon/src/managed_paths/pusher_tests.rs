@@ -3,6 +3,8 @@
 //! All tests run against temp directories — they never touch the developer's
 //! real `~` or `~/.claude/`.
 #![allow(clippy::unwrap_used)]
+// Windows: some helpers here serve only tests that stay Unix-only.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use std::fs;
 use tempfile::TempDir;
@@ -87,8 +89,6 @@ fn push_skill_writes_files_and_marker() {
     assert_eq!(m.source_sha256, h1);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// `remove_skill` must be safe to call on a slug that was never installed,
 /// and safe to call twice on one that was.
 ///
@@ -425,8 +425,6 @@ fn hex_sha256_known_value() {
 
 // ── Canonical write + Claude Code link (agents/skills pivot) ──────────────────
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn push_skill_writes_canonical_and_links_claude() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -452,8 +450,6 @@ fn push_skill_writes_canonical_and_links_claude() {
     assert!(link.join("SKILL.md").exists());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn remove_skill_removes_canonical_and_link() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -552,8 +548,6 @@ fn push_skill_replaces_legacy_symlink_with_real_dir() {
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 /// The pre-pivot upgrade case: before `~/.agents/skills` became canonical,
 /// `push_skill` wrote a **real, marked directory** straight into
 /// `~/.claude/skills/<slug>`. On the first post-pivot push for that slug the
@@ -727,8 +721,6 @@ fn push_skill_replaces_a_managed_symlink_in_the_shared_root() {
     assert_eq!(md.as_deref(), Some(b"fresh managed content".as_ref()));
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 /// **Regression (shared-root real-directory clobber).**
 ///
 /// The symlink case above (`push_skill_refuses_to_clobber_an_unmanaged_symlink_in_the_shared_root`)
@@ -874,8 +866,6 @@ fn push_skill_is_noop_when_reconciler_disabled() {
 
 // ── push_missing_active_skills (self-heal) ────────────────────────────────────
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 /// push_missing_active_skills must re-push active installed skills whose
 /// ~/.claude/skills dir is absent, and leave already-present dirs alone.
 #[test]
@@ -974,8 +964,6 @@ fn push_missing_active_skills_repushes_only_absent() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// Regression test for the reported "CLI local install doesn't create
 /// active/ symlink" bug: drive the exact same entry point
 /// `scenery skill install /path/to/skill-dir/` uses
@@ -1074,6 +1062,8 @@ fn push_skill_appends_managed_artifact_push_entry() {
     assert!(entry.target_path.ends_with("journal-skill"));
 }
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[test]
 fn push_mcp_appends_brokered_entry_when_flagged() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -1101,6 +1091,8 @@ fn push_mcp_appends_brokered_entry_when_flagged() {
     assert_eq!(entry.detail["mcp_key"], "mcpServers");
 }
 
+// Windows: writes a client config, held until the Clients plan (Clients plan).
+#[cfg(unix)]
 #[test]
 fn push_mcp_appends_managed_entry_when_not_brokered() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -1187,8 +1179,6 @@ fn remove_skill_keeps_row_when_directory_removal_fails() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// Retrying after a partial removal must finish the job even if the
 /// `.scenery-managed.json` file was already deleted: the DB row at the
 /// exact path is proof enough that Scenery owns the dir.
@@ -1213,8 +1203,6 @@ fn remove_skill_finishes_a_half_removed_dir_tracked_by_its_row() {
     assert!(row_for(&pusher, &canonical).is_none());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// A re-push with new content must refresh the row's hash, or the managed
 /// skill would fail the path+hash ownership check (and be reported as shadow).
 #[test]
@@ -1230,7 +1218,7 @@ fn push_skill_repush_refreshes_row_hash() {
     pusher
         .push_skill("demo", None, b"---\nname: demo\n---\nv2", &[])
         .unwrap();
-    let canonical = fake_home.path().join(".agents/skills/demo");
+    let canonical = fake_home.path().join(".agents").join("skills").join("demo");
 
     drop(home_override);
 
@@ -1264,8 +1252,6 @@ fn with_fake_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
     r
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn push_skill_reports_a_refused_claude_link_with_its_path() {
     let (pusher, _tmp) = make_pusher();
@@ -1290,13 +1276,11 @@ fn push_skill_reports_a_refused_claude_link_with_its_path() {
     });
 }
 
-// Windows: paths come out with backslash separators (Files plan).
-#[cfg(unix)]
 #[test]
 fn push_skill_collision_is_a_typed_error_carrying_the_path() {
     let (pusher, _tmp) = make_pusher();
     with_fake_home(|home| {
-        let canonical = home.join(".agents/skills/demo");
+        let canonical = home.join(".agents").join("skills").join("demo");
         fs::create_dir_all(&canonical).unwrap();
         fs::write(canonical.join("SKILL.md"), "user's own").unwrap();
 
@@ -1309,8 +1293,6 @@ fn push_skill_collision_is_a_typed_error_carrying_the_path() {
     });
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn remove_skill_reports_whether_it_removed_anything() {
     let (pusher, _tmp) = make_pusher();
@@ -1397,8 +1379,6 @@ fn projection_state_marked_copy_is_intact_and_stale_or_missing_links_are_not() {
 
 // ── Antigravity alias (~/.gemini/config/skills) ───────────────────────────────
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn push_and_remove_skill_alias_into_antigravity_when_installed() {
     let (pusher, _tmp) = make_pusher();
@@ -1416,8 +1396,6 @@ fn push_and_remove_skill_alias_into_antigravity_when_installed() {
     });
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn no_antigravity_means_no_gemini_tree_is_created() {
     let (pusher, _tmp) = make_pusher();
@@ -1429,8 +1407,6 @@ fn no_antigravity_means_no_gemini_tree_is_created() {
     });
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// Adopt of the canonical directory itself: the user's unmarked directory is
 /// converted to managed in place (content replaced, marker written, Claude
 /// link created) and the original is backed up first. A plain `push_skill`
@@ -1531,8 +1507,6 @@ fn adopt_in_place_write_failure_leaves_the_original_untouched() {
     });
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 /// A backup failure (disk full, unwritable data dir) aborts before the
 /// original is touched.
 #[test]
@@ -1553,8 +1527,6 @@ fn adopt_in_place_backup_failure_leaves_the_original_untouched() {
     });
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 /// Success: marked, complete, no staging/old leftovers, a backup that holds
 /// the original, and the pushed tree's fingerprint recorded for uninstall.
 #[test]
@@ -1798,8 +1770,6 @@ fn insert_owned_row(pusher: &ManagedPathsPusher, dir: &Path, slug: &str, skill_m
 
 const FORGED: &[u8] = br#"{"marker_version":1,"installation_id":"x","source_sha256":"abc","migrated_at":"2026-01-01T00:00:00Z"}"#;
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn push_skill_refuses_a_real_dir_with_a_forged_marker_and_no_row() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -1821,8 +1791,6 @@ fn push_skill_refuses_a_real_dir_with_a_forged_marker_and_no_row() {
     );
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 #[test]
 fn push_skill_refuses_a_legacy_row_with_no_provenance() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -1878,8 +1846,6 @@ fn remove_skill_leaves_a_forged_marker_dir_with_no_row() {
     );
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 #[test]
 fn push_skill_replaces_a_copy_at_the_claude_path_that_the_row_vouches_for() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -1913,8 +1879,6 @@ fn with_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
     out
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// Copy-mode host: a v1 copy recorded by Scenery must heal when v2 is pushed
 /// (the row and canonical already hold v2 by then, so hash matching alone
 /// would refuse).
@@ -1948,8 +1912,6 @@ fn push_skill_heals_a_recorded_stale_copy_after_an_upgrade() {
     assert_eq!(fs::read(link.join("SKILL.md")).unwrap(), v2);
 }
 
-// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
-#[cfg(unix)]
 /// Revoke must still remove a recorded copy the user edited (backed up first).
 #[test]
 fn remove_skill_removes_an_edited_recorded_copy() {
@@ -1974,8 +1936,6 @@ fn remove_skill_removes_an_edited_recorded_copy() {
     assert!(!canonical.exists());
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// A crash after the directory was created but before the push finished
 /// leaves a row (written first) the retry recognises as ours.
 #[test]
@@ -2039,8 +1999,6 @@ fn a_planted_marker_file_does_not_lift_a_legacy_row() {
     ));
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
-#[cfg(unix)]
 /// A heal pass re-creating a deleted folder must keep the row's provenance.
 #[test]
 fn push_skill_into_a_missing_dir_keeps_existing_row_provenance() {
@@ -2198,7 +2156,7 @@ fn catalog_push_refuses_a_slug_free_mode_disabled() {
     assert_eq!(marker_rows(&env.conn()), rows_before);
 }
 
-// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+// Windows: free mode is not offered on Windows.
 #[cfg(unix)]
 #[test]
 fn catalog_push_of_a_removed_free_mode_slug_proceeds() {
@@ -2236,4 +2194,58 @@ fn push_skill_refuses_case_twin_files_before_writing_anything() {
     let err = result.unwrap_err();
     assert!(format!("{err:#}").contains("case-insensitive"), "{err:#}");
     assert!(!exists, "nothing may be written");
+}
+
+// ── Windows: skills are delivered, MCP entries stay held ─────────────────────
+
+/// Claude Code's link is a junction to the one real copy in
+/// `~/.agents/skills` (no Developer Mode needed).
+#[cfg(windows)]
+#[test]
+fn push_skill_links_claude_code_through_a_junction() {
+    let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (pusher, _tmp) = make_pusher();
+    let fake_home = tempfile::tempdir().unwrap();
+    let _home = scenery_core::home::HomeOverride::set(fake_home.path());
+    fs::create_dir_all(fake_home.path().join(".claude")).unwrap();
+
+    pusher
+        .push_skill("demo", None, b"---\nname: demo\n---\n", &[])
+        .unwrap();
+
+    let canonical = fake_home.path().join(".agents").join("skills").join("demo");
+    let link = fake_home.path().join(".claude").join("skills").join("demo");
+    assert!(canonical.join("SKILL.md").is_file());
+    assert_eq!(
+        scenery_core::reparse::classify(&link).unwrap(),
+        scenery_core::reparse::Entry::Link(scenery_core::reparse::LinkKind::Junction)
+    );
+    assert!(scenery_core::links::points_at(&link, &canonical));
+}
+
+/// `push_mcp` edits `~/.claude.json`: held until the Clients plan, nothing
+/// written and no marker row.
+#[cfg(windows)]
+#[test]
+fn push_mcp_is_still_held_on_windows() {
+    let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (pusher, tmp) = make_pusher();
+    let fake_home = tempfile::tempdir().unwrap();
+    let _home = scenery_core::home::HomeOverride::set(fake_home.path());
+
+    let err = pusher
+        .push_mcp("notion", Some("inst-1"), false)
+        .unwrap_err();
+    assert_eq!(err.to_string(), scenery_core::platform::WINDOWS_NOT_READY);
+    assert!(scenery_core::platform::is_platform_hold(&err));
+    assert!(!fake_home.path().join(".claude.json").exists());
+    let rows: i64 = Connection::open(tmp.path().join("state.db"))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'mcp'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
 }

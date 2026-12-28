@@ -135,6 +135,8 @@ fn ensure_single_path_component(what: &str, value: &str) -> Result<()> {
 /// Install (or refresh) a governed plugin so it appears enabled in
 /// `/plugin list`, bundling its skills. Idempotent.
 pub fn install_plugin_bundle(bundle: &PluginBundle) -> Result<()> {
+    // Windows: plugin files are held until the Clients plan.
+    scenery_core::platform::require_client_config_ready("plugin install")?;
     if reconciler_disabled() {
         return Ok(());
     }
@@ -316,6 +318,8 @@ pub struct PartialTeardown {
 /// errors are collected and returned together at the end. An existing,
 /// unparseable user-owned file is never rewritten (see [`edit_json_create`]).
 pub fn uninstall_plugin_bundle(slug: &str) -> Result<()> {
+    // Windows: plugin files are held until the Clients plan.
+    scenery_core::platform::require_client_config_ready("plugin removal")?;
     if reconciler_disabled() {
         return Ok(());
     }
@@ -392,6 +396,8 @@ pub fn uninstall_plugin_bundle(slug: &str) -> Result<()> {
 /// reconciler killswitch since the user asked for removal. Idempotent.
 /// Returns the plugin slugs that were registered or present.
 pub fn uninstall_marketplace() -> Result<Vec<String>> {
+    // Windows: plugin files are held until the Clients plan.
+    scenery_core::platform::require_client_config_ready("plugin marketplace removal")?;
     let home = home()?;
     let mp = marketplace_dir(&home);
     let suffix = format!("@{MARKETPLACE_NAME}");
@@ -557,6 +563,8 @@ pub fn plugins_bundling_skill(skill_id: &str, version: Option<&str>) -> Result<V
 /// The caller must hold the `"plugin:<slug>"` reconciler lock — this
 /// rewrites the same tree `install_plugin_bundle` does.
 pub fn remove_bundled_skill(slug: &str, skill_id: &str) -> Result<bool> {
+    // Windows: plugin files are held until the Clients plan.
+    scenery_core::platform::require_client_config_ready("bundled skill removal from a plugin")?;
     if reconciler_disabled() {
         return Ok(false);
     }
