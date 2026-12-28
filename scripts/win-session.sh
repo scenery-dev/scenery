@@ -26,8 +26,12 @@
 # seconds between checks for out\done (default 2).
 #
 # Every remote command is fixed text; the job text and the code go over stdin.
-# One job at a time: a lock folder on the box (C:\scenery-session\lock) is
-# taken before the job is written and removed on exit, timeout or interrupt.
+# Job text should be ASCII (the box reads stdin with its console code page).
+# One job at a time: a lock folder on the box (C:\scenery-session\lock) holds
+# this run's random token and its deadline (box clock, --timeout + 120 s). A new
+# run is refused (126) while that deadline has not passed or the ScenerySession
+# task is Running; a lock past its deadline with the task idle is taken over.
+# On exit, timeout or interrupt the lock is removed only if the token is ours.
 set +x   # the pairing code must never be traceable
 set -u
 
@@ -93,12 +97,27 @@ send() {
   return "${PIPESTATUS[1]}"
 }
 
+TOKEN=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+case "$TOKEN" in
+  ''|*[!0-9a-f]*) echo "win-session: could not make a lock token" >&2; exit 125 ;;
+esac
+
 # shellcheck disable=SC2016  # remote PowerShell is intentionally single-quoted
-R_BEGIN='<# scn:begin #> $ErrorActionPreference="Stop"; $s="C:\scenery-session"; $l="$s\lock";
-if (Test-Path $l) { $age = ((Get-Date) - (Get-Item $l).LastWriteTime).TotalSeconds;
-  if ($age -lt ('"$TIMEOUT"' + 120)) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
-  Remove-Item -Recurse -Force $l };
-try { New-Item -ItemType Directory -Path $l | Out-Null } catch { [Console]::Error.WriteLine("a job is already running"); exit 75 };
+R_BEGIN='<# scn:begin #> $tok="'"$TOKEN"'"; $ttl='"$((TIMEOUT + 120))"'; $ErrorActionPreference="Stop";
+$s="C:\scenery-session"; $l="$s\lock"; $o="$l\owner";
+if (-not (Test-Path $s)) { [Console]::Error.WriteLine("C:\scenery-session is missing"); exit 77 };
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds();
+$running = ((Get-ScheduledTask -TaskName ScenerySession).State -eq "Running");
+if (Test-Path $l) {
+  $exp = 0; if (Test-Path $o) { $p = (Get-Content -Raw -Path $o).Trim().Split(" "); if ($p.Count -ge 2) { $exp = [long]$p[1] } };
+  if ($running -or ($exp -gt $now)) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
+  Remove-Item -Recurse -Force $l
+} elseif ($running) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
+try { New-Item -ItemType Directory -Path $l | Out-Null } catch {
+  if (Test-Path $l) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
+  [Console]::Error.WriteLine("could not create the lock: " + $_.Exception.Message); exit 77 };
+Set-Content -Path $o -Value ("$tok " + ($now + $ttl)) -Encoding ASCII;
+Remove-Item -Force -ErrorAction SilentlyContinue "$s\secret\code";
 $job = [Console]::In.ReadToEnd();
 if (Test-Path "$s\out") { Remove-Item -Recurse -Force "$s\out" };
 New-Item -ItemType Directory -Force -Path "$s\out" | Out-Null;
@@ -114,11 +133,16 @@ R_POLL='<# scn:poll #> $f = "C:\scenery-session\out\done";
 if (Test-Path $f) { "DONE:" + ([string](Get-Content -Raw -Path $f)).Trim() } else { "PENDING" }; exit 0'
 # shellcheck disable=SC2016
 R_LOG='<# scn:log #> $f = "C:\scenery-session\out\job.log"; if (Test-Path $f) { Get-Content -Raw -Path $f }; exit 0'
-# shellcheck disable=SC2016
-R_STOP='<# scn:stop #> Stop-ScheduledTask -TaskName ScenerySession -ErrorAction SilentlyContinue; exit 0'
-# shellcheck disable=SC2016
-R_CLEANUP='<# scn:cleanup #> Remove-Item -Force -ErrorAction SilentlyContinue "C:\scenery-session\secret\code";
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "C:\scenery-session\lock"; exit 0'
+# Removes the lock and the code file only if the lock holds our token; with
+# $stop=1 it also stops the task first (same token check).
+# shellcheck disable=SC2016,SC2329  # remote PowerShell; used from the EXIT trap
+make_cleanup() {
+  printf '%s' '<# scn:cleanup #> $tok="'"$TOKEN"'"; $stop='"$1"'; $l="C:\scenery-session\lock"; $o="$l\owner";
+if ((Test-Path $o) -and ((Get-Content -Raw -Path $o).Trim().Split(" ")[0] -eq $tok)) {
+  if ($stop -eq 1) { Stop-ScheduledTask -TaskName ScenerySession -ErrorAction SilentlyContinue };
+  Remove-Item -Force -ErrorAction SilentlyContinue "C:\scenery-session\secret\code";
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $l }; exit 0'
+}
 
 LOCKED=0
 STOP=0
@@ -127,8 +151,7 @@ cleanup() {
   local rc=$?
   trap - EXIT INT TERM
   if [ "$LOCKED" = 1 ]; then
-    if [ "$STOP" = 1 ]; then rsh "$R_STOP" < /dev/null > /dev/null 2>&1; fi
-    if ! rsh "$R_CLEANUP" < /dev/null > /dev/null 2>&1; then
+    if ! rsh "$(make_cleanup "$STOP")" < /dev/null > /dev/null 2>&1; then
       echo "warning: could not remove the lock and code file on the box (C:\\scenery-session\\lock, secret\\code)" >&2
     fi
   fi
@@ -159,6 +182,10 @@ if [ "$rc" = 75 ]; then
   echo "win-session: another job is already running on the box; try again when it ends" >&2
   exit 126
 fi
+if [ "$rc" = 77 ]; then
+  infra "the box could not create the session lock (is C:\\scenery-session set up? see the message above)"
+fi
+# Any other result may have created the lock; cleanup only removes it if the token is ours.
 LOCKED=1
 [ "$rc" = 0 ] || infra "ssh to Administrator@$HOST failed or the box could not take the job (exit $rc)"
 
@@ -177,10 +204,15 @@ START=$SECONDS
 FAILS=0
 DONE=""
 while :; do
-  line=$(rsh "$R_POLL" < /dev/null 2>/dev/null | tr -d '\r')
-  if [ "${PIPESTATUS[0]}" != 0 ]; then
+  line=$(rsh "$R_POLL" < /dev/null 2>/dev/null)
+  prc=$?
+  line=${line//$'\r'/}
+  if [ "$prc" != 0 ]; then
     FAILS=$((FAILS + 1))
-    [ "$FAILS" -lt 3 ] || infra "ssh to Administrator@$HOST keeps failing while waiting for the job"
+    if [ "$FAILS" -ge 3 ]; then
+      STOP=1
+      infra "ssh to Administrator@$HOST keeps failing while waiting for the job (exit $prc); the job was stopped"
+    fi
   else
     FAILS=0
     case "$line" in
@@ -199,6 +231,14 @@ done
 # 4. Print the log, then exit with the job's code.
 rsh "$R_LOG" < /dev/null | tr -d '\r'
 [ "${PIPESTATUS[0]}" = 0 ] || echo "win-session: warning: could not read out\\job.log" >&2
+case "$DONE" in
+  -[0-9]*)
+    case "${DONE#-}" in
+      *[!0-9]*) infra "out\\done is missing a numeric exit code (got '$DONE')" ;;
+    esac
+    echo "win-session: job exit code $DONE (negative); exiting 1" >&2
+    exit 1 ;;
+esac
 case "$DONE" in
   ''|*[!0-9]*) infra "out\\done is missing a numeric exit code (got '$DONE')" ;;
 esac

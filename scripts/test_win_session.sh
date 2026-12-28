@@ -4,6 +4,7 @@
 # The fake records every argument and all stdin of every call, so the tests can
 # assert what travelled where (in particular that the pairing code is on stdin
 # only). Bash 3.2 compatible.
+# shellcheck disable=SC2016  # remote PowerShell variables are matched literally
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -15,8 +16,12 @@ PASS=0
 FAIL=0
 
 # Fake ssh. Remote commands carry a "scn:<kind>" marker comment, which the
-# fake uses to tell the calls apart. Knobs (env): FAKE_SSH_FAIL, FAKE_BEGIN_RC,
-# FAKE_PENDING_POLLS, FAKE_DONE_LINE ("never" = stays pending).
+# fake uses to tell the calls apart. It also keeps a tiny model of the box's
+# lock ($REC/box/lock = "token expiry") using the $tok/$ttl the script sends, so
+# the lock protocol (not the PowerShell itself) is tested. Knobs (env):
+# FAKE_SSH_FAIL, FAKE_BEGIN_RC, FAKE_PENDING_POLLS, FAKE_DONE_LINE ("never" =
+# stays pending), FAKE_POLL_FAIL, FAKE_NOW, FAKE_TASK_RUNNING, FAKE_NO_SESSION_DIR,
+# FAKE_STEAL_LOCK.
 cat > "$TMP/bin/ssh" <<'FAKE'
 #!/bin/bash
 n=$(cat "$REC/n" 2>/dev/null || echo 0)
@@ -27,9 +32,32 @@ cat > "$REC/$n.stdin"
 kind=$(printf '%s' "$last" | sed -n 's/.*scn:\([a-z]*\).*/\1/p')
 echo "$kind" > "$REC/$n.kind"
 [ "${FAKE_SSH_FAIL:-0}" = 1 ] && { echo "ssh: connect to host: Connection refused" >&2; exit 255; }
+BOX="$REC/box"; mkdir -p "$BOX"
+now=${FAKE_NOW:-$(date +%s)}
+tok=$(printf '%s' "$last" | sed -n 's/.*\$tok="\([0-9a-f]*\)".*/\1/p')
 case "$kind" in
-  begin) exit "${FAKE_BEGIN_RC:-0}" ;;
+  begin)
+    [ -n "${FAKE_BEGIN_RC:-}" ] && exit "$FAKE_BEGIN_RC"
+    [ "${FAKE_NO_SESSION_DIR:-0}" = 1 ] && { echo "C:\\scenery-session is missing" >&2; exit 77; }
+    ttl=$(printf '%s' "$last" | sed -n 's/.*\$ttl=\([0-9]*\);.*/\1/p')
+    if [ -f "$BOX/lock" ]; then
+      read -r _ exp < "$BOX/lock"
+      if [ "${FAKE_TASK_RUNNING:-0}" = 1 ] || [ "$exp" -gt "$now" ]; then exit 75; fi
+      echo takeover > "$BOX/takeover"
+    elif [ "${FAKE_TASK_RUNNING:-0}" = 1 ]; then exit 75; fi
+    echo "$tok $((now + ttl))" > "$BOX/lock"
+    exit 0 ;;
+  start)
+    [ "${FAKE_STEAL_LOCK:-0}" = 1 ] && echo "thief 9999999999" > "$BOX/lock"
+    exit 0 ;;
+  cleanup)
+    if [ -f "$BOX/lock" ]; then
+      read -r owner _ < "$BOX/lock"
+      if [ "$owner" = "$tok" ]; then rm -f "$BOX/lock"; echo removed > "$BOX/cleanup-result"; else echo left > "$BOX/cleanup-result"; fi
+    fi
+    exit 0 ;;
   poll)
+    [ "${FAKE_POLL_FAIL:-0}" = 1 ] && { echo "ssh: connection reset" >&2; exit 255; }
     p=$(cat "$REC/polls" 2>/dev/null || echo 0); p=$((p + 1)); echo "$p" > "$REC/polls"
     if [ "${FAKE_DONE_LINE:-DONE:0}" != never ] && [ "$p" -gt "${FAKE_PENDING_POLLS:-1}" ]; then
       printf '%s\r\n' "${FAKE_DONE_LINE:-DONE:0}"
@@ -54,7 +82,7 @@ new_case() {
   REC="$TMP/rec.$1"
   rm -rf "$REC"; mkdir -p "$REC"
   export REC
-  unset FAKE_SSH_FAIL FAKE_BEGIN_RC FAKE_PENDING_POLLS FAKE_DONE_LINE
+  unset FAKE_SSH_FAIL FAKE_BEGIN_RC FAKE_PENDING_POLLS FAKE_DONE_LINE FAKE_POLL_FAIL FAKE_NOW FAKE_TASK_RUNNING FAKE_NO_SESSION_DIR FAKE_STEAL_LOCK
 }
 
 # run_script <stdin-file> <args...>: runs with the fake PATH; sets RC, OUT, ERR.
@@ -96,8 +124,16 @@ begin_stdin="$REC/$(first_no begin).stdin"
 if cmp -s "$TMP/expected" "$begin_stdin"; then ok "run: job text arrives byte for byte on stdin"; else bad "run: job text differs on stdin"; fi
 if grep -qF -e 'quoted' "$REC"/*.args; then bad "run: job text leaked into an argument list"; else ok "run: job text is in no argument"; fi
 case "$OUT" in *"fake job log line"*) ok "run: job log is printed";; *) bad "run: job log missing from stdout";; esac
-check "run: begin, start, poll+, log, cleanup order" "begin start" "$(for k in begin start; do [ "$(count_kind $k)" = 1 ] && printf '%s ' $k; done | sed 's/ $//')"
+seq=""; i=1; n=$(cat "$REC/n")
+while [ "$i" -le "$n" ]; do seq="$seq $(cat "$REC/$i.kind")"; i=$((i + 1)); done
+check "run: call order begin, start, poll, poll, log, cleanup" " begin start poll poll log cleanup" "$seq"
 check "run: cleanup ran once" 1 "$(count_kind cleanup)"
+check "run: normal cleanup does not stop the task" 1 "$(kind_files cleanup args | xargs grep -l -F -e '$stop=0' | wc -l | tr -d ' ')"
+tok1=$(sed -n 's/.*\$tok="\([0-9a-f]*\)".*/\1/p' "$REC/$(first_no begin).args" | head -1)
+tok2=$(sed -n 's/.*\$tok="\([0-9a-f]*\)".*/\1/p' "$REC/$(first_no cleanup).args" | head -1)
+if [ -n "$tok1" ] && [ "$tok1" = "$tok2" ] && [ "${#tok1}" -ge 16 ]; then ok "run: begin and cleanup carry the same random token"; else bad "run: token missing or different ('$tok1' vs '$tok2')"; fi
+check "run: own lock removed at the end" "removed" "$(cat "$REC/box/cleanup-result" 2>/dev/null)"
+if grep -q 'secret' "$REC/$(first_no begin).args"; then ok "run: begin removes a leftover secret\\code"; else bad "run: begin leaves a leftover secret\\code"; fi
 if grep -q 'Administrator@203.0.113.9' "$REC/1.args" && grep -qx 'BatchMode=yes' "$REC/1.args"; then ok "run: ssh options and Administrator@host as in win-check"; else bad "run: ssh args differ from win-check"; fi
 begin_no=$(first_no begin); start_no=$(first_no start)
 if [ "$begin_no" -lt "$start_no" ]; then ok "run: job written before the task starts"; else bad "run: task started before the job was written"; fi
@@ -112,7 +148,7 @@ check "run: job exit code 7 passed through" 7 "$RC"
 new_case 3
 POLL=1 FAKE_DONE_LINE=never run_script "$TMP/empty" run --timeout 2 -- 'Start-Sleep 99'
 check "run: timeout exits 124" 124 "$RC"
-check "run: task stopped on timeout" 1 "$(grep -l 'Stop-ScheduledTask' "$REC"/*.args | wc -l | tr -d ' ')"
+check "run: timeout cleanup asks to stop the task" 1 "$(kind_files cleanup args | xargs grep -l -F -e '$stop=1' | wc -l | tr -d ' ')"
 check "run: lock released after timeout" 1 "$(count_kind cleanup)"
 
 # 4. missing or non-numeric done is an error, not success.
@@ -193,6 +229,63 @@ new_case 14
 printf '\n' > "$TMP/code_in"
 run_script "$TMP/code_in" pair
 check "pair: empty code exits 2 and sends nothing" "2 0" "$RC $(cat "$REC/n" 2>/dev/null || echo 0 | tr -d ' ')"
+
+# 10. Lock ownership.
+NOW=1800000000
+# 10a. a short-timeout run against a live long-timeout lock is refused, lock untouched.
+new_case 15; mkdir -p "$REC/box"
+echo "holder600 $((NOW + 700))" > "$REC/box/lock"
+FAKE_NOW=$NOW run_script "$TMP/empty" run --timeout 10 -- 'x'
+check "lock: short run refused against a live long lock (126)" 126 "$RC"
+check "lock: holder's lock untouched" "holder600 $((NOW + 700))" "$(cat "$REC/box/lock")"
+check "lock: refused run did not clear, start or clean up" "0 0" "$(count_kind start) $(count_kind cleanup)"
+# 10b. a lock past its own deadline with the task idle is taken over.
+new_case 16; mkdir -p "$REC/box"
+echo "old $((NOW - 5))" > "$REC/box/lock"
+FAKE_NOW=$NOW run_script "$TMP/empty" run --timeout 10 -- 'x'
+check "lock: expired lock with idle task is taken over (rc 0)" 0 "$RC"
+check "lock: takeover happened and the new run started" "takeover 1" "$(cat "$REC/box/takeover" 2>/dev/null) $(count_kind start)"
+# 10c. an expired lock but the task still Running is refused.
+new_case 17; mkdir -p "$REC/box"
+echo "old $((NOW - 5))" > "$REC/box/lock"
+FAKE_NOW=$NOW FAKE_TASK_RUNNING=1 run_script "$TMP/empty" run -- 'x'
+check "lock: expired lock but task Running is refused (126)" 126 "$RC"
+check "lock: nothing started or cleaned" "0 0" "$(count_kind start) $(count_kind cleanup)"
+# 10d. the deadline sent is the run's own timeout plus 120 s.
+new_case 18
+FAKE_NOW=$NOW run_script "$TMP/empty" run --timeout 50 -- 'x'
+if grep -q -F -e '$ttl=170;' "$REC/$(first_no begin).args"; then ok "lock: deadline is timeout + 120 s"; else bad "lock: wrong ttl sent"; fi
+# 10e. cleanup with a token that is not ours leaves the lock.
+new_case 19
+FAKE_STEAL_LOCK=1 run_script "$TMP/empty" run -- 'x'
+check "lock: cleanup with a non-matching token leaves the lock" "left" "$(cat "$REC/box/cleanup-result")"
+check "lock: other owner's lock still there" "thief 9999999999" "$(cat "$REC/box/lock")"
+# 10f. ssh failure at begin: cleanup is token-guarded, another run's lock survives.
+new_case 20; mkdir -p "$REC/box"
+echo "holder $((NOW + 700))" > "$REC/box/lock"
+FAKE_NOW=$NOW FAKE_SSH_FAIL=1 run_script "$TMP/empty" run -- 'x'
+check "lock: ssh failure at begin exits 125" 125 "$RC"
+check "lock: other run's lock survives a failed begin" "holder $((NOW + 700))" "$(cat "$REC/box/lock")"
+# 10g. lock cannot be created for another reason: its own error, not "already running".
+new_case 21
+FAKE_NO_SESSION_DIR=1 run_script "$TMP/empty" run -- 'x'
+check "lock: missing session folder exits 125" 125 "$RC"
+case "$ERR" in *"already running"*) bad "lock: create failure called 'already running'";; *scenery-session*) ok "lock: create failure reported as its own error";; *) bad "lock: create failure message unclear ($ERR)";; esac
+check "lock: create failure runs no cleanup" 0 "$(count_kind cleanup)"
+
+# 11. a failing poll is an ssh failure (125), not a timeout.
+new_case 22
+FAKE_POLL_FAIL=1 run_script "$TMP/empty" run --timeout 30 -- 'x'
+check "poll: ssh failing on every poll exits 125" 125 "$RC"
+case "$ERR" in *"timed out"*) bad "poll: reported as a timeout";; *) ok "poll: not reported as a timeout";; esac
+check "poll: three failed polls then stop" 3 "$(count_kind poll)"
+check "poll: cleanup stops the task" 1 "$(kind_files cleanup args | xargs grep -l -F -e '$stop=1' | wc -l | tr -d ' ')"
+
+# 12. negative Windows exit code.
+new_case 23
+FAKE_DONE_LINE="DONE:-1073741819" run_script "$TMP/empty" run -- 'x'
+check "run: negative exit code exits 1" 1 "$RC"
+case "$ERR" in *"-1073741819"*) ok "run: negative code named in the message";; *) bad "run: negative code not in message ($ERR)";; esac
 
 echo "---"
 echo "passed: $PASS  failed: $FAIL"
