@@ -761,8 +761,11 @@ impl ManagedPathsPusher {
     /// The install calls this before it makes anything active
     /// (`reconciler::install_verified_version`), so a refusal leaves the
     /// device as it was; the push calls it again as a backstop.
+    ///
+    /// Blocking (it walks whole folders on Windows): the install runs it on a
+    /// blocking thread. macOS and Linux: no work at all.
     pub(crate) fn refuse_held_client_folders(&self, slug: &str) -> Result<()> {
-        if reconciler_disabled() {
+        if reconciler_disabled() || !super::reparse_hold::walks() {
             return Ok(());
         }
         let skill_dir = resolve_skills_dir()?.join(slug);
@@ -772,13 +775,30 @@ impl ManagedPathsPusher {
             antigravity_skills_link_dir(),
         ];
         for link in links.into_iter().flatten().map(|d| d.join(slug)) {
-            if let Err(e) = refuse_special_entry(&link) {
-                if self.owns_link_copy(&skill_dir, &link) {
-                    return Err(e);
-                }
+            // Ownership first: only Scenery's copy is ever written, so only
+            // it is walked. The one file the ownership check may read
+            // (`SKILL.md`, by hash) is classified first; a special or
+            // unreadable one is never opened, and the record alone decides.
+            let owned = match super::reparse_hold::held_entry(&link.join("SKILL.md")) {
+                Ok(None) => self.owns_link_copy(&skill_dir, &link),
+                Ok(Some(_)) | Err(_) => self.records_link_copy(&skill_dir, &link),
+            };
+            if owned {
+                refuse_special_entry(&link)?;
             }
         }
         Ok(())
+    }
+
+    /// The state DB records `link` as a copy of the DB-owned `canonical`
+    /// (no file is read).
+    fn records_link_copy(&self, canonical: &Path, link: &Path) -> bool {
+        Connection::open(&self.db_path)
+            .map(|c| {
+                super::marker::db_owns_path(&c, "skill", canonical)
+                    && super::marker::db_records_link_copy(&c, canonical, link)
+            })
+            .unwrap_or(false)
     }
 
     /// Refuses a push of `slug` when a place it would create or replace
@@ -794,6 +814,8 @@ impl ManagedPathsPusher {
     /// [`Self::refuse_held_client_folders`]) and by every push
     /// ([`Self::held_folder_gate`]) as the backstop, so the self-heal, the
     /// adopt push, the put-back and every version update meet it too.
+    ///
+    /// Blocking (directory reads): the install runs it on a blocking thread.
     pub(crate) fn refuse_case_collisions(&self, slug: &str) -> Result<()> {
         if reconciler_disabled() {
             return Ok(());
@@ -872,6 +894,17 @@ impl ManagedPathsPusher {
     /// is either removed before the write starts or, the install's row being
     /// active before any push, left alone after. A lock that stays busy is
     /// [`RemovalBusy`]: the install fails and its ordinary retry runs.
+    ///
+    /// Inside an install this is the BACKSTOP: the same checks already ran
+    /// before the layout, so it refuses only when something changed in
+    /// between (a file became online-only, a folder of the same name in
+    /// other capitals appeared) or the removal lock was busy. By then the
+    /// layout has made the new version active and reported `installed`; the
+    /// reconciler (`put_back_prior`) then makes the previous version active
+    /// again (update) or removes the `active` link and the row (first
+    /// install), and the backend gets `error`. Only a row that was not active
+    /// before the layout (deactivated, unreadable) is left with the new
+    /// version active while the backend row is `error`.
     fn held_folder_gate(
         &self,
         slug: &str,
@@ -2315,9 +2348,14 @@ impl ManagedPathsPusher {
 /// `current_status = 'active'` whose canonical folder is absent, pushed from
 /// `<install_root>/active/` (the version that row has active). So it is never
 /// an install path of its own: a refused install makes nothing active
-/// (`reconciler::install_verified_version` refuses before the layout), a
-/// deactivated or purged tool has no active row, and a revoked one is
-/// skipped here as well. The push itself applies every push refusal.
+/// (`reconciler::install_verified_version` refuses before the layout, and
+/// puts the previous active version back when the push refuses after it),
+/// a deactivated tool's row is no longer active, and a revoked one is
+/// skipped here as well. A purge is not covered: when it cannot delete the
+/// skill's folder in the data folder it keeps the skill's rows, still
+/// active, so this pass pushes that tool back into every client at the next
+/// start if its `active` copy can still be read (a known gap of the purge,
+/// tracked on the board). The push itself applies every push refusal.
 ///
 /// Only acts on missing paths: existing real dirs are left to F2/drift. Reads
 /// SKILL.md plus sibling files from `<install_root>/active/`. Per-skill
@@ -2347,9 +2385,7 @@ pub fn push_missing_active_skills(state: &AppState, pusher: &ManagedPathsPusher)
         // Never an install path for a revoked tool whose teardown has not
         // run yet (the row is still active). Fail closed, as every install
         // does: an unreadable cache counts as revoked.
-        let registry_id = state
-            .registry_name_for_local(&skill_id)
-            .unwrap_or_else(|| skill_id.clone());
+        let registry_id = crate::sync::reconciler::registry_key_for(state, &skill_id);
         if scenery_core::revocation::is_revoked(state, "skill", &registry_id, Some(&active_version))
             .unwrap_or(true)
         {

@@ -88,6 +88,11 @@ pub(crate) mod seam {
         CLASSIFY.with(|c| c.get())
     }
 
+    /// The classifier alone, for `Carry::enter` on a blocking thread.
+    pub(super) fn set_classifier(classify: Option<Classifier>) {
+        CLASSIFY.with(|c| c.set(classify));
+    }
+
     thread_local! {
         static FAIL_AUDIT: Cell<usize> = const { Cell::new(0) };
     }
@@ -201,6 +206,61 @@ fn classifier() -> Option<Classifier> {
         Some(scenery_core::reparse::classify)
     } else {
         None
+    }
+}
+
+/// Does [`held_entry`] look at anything here? False on macOS and Linux (no
+/// classifier): callers skip the whole held-folder check, ownership reads
+/// included.
+pub(crate) fn walks() -> bool {
+    classifier().is_some()
+}
+
+/// Carries this thread's test classifier (the seam is thread-local) into a
+/// `spawn_blocking` task: take it with [`carry`] on the calling thread, call
+/// [`Carry::enter`] first thing on the blocking one. Outside tests it is
+/// empty and does nothing.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Carry {
+    #[cfg(test)]
+    classify: Option<Classifier>,
+}
+
+/// This thread's test classifier, for [`Carry::enter`] on another thread.
+pub(crate) fn carry() -> Carry {
+    Carry {
+        #[cfg(test)]
+        classify: seam::classifier(),
+    }
+}
+
+/// Puts the blocking thread's classifier back when dropped (blocking threads
+/// are pooled and reused).
+pub(crate) struct Entered {
+    #[cfg(test)]
+    set: bool,
+}
+
+impl Carry {
+    pub(crate) fn enter(self) -> Entered {
+        #[cfg(test)]
+        {
+            seam::set_classifier(self.classify);
+            Entered {
+                set: self.classify.is_some(),
+            }
+        }
+        #[cfg(not(test))]
+        Entered {}
+    }
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        if self.set {
+            seam::set_classifier(None);
+        }
     }
 }
 

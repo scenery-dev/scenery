@@ -3541,15 +3541,33 @@ pub(crate) async fn install_verified_version(
     // (the version installed before, if any, is still the active one) and
     // the backend's `error` matches it. After the two skips above, so a
     // folder with an edit that is not uploaded keeps its skip.
-    // Inline, like `held_folder_gate` above: one classify pass on Windows,
-    // nothing elsewhere.
     // The same for a user's folder whose name differs from the slug only in
     // capital letters (`MySkill` for `myskill`): on a file system that
     // ignores case the install would land on it. The user's folder wins.
-    if let Some(p) = pusher {
-        p.refuse_held_client_folders(skill_id)?;
-        p.refuse_case_collisions(skill_id)?;
-    }
+    // Both checks read folders (on Windows the held check walks the whole
+    // tree), so they run on a blocking thread, never on the daemon's one
+    // executor thread. The caller's per-skill lock (`spawn_install`) is held
+    // across this await and the layout below, so no other task for this
+    // skill runs between the check and the layout. A panic is an ordinary
+    // install error (retried), like the push's.
+    let prior = match pusher {
+        Some(p) => {
+            let (p, id, seam) = (
+                p.clone(),
+                skill_id.to_string(),
+                crate::managed_paths::reparse_hold::carry(),
+            );
+            tokio::task::spawn_blocking(move || {
+                let _seam = seam.enter();
+                p.refuse_held_client_folders(&id)?;
+                p.refuse_case_collisions(&id)
+            })
+            .await
+            .context("pre-install folder check task panicked")??;
+            Some(prior_active(state, skill_id).await)
+        }
+        None => None,
+    };
 
     install_layout(
         installation_id,
@@ -3592,11 +3610,19 @@ pub(crate) async fn install_verified_version(
                 installation_id.to_string(),
                 Arc::clone(state),
             );
-            return tokio::task::spawn_blocking(move || {
+            let seam = crate::managed_paths::reparse_hold::carry();
+            let pushed = tokio::task::spawn_blocking(move || {
+                let _seam = seam.enter();
                 push_skill_to_claude(p.as_ref(), &id, Some(&iid), &st)
             })
             .await
             .context("push task panicked")?;
+            if let (Err(e), Some(prior)) = (&pushed, prior) {
+                if is_backstop_refusal(e) {
+                    put_back_prior(state, skill_id, version, prior).await;
+                }
+            }
+            return pushed;
         }
         SyncedInstall::Retry(path) => {
             // Busy, not refused: fail so the install is retried.
@@ -3618,6 +3644,117 @@ pub(crate) async fn install_verified_version(
     }
 
     Ok(())
+}
+
+/// What `installed_skills` said about a skill right before its layout ran:
+/// what a push refused after the layout puts back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PriorActive {
+    /// No row: nothing of this skill was installed.
+    None,
+    /// An active row at this version.
+    Version(String),
+    /// A row in another state (deactivated, for example), or the read failed.
+    Other,
+}
+
+async fn prior_active(state: &Arc<AppState>, skill_id: &str) -> PriorActive {
+    let (st, id) = (Arc::clone(state), skill_id.to_string());
+    tokio::task::spawn_blocking(move || {
+        use rusqlite::OptionalExtension;
+        let conn = rusqlite::Connection::open(&st.db_path).ok()?;
+        conn.query_row(
+            "SELECT active_version, current_status, deactivated FROM installed_skills WHERE skill_id = ?1",
+            [&id],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .map(|row| match row {
+            None => PriorActive::None,
+            Some((Some(v), Some(s), d)) if s == "active" && d.unwrap_or(0) == 0 => {
+                PriorActive::Version(v)
+            }
+            Some(_) => PriorActive::Other,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(PriorActive::Other)
+}
+
+/// A push refusal that can come only from the push's own backstop, after
+/// the layout made `version` active: the folder came to hold an online-only
+/// file, a user's folder of the same name in other capitals appeared, or a
+/// removal still owed at the path kept its lock busy.
+fn is_backstop_refusal(e: &anyhow::Error) -> bool {
+    use crate::managed_paths::pusher::{HeldFolderAtPath, NameCaseCollision, RemovalBusy};
+    e.downcast_ref::<HeldFolderAtPath>().is_some()
+        || e.downcast_ref::<NameCaseCollision>().is_some()
+        || e.downcast_ref::<RemovalBusy>().is_some()
+}
+
+/// The push refused after the layout (the backstop): the push wrote nothing
+/// into the client folders, so the device is made what a refusal before the
+/// layout leaves, and agrees with the backend's `error` again.
+///
+/// - An update: `active` and the row go back to the version that was active
+///   before (the new version stays in Scenery's own store, as a version that
+///   is already local does).
+/// - A first install: the `active` link and the `installed_skills` row are
+///   removed (the downloaded version and its `skill_versions` row stay in
+///   the store), so nothing is active and the self-heal has nothing to push.
+/// - A row that was in another state before (deactivated, or it could not be
+///   read): left as the layout made it (the new version active, the backend
+///   row `error`): putting such a row back would need more than the layout
+///   records. Logged.
+///
+/// A failure here is logged; the install still fails with the push's error.
+async fn put_back_prior(state: &Arc<AppState>, skill_id: &str, version: &str, prior: PriorActive) {
+    match prior {
+        PriorActive::Version(prev) if prev == version => {}
+        PriorActive::Version(prev) => {
+            if let Err(e) =
+                flip_active_symlink(Arc::clone(state), skill_id.to_string(), prev.clone()).await
+            {
+                warn!(skill_id, version, previous = %prev, error = %e, "reconciler: the push was refused after the layout and the previous version could not be made active again");
+            } else {
+                info!(skill_id, version, previous = %prev, "reconciler: the push was refused after the layout; the previous version is active again");
+            }
+        }
+        PriorActive::None => {
+            let (st, id) = (Arc::clone(state), skill_id.to_string());
+            let undone = tokio::task::spawn_blocking(move || -> Result<()> {
+                let active = st.root_dir.join("skills").join(&id).join("active");
+                if scenery_core::links::is_link(active.as_std_path()) {
+                    scenery_core::links::remove_link(active.as_std_path())
+                        .with_context(|| format!("removing {active}"))?;
+                }
+                rusqlite::Connection::open(&st.db_path)?
+                    .execute("DELETE FROM installed_skills WHERE skill_id = ?1", [&id])?;
+                Ok(())
+            })
+            .await
+            .context("undo task panicked")
+            .and_then(|r| r);
+            match undone {
+                Ok(()) => info!(skill_id, version, "reconciler: the push was refused after the layout; nothing of the first install is active"),
+                Err(e) => warn!(skill_id, version, error = %e, "reconciler: the push was refused after the layout and the first install could not be undone"),
+            }
+        }
+        PriorActive::Other => warn!(
+            skill_id,
+            version,
+            "reconciler: the push was refused after the layout; the new version stays active (the row was not active before)"
+        ),
+    }
 }
 
 /// Revoke gate, then flip to or download-and-install `version` into
@@ -5720,6 +5857,10 @@ mod held_tests;
 #[cfg(test)]
 #[path = "reconciler_case_tests.rs"]
 mod case_tests;
+
+#[cfg(test)]
+#[path = "reconciler_backstop_tests.rs"]
+mod backstop_tests;
 
 #[cfg(test)]
 #[path = "mcp_reconciler_tests.rs"]

@@ -850,9 +850,17 @@ pub fn db_owns_link_copy(conn: &Connection, canonical: &Path, link: &Path) -> bo
     if !db_owns_path(conn, "skill", canonical) {
         return false;
     }
+    if db_records_link_copy(conn, canonical, link) {
+        return true;
+    }
+    db_owns_link_copy_by_hash(conn, canonical, link)
+}
+
+/// The `skill_link_copies` half of [`db_owns_link_copy`]: reads no file.
+pub(crate) fn db_records_link_copy(conn: &Connection, canonical: &Path, link: &Path) -> bool {
     // Unix: the recorded canonical byte for byte, as before. Windows: also
     // the same place spelled in another case.
-    let recorded = link_copy_key(conn, link)
+    link_copy_key(conn, link)
         .and_then(|key| {
             conn.query_row(
                 "SELECT canonical FROM skill_link_copies WHERE path = ?1",
@@ -863,10 +871,12 @@ pub fn db_owns_link_copy(conn: &Connection, canonical: &Path, link: &Path) -> bo
         .is_ok_and(|c| {
             c == scenery_core::path_key::stored(canonical)
                 || (cfg!(windows) && scenery_core::path_key::same_place(Path::new(&c), canonical))
-        });
-    if recorded {
-        return true;
-    }
+        })
+}
+
+/// The pre-table half of [`db_owns_link_copy`]: the copy's `SKILL.md` hashes
+/// to the canonical row's recorded hash or the canonical file's current one.
+fn db_owns_link_copy_by_hash(conn: &Connection, canonical: &Path, link: &Path) -> bool {
     let Ok(copy_bytes) = std::fs::read(link.join("SKILL.md")) else {
         return false;
     };
