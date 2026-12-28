@@ -3001,12 +3001,21 @@ pub(crate) fn held_folder_status_body() -> serde_json::Value {
 
 /// Body of the `error` PATCH of a failed skill install, chosen by the error's
 /// type on every attempt: the fixed sentence for a held folder
-/// (`pusher::HeldFolderAtPath`), the ordinary body for anything else.
+/// (`pusher::HeldFolderAtPath`), the collision's own sentence for a user's
+/// folder that differs only in capital letters (`pusher::NameCaseCollision`),
+/// the ordinary body for anything else.
 pub(crate) fn install_error_body(e: &anyhow::Error) -> serde_json::Value {
     if e.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>()
         .is_some()
     {
         return held_folder_status_body();
+    }
+    // A user's folder whose name differs only in capital letters: its own
+    // sentence on every device (the root already shown with the home as
+    // `~`, the folder name as the user chose it), never Windows' fixed
+    // sentence. The upload guard still runs on it as on every body.
+    if let Some(c) = e.downcast_ref::<crate::managed_paths::pusher::NameCaseCollision>() {
+        return serde_json::json!({ "state": "error", "error_message": c.to_string() });
     }
     installation_status_body("error", Some(&e.to_string()))
 }
@@ -3266,14 +3275,18 @@ async fn handle_install(
             // in-process retry and no record of it is kept, so nothing on
             // this device ever runs it again. The user installs the tool
             // again from the portal, which sends a fresh install command.
+            // The same for a user's folder whose name differs only in capital
+            // letters: the user renames it, then installs again.
             if e.downcast_ref::<crate::managed_paths::pusher::HeldFolderAtPath>()
                 .is_some()
+                || e.downcast_ref::<crate::managed_paths::pusher::NameCaseCollision>()
+                    .is_some()
             {
                 warn!(
                     skill_id,
                     version,
                     error = %e,
-                    "reconciler: install refused, the folder at its path holds an online-only file; not retried"
+                    "reconciler: install refused, a folder at its path is not Scenery's to write; not retried"
                 );
                 report_install_error(installation_id, &e, registry_url, state).await;
                 decrement_pending_inc_errors(stats);
@@ -3530,8 +3543,12 @@ pub(crate) async fn install_verified_version(
     // folder with an edit that is not uploaded keeps its skip.
     // Inline, like `held_folder_gate` above: one classify pass on Windows,
     // nothing elsewhere.
+    // The same for a user's folder whose name differs from the slug only in
+    // capital letters (`MySkill` for `myskill`): on a file system that
+    // ignores case the install would land on it. The user's folder wins.
     if let Some(p) = pusher {
         p.refuse_held_client_folders(skill_id)?;
+        p.refuse_case_collisions(skill_id)?;
     }
 
     install_layout(
@@ -3925,6 +3942,13 @@ fn push_skill_to_claude(
                 // Nothing was written: the install fails (state `error`).
                 record_outcome(ProjectionOutcome::PushRefused {
                     path: h.path.clone(),
+                });
+                return Err(e);
+            }
+            if let Some(c) = e.downcast_ref::<crate::managed_paths::pusher::NameCaseCollision>() {
+                // The same: the user's folder is left as it is.
+                record_outcome(ProjectionOutcome::PushRefused {
+                    path: c.root.join(&c.existing),
                 });
                 return Err(e);
             }
@@ -5692,6 +5716,10 @@ mod tests;
 #[cfg(test)]
 #[path = "reconciler_held_tests.rs"]
 mod held_tests;
+
+#[cfg(test)]
+#[path = "reconciler_case_tests.rs"]
+mod case_tests;
 
 #[cfg(test)]
 #[path = "mcp_reconciler_tests.rs"]

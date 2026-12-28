@@ -135,6 +135,15 @@ impl std::fmt::Display for HeldFolderAtPath {
 
 impl std::error::Error for HeldFolderAtPath {}
 
+/// The skill row the state DB finds for `dir` was written at a path whose
+/// last name is exactly `slug`.
+fn row_written_for(conn: &Connection, dir: &Path, slug: &str) -> bool {
+    matches!(
+        super::marker::tracked_marker_for_path(conn, "skill", dir),
+        Ok(Some(row)) if Path::new(&row.path).file_name() == Some(std::ffi::OsStr::new(slug))
+    )
+}
+
 /// [`HeldFolderAtPath`] when `dir` holds a special entry (an online-only
 /// file or another reparse point that is not a link). A tree that cannot be
 /// read through is refused too, as an ordinary error: nothing is known to be
@@ -151,6 +160,43 @@ fn refuse_special_entry(dir: &Path) -> Result<()> {
         ))),
     }
 }
+
+/// An install refused because a folder or link that is not Scenery's own
+/// for this install sits where it would write, under a name that differs
+/// from the slug only in capital letters (`MySkill` for `myskill`). On a
+/// file system that ignores case (Windows, macOS by default) both names open
+/// the same entry, so writing `slug` would take the user's folder: the
+/// user's folder wins, nothing is written, and the install fails (state
+/// `error`) with [`Self`]'s text. Decided by what the file system holds at
+/// run time (`path_key::case_variant`), never by the platform: on a
+/// case-sensitive volume the two names are different entries and no
+/// refusal happens.
+#[derive(Debug, Clone)]
+pub struct NameCaseCollision {
+    pub slug: String,
+    /// The entry's real name, as the user chose it (shown as is).
+    pub existing: String,
+    /// The folder that holds it (shown with the home as `~`).
+    pub root: PathBuf,
+}
+
+impl NameCaseCollision {
+    /// The sentence for a given root text (already masked).
+    pub(crate) fn sentence(slug: &str, existing: &str, masked_root: &str) -> String {
+        format!(
+            "A folder named {existing} is already in {masked_root} and differs from {slug} only in capital letters. Scenery left it alone; rename it to install {slug}."
+        )
+    }
+}
+
+impl std::fmt::Display for NameCaseCollision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let root = scenery_core::path_mask::mask_user_paths(&self.root.to_string_lossy());
+        f.write_str(&Self::sentence(&self.slug, &self.existing, &root))
+    }
+}
+
+impl std::error::Error for NameCaseCollision {}
 
 /// A removal still owed at the skill's path was being finished and the
 /// skill-removal lock stayed busy: nothing was written, and the install
@@ -505,10 +551,24 @@ impl ManagedPathsPusher {
     }
 
     /// True iff what is at `dir` now is provably Scenery's own folder (see
-    /// `marker::proves_own_dir`): the gate for deleting it.
-    fn proves_own_dir(&self, dir: &Path) -> bool {
+    /// `marker::proves_own_dir`), the gate for deleting it, and the row that
+    /// proves it was written for
+    /// `slug` in this exact spelling (its path ends in `slug`). On a file
+    /// system that ignores case the row lookup also finds a row written for
+    /// another spelling (`MySkill`, the user's own skill Scenery manages);
+    /// that row is not this slug's.
+    fn proves_own_dir_for(&self, dir: &Path, slug: &str) -> bool {
         Connection::open(&self.db_path)
-            .map(|c| super::marker::proves_own_dir(&c, dir))
+            .map(|c| super::marker::proves_own_dir(&c, dir) && row_written_for(&c, dir, slug))
+            .unwrap_or(false)
+    }
+
+    /// [`Self::owns_path`] with the same exact-spelling rule.
+    fn owns_path_for(&self, dir: &Path, slug: &str) -> bool {
+        Connection::open(&self.db_path)
+            .map(|c| {
+                super::marker::db_owns_path(&c, "skill", dir) && row_written_for(&c, dir, slug)
+            })
             .unwrap_or(false)
     }
 
@@ -721,6 +781,88 @@ impl ManagedPathsPusher {
         Ok(())
     }
 
+    /// Refuses a push of `slug` when a place it would create or replace
+    /// (`~/.agents/skills/<slug>`, and each client link path:
+    /// `~/.claude/skills/<slug>`, Antigravity's when it is installed) already
+    /// holds an entry whose name differs from `slug` only in capital letters
+    /// and is not Scenery's own for this slug: [`NameCaseCollision`], nothing
+    /// written. An exact-case entry is never one (the ordinary path decides
+    /// it), and on a case-sensitive volume `case_variant` finds none.
+    ///
+    /// Called by the install before it makes anything active
+    /// (`reconciler::install_verified_version`, beside
+    /// [`Self::refuse_held_client_folders`]) and by every push
+    /// ([`Self::held_folder_gate`]) as the backstop, so the self-heal, the
+    /// adopt push, the put-back and every version update meet it too.
+    pub(crate) fn refuse_case_collisions(&self, slug: &str) -> Result<()> {
+        if reconciler_disabled() {
+            return Ok(());
+        }
+        let skills_root = resolve_skills_dir()?;
+        let canonical = skills_root.join(slug);
+        let mut roots = vec![(skills_root, None)];
+        roots.extend(
+            [
+                resolve_claude_link_dir().ok(),
+                antigravity_skills_link_dir(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|r| (r, Some(canonical.as_path()))),
+        );
+        for (root, link_of) in roots {
+            if let Some(c) = self.foreign_case_variant(&root, slug, link_of)? {
+                warn!(slug, existing = %c.existing, root = %root.display(), "pusher: a folder that differs only in capital letters is the user's; not installed");
+                return Err(anyhow::Error::new(c));
+            }
+        }
+        Ok(())
+    }
+
+    /// The entry of `root` whose name differs from `slug` only in capital
+    /// letters, when it is not Scenery's own for `slug`. `link_of`: `None`
+    /// for the canonical root (own = [`Self::proves_own_dir_for`]), the
+    /// canonical folder for a client link root (own = the canonical row is
+    /// this slug's, and the entry is a link to it or a copy the state DB
+    /// vouches for).
+    fn foreign_case_variant(
+        &self,
+        root: &Path,
+        slug: &str,
+        link_of: Option<&Path>,
+    ) -> Result<Option<NameCaseCollision>> {
+        let existing = match scenery_core::path_key::case_variant(root, slug) {
+            Ok(Some(e)) => e,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(format!(
+                    "pusher: could not read {} to compare names",
+                    root.display()
+                )))
+            }
+        };
+        let at = root.join(&existing);
+        let ours = match link_of {
+            None => {
+                self.proves_own_dir_for(&at, slug)
+                    || self.proves_own_dir_for(&root.join(slug), slug)
+            }
+            // The canonical row must be this slug's: on a file system that
+            // ignores case `canonical` opens the user's folder too, and a
+            // link to it or a copy of it is then the user's.
+            Some(canonical) => {
+                self.owns_path_for(canonical, slug)
+                    && (self.owns_link_copy(canonical, &at)
+                        || scenery_core::links::points_at(&at, canonical))
+            }
+        };
+        Ok((!ours).then(|| NameCaseCollision {
+            slug: slug.to_string(),
+            existing,
+            root: root.to_path_buf(),
+        }))
+    }
+
     /// The push's own gate: [`Self::refuse_held_client_folders`], and the
     /// turn-taking with a removal still owed at this path. Such a removal
     /// (its hold is recorded, one indexed read) is finished by
@@ -747,6 +889,7 @@ impl ManagedPathsPusher {
             false => None,
         };
         self.refuse_held_client_folders(slug)?;
+        self.refuse_case_collisions(slug)?;
         Ok(lock)
     }
 
@@ -1321,21 +1464,41 @@ impl ManagedPathsPusher {
         // Drop Claude Code's link before removing the canonical directory, so
         // a crash between the two leaves a dangling link rather than a live
         // link to deleted content.
-        let link_path = resolve_claude_link_dir()?.join(slug);
+        // On a file system that ignores case `<root>/<slug>` also opens an
+        // entry spelled differently (`MySkill` for `myskill`): one that is
+        // not Scenery's own for this slug is the user's and is left alone.
+        let foreign = |root: &Path| {
+            !matches!(
+                self.foreign_case_variant(root, slug, Some(&skill_dir)),
+                Ok(None)
+            )
+        };
+        let claude_root = resolve_claude_link_dir()?;
+        let link_path = claude_root.join(slug);
         let link_present = link_path.symlink_metadata().is_ok();
-        match super::links::unlink_dir_recorded(
-            &link_path,
-            self.owns_link_copy(&skill_dir, &link_path),
-            self.db_path.as_std_path(),
-        ) {
-            Ok(()) => {
-                self.forget_link_copy(&link_path);
-                removed |= link_present
+        if foreign(&claude_root) {
+            warn!(slug, "pusher: the Claude Code entry differs only in capital letters and is not Scenery's; left as it is");
+        } else {
+            match super::links::unlink_dir_recorded(
+                &link_path,
+                self.owns_link_copy(&skill_dir, &link_path),
+                self.db_path.as_std_path(),
+            ) {
+                Ok(()) => {
+                    self.forget_link_copy(&link_path);
+                    removed |= link_present
+                }
+                Err(e) => warn!(slug, error = %e, "pusher: failed to unlink skill for Claude Code"),
             }
-            Err(e) => warn!(slug, error = %e, "pusher: failed to unlink skill for Claude Code"),
         }
 
-        if let Some(dir) = antigravity_skills_link_dir() {
+        if let Some(dir) = antigravity_skills_link_dir().filter(|d| {
+            let theirs = foreign(d);
+            if theirs {
+                warn!(slug, "pusher: the Antigravity entry differs only in capital letters and is not Scenery's; left as it is");
+            }
+            !theirs
+        }) {
             let alias = dir.join(slug);
             let present = alias.symlink_metadata().is_ok();
             match super::links::unlink_dir_recorded(
@@ -1360,7 +1523,11 @@ impl ManagedPathsPusher {
             // provably Scenery's at this moment is deleted (a forged marker
             // file with no row proves nothing either). The parked tree of a
             // turned-off skill is in Scenery's own data folder.
-            if own_off.is_none() && !self.proves_own_dir(&skill_dir) {
+            // ...and written for this slug in this exact spelling: on a file
+            // system that ignores case `skill_dir` also opens the user's
+            // `MySkill` for `myskill`, and its row (the user's own skill)
+            // is not this slug's.
+            if own_off.is_none() && !self.proves_own_dir_for(&skill_dir, slug) {
                 removed |= self.leave_in_place(slug, &skill_dir, &path_key)?;
                 if let Some(e) = unread {
                     return Err(unread_after_teardown(slug, e));
@@ -1626,7 +1793,7 @@ impl ManagedPathsPusher {
                 "pusher: refusing to remove the directory — not Scenery-managed; left in place"
             );
         }
-        if !self.owns_path(skill_dir) {
+        if !self.owns_path_for(skill_dir, slug) {
             return Ok(false);
         }
         // Free mode's record of a handed-over skill closes with the row.
@@ -2623,6 +2790,10 @@ fn keep_unbacked_edits(data_root: &Path, slug: &str, tree: &Path) -> Result<std:
 #[cfg(test)]
 #[path = "pusher_revoke_tests.rs"]
 mod revoke_tests;
+
+#[cfg(test)]
+#[path = "pusher_case_tests.rs"]
+mod case_tests;
 
 // Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
 #[cfg(all(test, unix))]

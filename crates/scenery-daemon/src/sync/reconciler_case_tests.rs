@@ -1,0 +1,136 @@
+//! A catalog install whose name differs only in capital letters from a
+//! folder of the user's is refused before anything is made active, and
+//! reported to the backend with the folder's name. Runs everywhere: the home
+//! is a temp folder (HomeOverride); whether the temp volume ignores case is
+//! read at run time.
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::managed_paths::pusher::NameCaseCollision;
+use crate::managed_paths::ENV_MUTEX;
+
+// The home is process-wide (HomeOverride), so the lock that serialises it
+// is held for the whole test, as the held-folder fixture does; one thread.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(flavor = "current_thread")]
+async fn case_collision_is_reported_failed_with_the_folder_name() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let _home = scenery_core::home::HomeOverride::set(&home);
+    let state = Arc::new(
+        AppState::bootstrap_in(
+            camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap(),
+        )
+        .unwrap(),
+    );
+    let agents = home.join(".agents").join("skills");
+    let mine = agents.join("MySkill");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("SKILL.md"), b"mine").unwrap();
+    // The version is already in Scenery's own store: no download is needed
+    // for the install to reach its pre-layout checks.
+    let version_dir = state
+        .root_dir
+        .join("skills")
+        .join("myskill")
+        .join("versions")
+        .join("1.0.0");
+    std::fs::create_dir_all(&version_dir).unwrap();
+    std::fs::write(version_dir.join("SKILL.md"), b"catalog").unwrap();
+    let pusher = ManagedPathsPusher::new(&state);
+
+    if !agents.join("myskill").exists() {
+        // A case-sensitive volume: `myskill` and `MySkill` are two entries,
+        // so nothing is refused.
+        pusher.refuse_case_collisions("myskill").unwrap();
+        return;
+    }
+
+    let expected = NameCaseCollision {
+        slug: "myskill".into(),
+        existing: "MySkill".into(),
+        root: agents.clone(),
+    }
+    .to_string();
+    assert!(
+        expected.contains("MySkill") && expected.contains("~"),
+        "{expected}"
+    );
+    let id = Uuid::new_v4();
+    let mut server = mockito::Server::new_async().await;
+    let path = format!("/api/installations/{id}");
+    let refused = server
+        .mock("PATCH", path.as_str())
+        .match_body(mockito::Matcher::Json(serde_json::json!({
+            "state": "error",
+            "error_message": expected,
+        })))
+        .with_status(200)
+        .with_body("{}")
+        .expect(1)
+        .create_async()
+        .await;
+    let installed = server
+        .mock("PATCH", path.as_str())
+        .match_body(mockito::Matcher::PartialJson(
+            serde_json::json!({ "state": "installed" }),
+        ))
+        .with_status(200)
+        .with_body("{}")
+        .expect(0)
+        .create_async()
+        .await;
+    let stats = Arc::new(Mutex::new(ReconcilerStats::default()));
+    let changed = handle_install(
+        id,
+        "myskill",
+        "1.0.0",
+        None,
+        &state,
+        &server.url(),
+        &stats,
+        Some(&pusher),
+    )
+    .await;
+    assert!(!changed);
+    refused.assert_async().await;
+    installed.assert_async().await;
+
+    // Nothing made active, nothing written.
+    let active: i64 = rusqlite::Connection::open(&state.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM installed_skills WHERE skill_id = 'myskill'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(active, 0);
+    assert!(std::fs::symlink_metadata(
+        state.root_dir.join("skills").join("myskill").join("active")
+    )
+    .is_err());
+    assert_eq!(std::fs::read(mine.join("SKILL.md")).unwrap(), b"mine");
+    let names: Vec<_> = std::fs::read_dir(&agents)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["MySkill"]);
+}
+
+/// The body is chosen by the error's type on every attempt: the collision's
+/// own text, also on Windows (where other install errors are replaced by a
+/// fixed sentence).
+#[test]
+fn a_case_collision_body_is_its_own_text() {
+    let e = anyhow::Error::new(NameCaseCollision {
+        slug: "myskill".into(),
+        existing: "MySkill".into(),
+        root: std::path::PathBuf::from("skills"),
+    });
+    let body = install_error_body(&e);
+    assert_eq!(body["state"], "error");
+    assert_eq!(body["error_message"], e.to_string());
+    assert_ne!(body["error_message"], WINDOWS_INSTALL_ERROR_TEXT);
+}
