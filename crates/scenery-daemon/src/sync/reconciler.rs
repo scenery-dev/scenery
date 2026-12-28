@@ -335,12 +335,20 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
             skill_id,
             version,
             source,
-        } => SyncEvent::Install {
-            installation_id,
-            skill_id: local(&skill_id),
-            version,
-            source,
-        },
+        } => {
+            let skill_id = match settle_private_local_name(state, &skill_id, installation_id, &[]) {
+                PrivateName::Settled(folder) => folder,
+                // Left as sent: the install then refuses the bundle, whose
+                // name is not the id (`install_from_registry_blocking`).
+                PrivateName::Taken | PrivateName::NotApplicable => local(&skill_id),
+            };
+            SyncEvent::Install {
+                installation_id,
+                skill_id,
+                version,
+                source,
+            }
+        }
         SyncEvent::Deactivate {
             installation_id,
             skill_id,
@@ -375,6 +383,32 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
                 }
                 !held
             });
+            // A private record with no `local_slug` and no mapping yet (a
+            // device that did not create the skill): its folder is settled
+            // and recorded here, before anything is installed.
+            let peers: Vec<String> = installations
+                .iter()
+                .flat_map(|r| std::iter::once(r.skill_id.clone()).chain(r.local_slug.clone()))
+                .collect();
+            installations.retain(|r| {
+                if r.local_slug.is_some()
+                    || !matches!(r.state.as_str(), "desired" | "installing" | "installed")
+                {
+                    return true;
+                }
+                let others: Vec<&str> = peers
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|p| *p != r.skill_id)
+                    .collect();
+                match settle_private_local_name(state, &r.skill_id, r.installation_id, &others) {
+                    PrivateName::Taken => {
+                        warn!(skill_id = %r.skill_id, "reconciler: snapshot record ignored, its folder name is held by a different skill");
+                        false
+                    }
+                    PrivateName::Settled(_) | PrivateName::NotApplicable => true,
+                }
+            });
             for record in &mut installations {
                 if let Some(folder) = record
                     .local_slug
@@ -405,6 +439,80 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
 /// mapping, i.e. `key` names some OTHER registry skill?
 fn folder_held_by_other_registry_id(state: &AppState, key: &str) -> bool {
     state.skill_local_name(key) == key && state.registry_name_for_local(key).is_some()
+}
+
+/// What [`settle_private_local_name`] decided for one registry id.
+#[derive(Debug, PartialEq, Eq)]
+enum PrivateName {
+    /// Not a private id without a folder: a catalog id, an id with a recorded
+    /// mapping, or one this installation already sits under.
+    NotApplicable,
+    /// The mapping `registry id -> folder` is recorded.
+    Settled(String),
+    /// The folder name belongs to a different skill (or could not be checked,
+    /// or recorded): nothing is mapped and the record is not installed.
+    Taken,
+}
+
+/// A private registry id (`<owner>~<name>`) arriving with no `local_slug` and
+/// no mapping, as on a device that did not create the skill: its folder is
+/// `<name>`, recorded in `skill_local_names` before anything is installed, so
+/// the install, its `installed_skills` row, the push and the updater all name
+/// the same folder. The folder then meets every gate a `local_slug` folder
+/// meets (held folder, capitals, tracked). A name an installed skill, another
+/// mapping (both compared without case) or another record in the same
+/// snapshot (`peers`) already uses is `Taken`: never overwritten.
+fn settle_private_local_name(
+    state: &AppState,
+    registry_id: &str,
+    installation_id: Uuid,
+    peers: &[&str],
+) -> PrivateName {
+    use rusqlite::OptionalExtension;
+    let Some((_, name)) = registry_id.split_once('~') else {
+        return PrivateName::NotApplicable;
+    };
+    if name.contains('~')
+        || scenery_core::safe_path::validate_component("skill_id", name).is_err()
+        || state.skill_local_name(registry_id) != registry_id
+        || !install_folders(state, installation_id, registry_id).is_empty()
+    {
+        return PrivateName::NotApplicable;
+    }
+    if peers.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+        return PrivateName::Taken;
+    }
+    let taken = rusqlite::Connection::open(&state.db_path).and_then(|conn| {
+        let installed = conn
+            .query_row(
+                "SELECT 1 FROM installed_skills WHERE skill_id = ?1 COLLATE NOCASE LIMIT 1",
+                [name],
+                |_| Ok(()),
+            )
+            .optional()?;
+        let mapped = conn
+            .query_row(
+                "SELECT 1 FROM skill_local_names \
+                 WHERE local_slug = ?1 COLLATE NOCASE AND registry_id != ?2 LIMIT 1",
+                [name, registry_id],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(installed.is_some() || mapped.is_some())
+    });
+    match taken {
+        Ok(false) => {}
+        Ok(true) => return PrivateName::Taken,
+        Err(e) => {
+            warn!(skill_id = %registry_id, error = %e, "reconciler: cannot check the local name of a private skill; not installed");
+            return PrivateName::Taken;
+        }
+    }
+    if let Err(e) = state.record_skill_local_name(registry_id, name) {
+        warn!(skill_id = %registry_id, error = %e, "reconciler: failed to record skill local name");
+        return PrivateName::Taken;
+    }
+    PrivateName::Settled(name.to_string())
 }
 
 /// The local folder a revocation of registry skill `registry_key` tears down,
@@ -4290,6 +4398,17 @@ fn install_from_registry_blocking(
     })?;
     align_manifest_version(&mut pkg, version);
 
+    // The installer keys the folder and the row by the bundle's own name: a
+    // bundle named otherwise than the folder it was asked for would land
+    // elsewhere, where nothing that follows looks for it.
+    if pkg.manifest.id != skill_id {
+        let _ = fs_retry::remove_dir_all(unpack_dir.as_std_path());
+        anyhow::bail!(
+            "the bundle for {registry_id}@{version} is named {}, not {skill_id}; not installed",
+            pkg.manifest.id
+        );
+    }
+
     // Install into the versioned layout.
     install_unpacked_skill(state, &pkg, InstallMode::Copy)
         .with_context(|| format!("install_unpacked_skill failed for {skill_id}@{version}"))?;
@@ -4297,12 +4416,16 @@ fn install_from_registry_blocking(
     // Record installation_id and source in the SQLite row.
     let conn = rusqlite::Connection::open(&state.db_path)
         .context("failed to open state DB after install")?;
-    conn.execute(
-        "UPDATE installed_skills SET installation_id = ?1, source = 'registry', deactivated = 0 \
-         WHERE skill_id = ?2",
-        rusqlite::params![installation_id.to_string(), skill_id],
-    )
-    .context("failed to record installation_id after install")?;
+    let updated = conn
+        .execute(
+            "UPDATE installed_skills SET installation_id = ?1, source = 'registry', deactivated = 0 \
+             WHERE skill_id = ?2",
+            rusqlite::params![installation_id.to_string(), skill_id],
+        )
+        .context("failed to record installation_id after install")?;
+    if updated == 0 {
+        anyhow::bail!("no installed_skills row for {skill_id} after installing {version}");
+    }
 
     // Clean up unpack directory.
     let _ = fs_retry::remove_dir_all(unpack_dir.as_std_path());

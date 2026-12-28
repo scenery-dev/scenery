@@ -2009,3 +2009,279 @@ fn snapshot_does_not_redo_a_deactivation_it_cannot_finish() {
     ));
     cleanup(&root);
 }
+
+// ── a private registry skill on a device that did not create it ──────────────
+
+/// `adam~notes` as the backend sends it to a freshly paired device: no
+/// `local_slug`, and nothing about it recorded here yet.
+fn private_notes(installation_id: Uuid) -> InstallationRecord {
+    InstallationRecord {
+        installation_id,
+        skill_id: "adam~notes".to_string(),
+        version: "1.0.0".to_string(),
+        state: "installed".to_string(),
+        source: None,
+        local_slug: None,
+        authorship: Some("own".into()),
+        branch_state: None,
+        base_version: None,
+        desired_at: None,
+    }
+}
+
+fn snapshot_of(installations: Vec<InstallationRecord>) -> SyncEvent {
+    SyncEvent::Snapshot {
+        installations,
+        mcp_installations: None,
+        plugin_installations: vec![],
+        revocations: None,
+        org_policy: None,
+        org_id: None,
+    }
+}
+
+fn localized(state: &AppState, installations: Vec<InstallationRecord>) -> Vec<InstallationRecord> {
+    match localize_skill_names(snapshot_of(installations), state) {
+        SyncEvent::Snapshot { installations, .. } => installations,
+        other => panic!("a snapshot stays a snapshot: {other:?}"),
+    }
+}
+
+const NOTES_MD: &str = "---\nname: notes\ndescription: Adam's notes\nmetadata:\n  scenery:\n    version: 1.0.0\n---\nbody\n";
+
+/// The whole round: the snapshot settles the folder `notes` before anything is
+/// installed, the install lands there with its installation id, the push
+/// reaches the client folders, the updater leaves it alone, and the next
+/// snapshot asks for nothing.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(flavor = "current_thread")]
+async fn private_snapshot_install_without_local_slug_lands_mapped_and_survives_updater() {
+    use super::{handle_install, ReconcilerStats};
+    use std::sync::{Arc, Mutex};
+    let _lock = crate::managed_paths::ENV_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(home.join(".claude").join("skills")).unwrap();
+    let _home = scenery_core::home::HomeOverride::set(&home);
+    let state = Arc::new(
+        AppState::bootstrap_in(Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap())
+            .unwrap(),
+    );
+    let iid = install_id();
+    let mut server = mockito::Server::new_async().await;
+    let (meta, body) = crate::test_support::mock_skill_artifact(
+        &mut server,
+        &state,
+        "adam~notes",
+        "1.0.0",
+        &[("SKILL.md", NOTES_MD.as_bytes())],
+    );
+    let _patch = server
+        .mock("PATCH", format!("/api/installations/{iid}").as_str())
+        .with_status(200)
+        .with_body("{}")
+        .create_async()
+        .await;
+
+    let records = localized(&state, vec![private_notes(iid)]);
+    assert_eq!(state.skill_local_name("adam~notes"), "notes");
+    let events = build_derived_events_blocking(records, &state);
+    let [SyncEvent::Install { skill_id, .. }] = events.as_slice() else {
+        panic!("one install expected: {events:?}");
+    };
+    assert_eq!(skill_id, "notes");
+
+    let since = scenery_core::timefmt::now() - time::Duration::seconds(1);
+    let stats = Arc::new(Mutex::new(ReconcilerStats {
+        pending: 1,
+        ..Default::default()
+    }));
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&state);
+    assert!(
+        handle_install(
+            iid,
+            skill_id,
+            "1.0.0",
+            None,
+            &state,
+            &server.url(),
+            &stats,
+            Some(&pusher),
+        )
+        .await
+    );
+    meta.assert_async().await;
+    body.assert_async().await;
+
+    let (row_iid, source): (Option<String>, Option<String>) = Connection::open(&state.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT installation_id, source FROM installed_skills WHERE skill_id = 'notes'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row_iid.as_deref(), Some(iid.to_string().as_str()));
+    assert_eq!(source.as_deref(), Some("registry"));
+    assert_eq!(
+        crate::managed_paths::projection_outcome::read_since(&state, "notes", since).unwrap(),
+        Some(crate::managed_paths::projection_outcome::ProjectionOutcome::Ok)
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/skills/notes/SKILL.md")).unwrap(),
+        NOTES_MD
+    );
+
+    // The updater: the status endpoint would answer "unknown" for everything,
+    // and must never be asked about the bare folder name.
+    let status = server
+        .mock("POST", "/skills/status")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"statuses":{},"unknown":["notes","adam~notes"]}"#)
+        .expect(0)
+        .create_async()
+        .await;
+    let (st, url) = (Arc::clone(&state), server.url());
+    tokio::task::spawn_blocking(move || {
+        scenery_core::updater::check_skill_updates(
+            &st,
+            &scenery_core::registry::RegistryClient::new(url),
+            &scenery_core::policy::MockPolicyClient::new(),
+        )
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    status.assert_async().await;
+    assert!(state
+        .root_dir
+        .join("skills/notes/active/SKILL.md")
+        .as_std_path()
+        .is_file());
+    assert!(home.join(".agents/skills/notes/SKILL.md").is_file());
+
+    // The same snapshot again: nothing to do.
+    let again = localized(&state, vec![private_notes(iid)]);
+    assert!(build_derived_events_blocking(again, &state).is_empty());
+}
+
+/// A bundle whose manifest names another skill than the folder it was asked
+/// to be installed as is refused, and nothing of it is left behind.
+#[test]
+fn a_bundle_named_differently_from_its_local_name_is_refused_and_leaves_nothing() {
+    let root = temp_root("bundle-name-mismatch");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let mut server = mockito::Server::new();
+    let other = NOTES_MD.replace("name: notes", "name: other");
+    let (meta, body) = crate::test_support::mock_skill_artifact(
+        &mut server,
+        &state,
+        "adam~notes",
+        "1.0.0",
+        &[("SKILL.md", other.as_bytes())],
+    );
+    let err = super::install_from_registry_blocking(
+        &state,
+        &server.url(),
+        "notes",
+        Some("adam~notes"),
+        "1.0.0",
+        install_id(),
+    )
+    .unwrap_err();
+    meta.assert();
+    body.assert();
+    assert!(format!("{err:#}").contains("other"), "{err:#}");
+    assert!(!root.join("skills/other").exists());
+    assert!(!root.join("skills/notes").exists());
+    let rows: i64 = Connection::open(&state.db_path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM installed_skills", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    let left: Vec<_> = std::fs::read_dir(root.join("tmp"))
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "nothing left in tmp: {left:?}");
+    cleanup(&root);
+}
+
+/// The folder name a private record would take is already a different
+/// installed skill (or asked for by another record of the same snapshot):
+/// the private record is not installed, nothing is mapped, and the installed
+/// skill is untouched.
+#[test]
+fn a_private_record_whose_name_is_taken_by_another_installed_skill_is_not_installed() {
+    let root = temp_root("private-name-taken");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    seed_skill_with_fs(&state, "notes", "2.0.0", false);
+    let catalog = install_id();
+    Connection::open(&state.db_path)
+        .unwrap()
+        .execute(
+            "UPDATE installed_skills SET installation_id = ?1, source = 'registry' WHERE skill_id = 'notes'",
+            [catalog.to_string()],
+        )
+        .unwrap();
+
+    let records = localized(&state, vec![private_notes(install_id())]);
+    assert!(records.is_empty(), "{records:?}");
+    assert_eq!(state.skill_local_name("adam~notes"), "adam~notes");
+    assert_eq!(state.registry_name_for_local("notes"), None);
+    let (version, row_iid): (String, String) = Connection::open(&state.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT active_version, installation_id FROM installed_skills WHERE skill_id = 'notes'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((version.as_str(), row_iid), ("2.0.0", catalog.to_string()));
+    assert!(root.join("skills/notes/active").exists());
+
+    // Not installed anywhere yet, but the catalog's `notes` comes in the same
+    // snapshot: the private record does not take its folder.
+    let fresh_root = temp_root("private-name-peer");
+    let fresh = AppState::bootstrap_in(fresh_root.clone()).unwrap();
+    let mut catalog_notes = private_notes(install_id());
+    catalog_notes.skill_id = "notes".into();
+    let records = localized(&fresh, vec![private_notes(install_id()), catalog_notes]);
+    let ids: Vec<_> = records.iter().map(|r| r.skill_id.as_str()).collect();
+    assert_eq!(ids, ["notes"]);
+    assert_eq!(fresh.skill_local_name("adam~notes"), "adam~notes");
+    assert_eq!(fresh.registry_name_for_local("notes"), None);
+    cleanup(&fresh_root);
+    cleanup(&root);
+}
+
+/// Records that already say where they go behave as before: a recorded
+/// mapping wins, a `local_slug` is recorded as sent, and a catalog id passes
+/// through unmapped.
+#[test]
+fn private_records_with_a_mapping_or_local_slug_and_catalog_records_are_unchanged() {
+    let root = temp_root("private-name-unchanged");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    state
+        .record_skill_local_name("adam~notes", "notes-2")
+        .unwrap();
+    let mut with_slug = private_notes(install_id());
+    with_slug.skill_id = "adam~pdf".into();
+    with_slug.local_slug = Some("pdf-mine".into());
+    let mut catalog = private_notes(install_id());
+    catalog.skill_id = "caveman".into();
+
+    let records = localized(
+        &state,
+        vec![private_notes(install_id()), with_slug, catalog],
+    );
+    let ids: Vec<_> = records.iter().map(|r| r.skill_id.as_str()).collect();
+    assert_eq!(ids, ["notes-2", "pdf-mine", "caveman"]);
+    assert_eq!(state.skill_local_name("adam~notes"), "notes-2");
+    assert_eq!(state.registry_name_for_local("notes"), None);
+    assert_eq!(state.skill_local_name("adam~pdf"), "pdf-mine");
+    assert_eq!(state.registry_name_for_local("caveman"), None);
+    cleanup(&root);
+}
