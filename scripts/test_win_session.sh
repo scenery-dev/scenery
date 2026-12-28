@@ -273,6 +273,12 @@ check "lock: missing session folder exits 125" 125 "$RC"
 case "$ERR" in *"already running"*) bad "lock: create failure called 'already running'";; *scenery-session*) ok "lock: create failure reported as its own error";; *) bad "lock: create failure message unclear ($ERR)";; esac
 check "lock: create failure runs no cleanup" 0 "$(count_kind cleanup)"
 
+# 10h. Windows PowerShell 5.1 has no New-Item -LiteralPath (live failure, round 3).
+new_case 28
+run_script "$TMP/empty" run -- 'x'
+if grep -h -E 'New-Item[^;]*-LiteralPath' "$REC"/*.args | grep -q .; then bad "New-Item uses -LiteralPath (not in 5.1)"; else ok "New-Item uses -Path (5.1 has no -LiteralPath on New-Item)"; fi
+if grep -h -E -e '-AsByteStream|\?\?|\?\.|utf8NoBOM|Join-String|&& |\|\| ' "$REC"/*.args | grep -q .; then bad "PowerShell 7 only syntax in box text"; else ok "no PowerShell 7 only syntax in box text"; fi
+
 # 11. a failing poll is an ssh failure (125), not a timeout.
 new_case 22
 FAKE_POLL_FAIL=1 run_script "$TMP/empty" run --timeout 30 -- 'x'

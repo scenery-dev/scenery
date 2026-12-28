@@ -118,7 +118,7 @@ if (Test-Path -LiteralPath $l) {
   if ($running -or ($exp -gt $now)) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
   Remove-Item -Force -LiteralPath $o -ErrorAction SilentlyContinue; Remove-Item -Force -LiteralPath $l
 } elseif ($running) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
-try { New-Item -ItemType Directory -LiteralPath $l | Out-Null } catch {
+try { New-Item -ItemType Directory -Path $l | Out-Null } catch {
   if (Test-Path -LiteralPath $l) { [Console]::Error.WriteLine("a job is already running"); exit 75 };
   [Console]::Error.WriteLine("could not create the lock: " + $_.Exception.Message); exit 77 };
 Set-Content -LiteralPath $o -Value ("$tok " + ($now + $ttl)) -Encoding ASCII;
