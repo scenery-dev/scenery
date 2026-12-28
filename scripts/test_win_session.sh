@@ -21,7 +21,8 @@ FAIL=0
 # the lock protocol (not the PowerShell itself) is tested. Knobs (env):
 # FAKE_SSH_FAIL, FAKE_BEGIN_RC, FAKE_PENDING_POLLS, FAKE_DONE_LINE ("never" =
 # stays pending), FAKE_POLL_FAIL, FAKE_NOW, FAKE_TASK_RUNNING, FAKE_NO_SESSION_DIR,
-# FAKE_STEAL_LOCK.
+# FAKE_STEAL_LOCK, FAKE_UNKILLABLE (the job tree survives every kill), FAKE_LINGER
+# (the job tree is still alive when done is read), FAKE_LOG_BOM.
 cat > "$TMP/bin/ssh" <<'FAKE'
 #!/bin/bash
 n=$(cat "$REC/n" 2>/dev/null || echo 0)
@@ -35,36 +36,54 @@ echo "$kind" > "$REC/$n.kind"
 BOX="$REC/box"; mkdir -p "$BOX"
 now=${FAKE_NOW:-$(date +%s)}
 tok=$(printf '%s' "$last" | sed -n 's/.*\$tok="\([0-9a-f]*\)".*/\1/p')
+flag() { printf '%s' "$last" | sed -n "s/.*\\\$$1=\([0-9]*\);.*/\1/p"; }
+# $BOX/job is a live run.ps1 process tree of the test user; it outlives the task
+# state (Stop-ScheduledTask alone does not end it, as seen on the real box).
+start_task() {
+  [ "${FAKE_STEAL_LOCK:-0}" = 1 ] && echo "thief 9999999999" > "$BOX/lock"
+  echo started > "$BOX/started"; echo live > "$BOX/job"
+}
 case "$kind" in
   begin)
     [ -n "${FAKE_BEGIN_RC:-}" ] && exit "$FAKE_BEGIN_RC"
     [ "${FAKE_NO_SESSION_DIR:-0}" = 1 ] && { echo "C:\\scenery-session is missing" >&2; exit 77; }
-    ttl=$(printf '%s' "$last" | sed -n 's/.*\$ttl=\([0-9]*\);.*/\1/p')
+    ttl=$(flag ttl)
     if [ -f "$BOX/lock" ]; then
       read -r _ exp < "$BOX/lock"
-      if [ "${FAKE_TASK_RUNNING:-0}" = 1 ] || [ "$exp" -gt "$now" ]; then exit 75; fi
+      if [ "$exp" -gt "$now" ]; then exit 75; fi
       echo takeover > "$BOX/takeover"
-    elif [ "${FAKE_TASK_RUNNING:-0}" = 1 ]; then exit 75; fi
-    echo "$tok $((now + ttl))" > "$BOX/lock"
-    exit 0 ;;
-  start)
-    [ "${FAKE_STEAL_LOCK:-0}" = 1 ] && echo "thief 9999999999" > "$BOX/lock"
-    exit 0 ;;
-  cleanup)
-    if [ -f "$BOX/lock" ]; then
-      read -r owner _ < "$BOX/lock"
-      if [ "$owner" = "$tok" ]; then rm -f "$BOX/lock"; echo removed > "$BOX/cleanup-result"; else echo left > "$BOX/cleanup-result"; fi
     fi
+    if [ -f "$BOX/job" ] || [ "${FAKE_TASK_RUNNING:-0}" = 1 ]; then
+      if [ "${FAKE_UNKILLABLE:-0}" = 1 ]; then echo "win-session: a leftover job could not be ended" >&2; exit 79; fi
+      rm -f "$BOX/job"; echo ended > "$BOX/leftover-ended"
+      echo "win-session: ended a leftover job on the box (process ids 1 2)" >&2
+    fi
+    echo "$tok $((now + ttl))" > "$BOX/lock"
+    [ "$(flag start)" = 1 ] && start_task
     exit 0 ;;
+  start) start_task; exit 0 ;;
+  cleanup)
+    [ -f "$BOX/lock" ] || exit 82
+    read -r owner _ < "$BOX/lock"
+    if [ "$owner" != "$tok" ]; then echo left > "$BOX/cleanup-result"; exit 82; fi
+    rc=0
+    if [ "$(flag stop)" = 1 ] && [ -f "$BOX/job" ]; then
+      if [ "${FAKE_UNKILLABLE:-0}" = 1 ]; then rc=79; else rm -f "$BOX/job"; echo killed > "$BOX/killed"; fi
+    fi
+    if [ "$(flag log)" = 1 ]; then
+      [ "${FAKE_LOG_BOM:-0}" = 1 ] && printf '\357\273\277'; printf 'fake job log line\r\n'
+    fi
+    if [ "$rc" = 0 ]; then rm -f "$BOX/lock"; echo removed > "$BOX/cleanup-result"; else echo kept > "$BOX/cleanup-result"; fi
+    exit "$rc" ;;
   poll)
     [ "${FAKE_POLL_FAIL:-0}" = 1 ] && { echo "ssh: connection reset" >&2; exit 255; }
     p=$(cat "$REC/polls" 2>/dev/null || echo 0); p=$((p + 1)); echo "$p" > "$REC/polls"
     if [ "${FAKE_DONE_LINE:-DONE:0}" != never ] && [ "$p" -gt "${FAKE_PENDING_POLLS:-1}" ]; then
+      [ "${FAKE_DONE_LINE:-DONE:0}" != UNSAFE ] && [ "${FAKE_LINGER:-0}" != 1 ] && rm -f "$BOX/job"
       printf '%s\r\n' "${FAKE_DONE_LINE:-DONE:0}"
     else
       printf 'PENDING\r\n'
     fi ;;
-  log) [ "${FAKE_LOG_BOM:-0}" = 1 ] && printf '\357\273\277'; printf 'fake job log line\r\n' ;;
 esac
 exit 0
 FAKE
@@ -82,7 +101,7 @@ new_case() {
   REC="$TMP/rec.$1"
   rm -rf "$REC"; mkdir -p "$REC"
   export REC
-  unset FAKE_LOG_BOM FAKE_SSH_FAIL FAKE_BEGIN_RC FAKE_PENDING_POLLS FAKE_DONE_LINE FAKE_POLL_FAIL FAKE_NOW FAKE_TASK_RUNNING FAKE_NO_SESSION_DIR FAKE_STEAL_LOCK
+  unset FAKE_UNKILLABLE FAKE_LINGER FAKE_LOG_BOM FAKE_SSH_FAIL FAKE_BEGIN_RC FAKE_PENDING_POLLS FAKE_DONE_LINE FAKE_POLL_FAIL FAKE_NOW FAKE_TASK_RUNNING FAKE_NO_SESSION_DIR FAKE_STEAL_LOCK
 }
 
 # run_script <stdin-file> <args...>: runs with the fake PATH; sets RC, OUT, ERR.
@@ -126,7 +145,7 @@ if grep -qF -e 'quoted' "$REC"/*.args; then bad "run: job text leaked into an ar
 case "$OUT" in *"fake job log line"*) ok "run: job log is printed";; *) bad "run: job log missing from stdout";; esac
 seq=""; i=1; n=$(cat "$REC/n")
 while [ "$i" -le "$n" ]; do seq="$seq $(cat "$REC/$i.kind")"; i=$((i + 1)); done
-check "run: call order begin, start, poll, poll, log, cleanup" " begin start poll poll log cleanup" "$seq"
+check "run: call order begin (starts the task), poll, poll, cleanup (prints the log)" " begin poll poll cleanup" "$seq"
 check "run: cleanup ran once" 1 "$(count_kind cleanup)"
 check "run: normal cleanup does not stop the task" 1 "$(kind_files cleanup args | xargs grep -l -F -e '$stop=0' | wc -l | tr -d ' ')"
 tok1=$(sed -n 's/.*\$tok="\([0-9a-f]*\)".*/\1/p' "$REC/$(first_no begin).args" | head -1)
@@ -135,8 +154,9 @@ if [ -n "$tok1" ] && [ "$tok1" = "$tok2" ] && [ "${#tok1}" -ge 16 ]; then ok "ru
 check "run: own lock removed at the end" "removed" "$(cat "$REC/box/cleanup-result" 2>/dev/null)"
 if grep -q 'secret' "$REC/$(first_no begin).args"; then ok "run: begin removes a leftover secret\\code"; else bad "run: begin leaves a leftover secret\\code"; fi
 if grep -q 'Administrator@203.0.113.9' "$REC/1.args" && grep -qx 'BatchMode=yes' "$REC/1.args"; then ok "run: ssh options and Administrator@host as in win-check"; else bad "run: ssh args differ from win-check"; fi
-begin_no=$(first_no begin); start_no=$(first_no start)
-if [ "$begin_no" -lt "$start_no" ]; then ok "run: job written before the task starts"; else bad "run: task started before the job was written"; fi
+begin_no=$(first_no begin)
+case "$(cat "$REC/$begin_no.args")" in *'$start=1;'*'job.ps1" -Value $job'*'Start-ScheduledTask'*) ok "run: begin writes the job, then starts the task";; *) bad "run: begin does not write the job before starting the task";; esac
+check "run: no separate start call" 0 "$(count_kind start)"
 if grep -q "out" "$REC/$begin_no.args" && grep -q 'job.ps1' "$REC/$begin_no.args"; then ok "run: begin clears out\\ and writes job.ps1"; else bad "run: begin step lacks out\\ clear or job.ps1"; fi
 
 # 2. job exit code passes through.
@@ -180,7 +200,7 @@ FAKE_BEGIN_RC=75 run_script "$TMP/empty" run -- 'x'
 check "busy: exit 126" 126 "$RC"
 case "$ERR" in *"already running"*) ok "busy: message says a job is running";; *) bad "busy: no clear message ($ERR)";; esac
 check "busy: other run's lock not removed" 0 "$(count_kind cleanup)"
-check "busy: task not started" 0 "$(count_kind start)"
+check "busy: task not started" "" "$(cat "$REC/box/started" 2>/dev/null)"
 
 # 7. argument errors.
 new_case 10
@@ -238,19 +258,18 @@ echo "holder600 $((NOW + 700))" > "$REC/box/lock"
 FAKE_NOW=$NOW run_script "$TMP/empty" run --timeout 10 -- 'x'
 check "lock: short run refused against a live long lock (126)" 126 "$RC"
 check "lock: holder's lock untouched" "holder600 $((NOW + 700))" "$(cat "$REC/box/lock")"
-check "lock: refused run did not clear, start or clean up" "0 0" "$(count_kind start) $(count_kind cleanup)"
+check "lock: refused run did not start or clean up" " 0" "$(cat "$REC/box/started" 2>/dev/null) $(count_kind cleanup)"
 # 10b. a lock past its own deadline with the task idle is taken over.
 new_case 16; mkdir -p "$REC/box"
 echo "old $((NOW - 5))" > "$REC/box/lock"
 FAKE_NOW=$NOW run_script "$TMP/empty" run --timeout 10 -- 'x'
 check "lock: expired lock with idle task is taken over (rc 0)" 0 "$RC"
-check "lock: takeover happened and the new run started" "takeover 1" "$(cat "$REC/box/takeover" 2>/dev/null) $(count_kind start)"
-# 10c. an expired lock but the task still Running is refused.
+check "lock: takeover happened and the new run started" "takeover started" "$(cat "$REC/box/takeover" 2>/dev/null) $(cat "$REC/box/started" 2>/dev/null)"
+# 10c. an expired lock with the task still Running: the leftover is ended, the run goes on.
 new_case 17; mkdir -p "$REC/box"
 echo "old $((NOW - 5))" > "$REC/box/lock"
 FAKE_NOW=$NOW FAKE_TASK_RUNNING=1 run_script "$TMP/empty" run -- 'x'
-check "lock: expired lock but task Running is refused (126)" 126 "$RC"
-check "lock: nothing started or cleaned" "0 0" "$(count_kind start) $(count_kind cleanup)"
+check "lock: expired lock with task Running: leftover ended, run done (rc 0)" "0 ended" "$RC $(cat "$REC/box/leftover-ended" 2>/dev/null)"
 # 10d. the deadline sent is the run's own timeout plus 120 s.
 new_case 18
 FAKE_NOW=$NOW run_script "$TMP/empty" run --timeout 50 -- 'x'
@@ -302,11 +321,11 @@ if printf '%s' "$bt" | grep -q -F -e '$out = "$s\out"' && ! printf '%s' "$bt" | 
 case "$bt" in *'@("done", "job.log")'*'Remove-Item -Force -LiteralPath $f'*) ok "begin: deletes done and job.log by literal name";; *) bad "begin: no by-name delete of done/job.log";; esac
 case "$bt" in *'ReparsePoint'*'out is missing, a link or not a folder'*) ok "begin: reparse-point check on out and on each file";; *) bad "begin: reparse-point check missing";; esac
 if printf '%s' "$bt" | grep -q -E 'New-Item[^;]*\$out'; then bad "begin: recreates out\\"; else ok "begin: does not recreate out\\"; fi
-for k in poll log begin cleanup; do
+for k in poll begin cleanup; do
   t=$(cat "$REC/$(first_no $k).args")
   case "$t" in *Recurse*) bad "$k: recursive delete";; *) ok "$k: no recursive delete";; esac
 done
-case "$(cat "$REC/$(first_no poll).args")$(cat "$REC/$(first_no log).args")" in *'Test-Link'*'Test-Link'*) ok "poll and log: reparse-point check before reading";; *) bad "poll/log: no reparse-point check";; esac
+case "$(cat "$REC/$(first_no poll).args")$(cat "$REC/$(first_no cleanup).args")" in *'Test-Link'*'Test-Link'*'job.log'*) ok "poll and log: reparse-point check before reading";; *) bad "poll/log: no reparse-point check";; esac
 if cat "$REC"/*.args | grep -E 'Get-Content|Set-Content|Remove-Item' | grep -v -e 'LiteralPath' | grep -q .; then bad "a path cmdlet lacks -LiteralPath"; else ok "all box-side path cmdlets use -LiteralPath"; fi
 # UNSAFE poll answer stops the run with 125, not a timeout
 new_case 25
@@ -320,6 +339,66 @@ check "timeout (124) cleanup asks to stop the task" 1 "$(kind_files cleanup args
 new_case 27
 FAKE_LOG_BOM=1 run_script "$TMP/empty" run -- 'x'
 if [ "$(head -c 3 "$TMP/out" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ]; then bad "log: BOM not stripped"; else ok "log: leading UTF-8 BOM stripped"; fi
+
+# 14. A job that does not finish is ended with its whole process tree before the
+# lock goes (Stop-ScheduledTask alone leaves it running: live finding, round 3).
+new_case 30
+POLL=1 FAKE_DONE_LINE=never run_script "$TMP/empty" run --timeout 2 -- 'ping -n 60 127.0.0.1'
+check "kill: timeout exits 124" 124 "$RC"
+check "kill: timed-out job tree ended" "killed" "$(cat "$REC/box/killed" 2>/dev/null)"
+check "kill: no job process left after a timeout" "" "$(cat "$REC/box/job" 2>/dev/null)"
+check "kill: lock released only after the tree is gone" "removed" "$(cat "$REC/box/cleanup-result" 2>/dev/null)"
+case "$OUT" in *"fake job log line"*) ok "kill: timeout still prints the log";; *) bad "kill: timeout log missing";; esac
+check "kill: timeout costs one cleanup call, no separate log call" "1 0" "$(count_kind cleanup) $(count_kind log)"
+# 14b. a job tree that survives the kill keeps the lock and is a bad state (125).
+new_case 31
+POLL=1 FAKE_DONE_LINE=never FAKE_UNKILLABLE=1 run_script "$TMP/empty" run --timeout 2 -- 'x'
+check "kill: job that cannot be ended exits 125" 125 "$RC"
+check "kill: lock kept while the job lives" "kept" "$(cat "$REC/box/cleanup-result" 2>/dev/null)"
+case "$ERR" in *"could not be ended"*) ok "kill: message says the job could not be ended";; *) bad "kill: no clear message ($ERR)";; esac
+# 14c. a poll failure (job state unknown) also ends the tree.
+new_case 32
+FAKE_POLL_FAIL=1 run_script "$TMP/empty" run --timeout 30 -- 'x'
+check "kill: poll failure ends the job tree" "killed" "$(cat "$REC/box/killed" 2>/dev/null)"
+# 14d. a job that finished normally is never killed, even if its tree is still exiting.
+new_case 33
+FAKE_LINGER=1 run_script "$TMP/empty" run -- 'x'
+check "kill: finished job exits 0" 0 "$RC"
+check "kill: finished job's processes are not killed" "live" "$(cat "$REC/box/job" 2>/dev/null)"
+check "kill: finished job's cleanup does not stop" 1 "$(kind_files cleanup args | xargs grep -l -F -e '$stop=0;' | wc -l | tr -d ' ')"
+# 14e. how the box finds the job: run.ps1 (or job.ps1) of the task's own user, plus descendants.
+new_case 34
+POLL=1 FAKE_DONE_LINE=never run_script "$TMP/empty" run --timeout 2 -- 'x'
+ct=$(cat "$REC/$(first_no cleanup).args")
+case "$ct" in *'Win32_Process'*'GetOwner'*'ParentProcessId'*) ok "kill: finds processes by owner and parent";; *) bad "kill: no owner/parent lookup";; esac
+case "$ct" in *'Principal.UserId'*) ok "kill: owner is the task's own user";; *) bad "kill: owner not taken from the task";; esac
+case "$ct" in *'C:\\scenery-session\\(run|job)\.ps1'*) ok "kill: matches the session's run.ps1 by command line";; *) bad "kill: no run.ps1 command line match";; esac
+case "$ct" in *'Stop-JobTree'*'Stop-ScheduledTask'*'Get-JobTree'*'Remove-Item'*'$o'*) ok "kill: tree ended, task stopped, then checked, before the lock goes";; *) bad "kill: wrong order of kill, stop, check and lock removal";; esac
+if grep -h -i -E -e 'Stop-Process[^;]*-Name|taskkill[^;]*/IM|Get-Process[^;]*-Name|Get-Process +powershell' "$REC"/*.args | grep -q .; then bad "kill: a loose match by process name"; else ok "kill: never ends processes by name"; fi
+# 15. Begin and a leftover job (started behind the script's back).
+# 15a. task Ready, no lock, a run.ps1 tree alive: ended, one stderr line, run goes on.
+new_case 35; mkdir -p "$REC/box"; echo live > "$REC/box/job"
+run_script "$TMP/empty" run -- 'x'
+check "leftover: no lock, task Ready: ended and the run goes on (rc 0)" "0 ended" "$RC $(cat "$REC/box/leftover-ended" 2>/dev/null)"
+case "$ERR" in *"ended a leftover job"*) ok "leftover: reported on stderr";; *) bad "leftover: not reported ($ERR)";; esac
+case "$(cat "$REC/$(first_no begin).args")" in *'Get-JobTree'*'Stop-JobTree'*) ok "leftover: begin looks for job processes whatever the task state";; *) bad "leftover: begin does not look for job processes";; esac
+# 15b. a leftover under a live lock: refused 126, nothing touched.
+new_case 36; mkdir -p "$REC/box"; echo live > "$REC/box/job"
+echo "holder $((NOW + 700))" > "$REC/box/lock"
+FAKE_NOW=$NOW run_script "$TMP/empty" run -- 'x'
+check "leftover: live lock refuses (126)" 126 "$RC"
+check "leftover: live lock's job untouched" "live" "$(cat "$REC/box/job" 2>/dev/null)"
+# 15c. a leftover that cannot be ended: 125, task not started.
+new_case 37; mkdir -p "$REC/box"; echo live > "$REC/box/job"
+FAKE_UNKILLABLE=1 run_script "$TMP/empty" run -- 'x'
+check "leftover: cannot be ended exits 125" 125 "$RC"
+check "leftover: task not started" "" "$(cat "$REC/box/started" 2>/dev/null)"
+case "$ERR" in *"leftover job"*) ok "leftover: message names the leftover job";; *) bad "leftover: unclear message ($ERR)";; esac
+# 15d. pair starts the task only after the secret write.
+new_case 38
+printf '%s\n' "$CODE" > "$TMP/code_in"
+run_script "$TMP/code_in" pair
+if grep -q -F -e '$start=0;' "$REC/$(first_no begin).args"; then ok "pair: begin does not start the task"; else bad "pair: begin starts the task before the code is written"; fi
 
 echo "---"
 echo "passed: $PASS  failed: $FAIL"
