@@ -119,7 +119,7 @@ $f = "C:\scenery-session\secret\code"
 try { $env:SCN_PAIR_CODE = (Get-Content -Raw -Path $f).Trim() } finally { Remove-Item -Force -Path $f -ErrorAction SilentlyContinue }
 if (-not (Test-Path -LiteralPath $exe)) { Remove-Item Env:SCN_PAIR_CODE -ErrorAction SilentlyContinue; [Console]::Error.WriteLine("win-session: no runner at $exe; set SCENERY_WIN_RUNNER"); exit 2 }
 $rc = 1
-try { $ErrorActionPreference = "Continue"; $null | & $exe auth pair --registry-url https://dev.scenery.dev 2>&1 | ForEach-Object { "$_" }; $rc = $LASTEXITCODE }
+try { $ErrorActionPreference = "Continue"; $null | & $exe auth pair --registry-url https://dev.scenery.dev 2>&1 | ForEach-Object { "$_" }; $rc = if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE } }
 finally { $ErrorActionPreference = "Stop"; Remove-Item Env:SCN_PAIR_CODE -ErrorAction SilentlyContinue }
 exit $rc'
 fi

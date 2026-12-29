@@ -1141,7 +1141,7 @@ fn the_kill_switch_row_is_a_note_in_each_of_its_three_states() {
     let root = utf8(tmp.path().join("data"));
     let state = AppState::bootstrap_in(root.clone()).unwrap();
     let row = || kill_switch_check(&Db::open(&root).unwrap());
-    // Never walked (never synced, or the Windows gate holds the sweep).
+    // Never walked (never synced).
     let c = row();
     assert_eq!(
         (c.status, c.detail.as_str()),

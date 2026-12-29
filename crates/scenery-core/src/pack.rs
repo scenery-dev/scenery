@@ -129,9 +129,11 @@ fn append_windows<W: std::io::Write>(
 }
 
 /// Append `dir`'s tree to `tar` under `./`, safely: links are never followed
-/// (this sets `follow_symlinks(false)` on the builder), a link that resolves
-/// outside `dir` makes the whole pack fail with [`PackRefused`], likely
-/// secrets and VCS/dependency dirs are skipped, and size/depth are capped.
+/// (this sets `follow_symlinks(false)` on the builder); on macOS and Linux a
+/// link inside `dir` is archived as a link and one that resolves outside
+/// `dir` makes the whole pack fail with [`PackRefused`], and on Windows every
+/// link (and any other reparse point) fails it; likely secrets and
+/// VCS/dependency dirs are skipped, and size/depth are capped.
 ///
 /// Shared by the daemon's adopt/publish uploads and the CLI's publish.
 pub fn append_skill_tree<W: std::io::Write>(tar: &mut tar::Builder<W>, dir: &Path) -> Result<()> {
@@ -147,8 +149,9 @@ pub fn append_skill_tree_with<W: std::io::Write>(
     let root = crate::path_key::canonical(dir)
         .with_context(|| format!("failed to resolve skill directory: {}", dir.display()))?;
     // Never read through a link: a skill containing `creds -> ~/.aws` must not
-    // upload those files. Links are archived as links (and only if they stay
-    // inside the tree; see `pack_walk`).
+    // upload those files. macOS and Linux archive links as links (and only if
+    // they stay inside the tree); Windows refuses every link (see
+    // `pack_walk`).
     tar.follow_symlinks(false);
     #[cfg(not(windows))]
     tar.append_dir(".", &root)

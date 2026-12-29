@@ -24,6 +24,10 @@
 //! The pass connection is opened at the first helper that asks for it; if
 //! that open fails, the helper opens its own connection, which fails or
 //! succeeds as it always did.
+//!
+//! [`crate::state::PassReader`] serves the same purpose explicitly, for the
+//! snapshot diff's name lookups; a helper moved to [`open`] and called from
+//! a `PassReader` pass outside an [`in_pass`] scope opens its own connection.
 
 use rusqlite::Connection;
 use std::cell::RefCell;

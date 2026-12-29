@@ -282,7 +282,9 @@ fn listing(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
         .unwrap()
         .map(|e| {
             let e = e.unwrap();
-            let m = e.metadata().unwrap();
+            // Read from the file itself: on Windows `DirEntry::metadata` is
+            // the directory listing's copy, which NTFS updates lazily.
+            let m = fs::symlink_metadata(e.path()).unwrap();
             (
                 e.file_name().to_string_lossy().to_string(),
                 m.len(),

@@ -4,14 +4,13 @@
 //! `NOT_OFFERED_ON_WINDOWS`, and neither changes anything in the user's real
 //! profile; the skill commands run; `--version` works. Real binary.
 //!
-//! The profile is not redirected: `dirs` reads the Known Folder API on
-//! Windows. Observed on the build box (Windows Server 2025): `home_dir`
-//! ignores `USERPROFILE` and `LOCALAPPDATA`, and `data_local_dir` ignores
-//! `LOCALAPPDATA` but follows `USERPROFILE` (`<USERPROFILE>\AppData\Local`
-//! when that folder exists, `None` when it does not). The home folder is
-//! therefore always the real one, so the test snapshots the places the
-//! binary would write (its data folders and the Claude Code config it
-//! wires) before and after each command and asserts they are unchanged.
+//! Each child runs in a temp home and a temp data folder: it gets
+//! `SCENERY_TEST_HOME` and `SCENERY_TEST_DATA_DIR` (debug builds honour
+//! them), because `dirs` reads the Known Folder API on Windows and ignores
+//! `USERPROFILE`. As a second safety net the test also snapshots the places
+//! in the real profile the binary would write (its data folders and the
+//! Claude Code config it wires) before and after each command and asserts
+//! they are unchanged.
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
 

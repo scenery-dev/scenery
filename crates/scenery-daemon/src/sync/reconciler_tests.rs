@@ -2168,6 +2168,108 @@ async fn private_snapshot_install_without_local_slug_lands_mapped_and_survives_u
     assert!(build_derived_events_blocking(again, &state).is_empty());
 }
 
+/// Owner decision 6 on a settled private record: the user's own folder
+/// `Notes` is already there, and a private `adam~notes` arrives and settles
+/// on the folder name `notes`. Its folder differs from the user's only by
+/// capitals, so it is not installed, and the user's folder is left as it is.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_settled_private_record_is_not_installed_over_the_users_folder_in_other_capitals() {
+    use super::{handle_install, ReconcilerStats};
+    use std::sync::{Arc, Mutex};
+    let _lock = crate::managed_paths::ENV_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let users = home.join(".claude").join("skills").join("Notes");
+    std::fs::create_dir_all(&users).unwrap();
+    std::fs::write(users.join("SKILL.md"), b"my own notes").unwrap();
+    if !users.with_file_name("notes").exists() {
+        // A case-sensitive volume: `Notes` and `notes` are two folders, and
+        // the rule does not apply.
+        return;
+    }
+    let names = |dir: &std::path::Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let _home = scenery_core::home::HomeOverride::set(&home);
+    let state = Arc::new(
+        AppState::bootstrap_in(Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap())
+            .unwrap(),
+    );
+    let iid = install_id();
+    let mut server = mockito::Server::new_async().await;
+    let (meta, body) = crate::test_support::mock_skill_artifact(
+        &mut server,
+        &state,
+        "adam~notes",
+        "1.0.0",
+        &[("SKILL.md", NOTES_MD.as_bytes())],
+    );
+    // Refused before anything is downloaded, and IT is told it failed.
+    let meta = meta.expect(0);
+    let body = body.expect(0);
+    let patch = server
+        .mock("PATCH", format!("/api/installations/{iid}").as_str())
+        .match_body(mockito::Matcher::PartialJson(
+            serde_json::json!({ "state": "error" }),
+        ))
+        .with_status(200)
+        .with_body("{}")
+        .expect_at_least(1)
+        .create_async()
+        .await;
+
+    let records = localized(&state, vec![private_notes(iid)]);
+    assert_eq!(state.skill_local_name("adam~notes"), "notes");
+    let events = build_derived_events_blocking(records, &state);
+    let [SyncEvent::Install { skill_id, .. }] = events.as_slice() else {
+        panic!("one install expected: {events:?}");
+    };
+    let stats = Arc::new(Mutex::new(ReconcilerStats {
+        pending: 1,
+        ..Default::default()
+    }));
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&state);
+    let _ = handle_install(
+        iid,
+        skill_id,
+        "1.0.0",
+        None,
+        &state,
+        &server.url(),
+        &stats,
+        Some(&pusher),
+    )
+    .await;
+    meta.assert_async().await;
+    body.assert_async().await;
+    patch.assert_async().await;
+
+    assert_eq!(names(&home.join(".claude").join("skills")), ["Notes"]);
+    assert_eq!(
+        std::fs::read(users.join("SKILL.md")).unwrap(),
+        b"my own notes"
+    );
+    assert!(names(&home.join(".agents").join("skills")).is_empty());
+    let active: i64 = Connection::open(&state.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM installed_skills WHERE current_status = 'active'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(active, 0, "nothing is installed");
+}
+
 /// A bundle whose manifest names another skill than the folder it was asked
 /// to be installed as is refused, and nothing of it is left behind.
 #[test]
