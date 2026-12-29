@@ -80,14 +80,18 @@ fn world(state: &AppState, n: usize) -> Vec<InstallationRecord> {
         if let Some(f) = slug {
             state.record_skill_local_name(&registry_id, f).unwrap();
         }
-        records.push(record(&registry_id, slug, iid));
+        let mut r = record(&registry_id, slug, iid);
+        r.authorship = Some(if slug.is_some() { "own" } else { "catalog" }.to_string());
+        r.base_version = Some("1.0.0".to_string());
+        records.push(r);
     }
     records
 }
 
 /// One steady-state snapshot pass (localize the names, then diff), returning
-/// how many connections it opened on `state.db`.
-fn opens_for_one_pass(n: usize) -> usize {
+/// how many connections it opened on `state.db` and how many write
+/// transactions it committed there.
+fn one_pass(n: usize) -> (usize, usize) {
     let root = temp_root(&format!("opens-{n}"));
     let state = AppState::bootstrap_in(root.clone()).unwrap();
     let installations = world(&state, n);
@@ -118,16 +122,16 @@ fn opens_for_one_pass(n: usize) -> usize {
         events.is_empty(),
         "steady state derives nothing: {events:?}"
     );
-    let opens = counter.count();
+    let counted = (counter.count(), counter.commits());
     drop(counter);
     let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
-    opens
+    counted
 }
 
 #[test]
 fn a_snapshot_pass_opens_state_db_a_fixed_number_of_times_whatever_the_skill_count() {
-    let small = opens_for_one_pass(5);
-    let large = opens_for_one_pass(25);
+    let (small, _) = one_pass(5);
+    let (large, _) = one_pass(25);
     assert_eq!(
         small, large,
         "opens per pass grew with the skill count: {small} for 5 skills, {large} for 25"
@@ -161,5 +165,45 @@ fn a_mapping_written_mid_pass_is_seen_by_a_later_lookup_in_the_same_pass() {
         }
         other => panic!("unexpected {other:?}"),
     }
+    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
+}
+
+#[test]
+fn a_steady_state_pass_writes_nothing_to_state_db() {
+    let (_, small) = one_pass(5);
+    let (_, large) = one_pass(25);
+    // The one transaction left is the device-uninstall outbox settle, one per
+    // snapshot whatever its size (a kill-switch path: kept as it is).
+    assert_eq!(
+        (small, large),
+        (1, 1),
+        "a pass over unchanged records committed {small} writes for 5 skills, {large} for 25"
+    );
+}
+
+#[test]
+fn a_snapshot_that_changes_who_owns_a_skill_is_still_recorded() {
+    let root = temp_root("authorship");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let mut installations = world(&state, 2);
+    let _ = build_derived_events_blocking(installations.clone(), &state);
+    let read = |id: &str| -> (Option<String>, Option<String>) {
+        Connection::open(&state.db_path)
+            .unwrap()
+            .query_row(
+                "SELECT authorship, base_version FROM skill_local_state WHERE skill_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        read("cat-0"),
+        (Some("catalog".into()), Some("1.0.0".into()))
+    );
+    installations[0].authorship = Some("own".to_string());
+    installations[0].base_version = Some("1.1.0".to_string());
+    let _ = build_derived_events_blocking(installations, &state);
+    assert_eq!(read("cat-0"), (Some("own".into()), Some("1.1.0".into())));
     let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }

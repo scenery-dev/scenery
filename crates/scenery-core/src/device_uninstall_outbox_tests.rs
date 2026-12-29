@@ -437,3 +437,24 @@ fn settle_waits_for_a_concurrent_writer_instead_of_failing_busy() {
     writer.join().unwrap();
     r.unwrap();
 }
+
+/// The retry tick over an empty outbox starts no write transaction: it is
+/// not held up by another connection's write lock (each write would wait out
+/// the 5 s busy timeout).
+#[test]
+fn the_retry_tick_over_an_empty_outbox_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&dir);
+    let mut lock = Connection::open(&st.db_path).unwrap();
+    let tx = lock
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert!(due(&st).is_empty());
+    let took = started.elapsed();
+    tx.rollback().unwrap();
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "the tick waited {took:?} for a write lock"
+    );
+}

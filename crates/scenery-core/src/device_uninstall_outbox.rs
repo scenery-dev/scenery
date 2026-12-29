@@ -279,6 +279,18 @@ pub fn due(state: &AppState) -> Vec<Entry> {
     let Ok(conn) = open(state) else {
         return vec![];
     };
+    // Nearly every tick finds the outbox empty: then there is nothing to
+    // drop or send, and no write transaction is started.
+    let empty = conn
+        .query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM device_uninstall_outbox)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    if empty {
+        return vec![];
+    }
     let _ = drop_other_pairings_in(&conn);
     let _ = conn.execute(
         "DELETE FROM device_uninstall_outbox WHERE confirmed_at IS NOT NULL AND confirmed_at <= ?1",

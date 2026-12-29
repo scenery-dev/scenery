@@ -322,6 +322,20 @@ fn record_skill_local_name_on(
     registry_id: &str,
     local_slug: &str,
 ) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    // Every snapshot names the mapping again: one already recorded is not
+    // written again (no write transaction).
+    let recorded = conn
+        .prepare_cached("SELECT local_slug FROM skill_local_names WHERE registry_id = ?1")
+        .and_then(|mut st| {
+            st.query_row([registry_id], |row| row.get::<_, String>(0))
+                .optional()
+        })
+        .ok()
+        .flatten();
+    if recorded.as_deref() == Some(local_slug) {
+        return Ok(());
+    }
     conn.prepare_cached(
         "INSERT INTO skill_local_names (registry_id, local_slug) VALUES (?1, ?2) \
          ON CONFLICT(registry_id) DO UPDATE SET local_slug = excluded.local_slug",

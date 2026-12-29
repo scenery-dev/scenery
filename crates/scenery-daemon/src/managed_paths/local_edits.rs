@@ -121,6 +121,21 @@ pub fn note_snapshot(
     let Some(a) = authorship.filter(|a| matches!(*a, AUTHORSHIP_OWN | AUTHORSHIP_CATALOG)) else {
         return;
     };
+    // Every snapshot names every skill, so a row that already says this is
+    // left as it is: no write (on Windows each one is a journal write and
+    // flush). Nothing reads `updated_at`.
+    if let Some(cur) = load(conn, skill_id) {
+        let base = if cur.branch_state == "branch" {
+            cur.base_version.clone()
+        } else {
+            base_version
+                .map(str::to_string)
+                .or(cur.base_version.clone())
+        };
+        if cur.authorship.as_deref() == Some(a) && base == cur.base_version {
+            return;
+        }
+    }
     let res = conn.execute(
         "INSERT INTO skill_local_state (skill_id, authorship, branch_state, base_version, updated_at) \
          VALUES (?1, ?2, COALESCE(?3, 'none'), ?4, ?5) \

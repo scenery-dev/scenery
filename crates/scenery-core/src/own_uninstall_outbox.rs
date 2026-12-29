@@ -65,6 +65,18 @@ fn hold_cutoff() -> i64 {
 /// Delete the rows confirmed long enough ago. Housekeeping only (the reads
 /// already skip them): run once per retry tick, by [`due`].
 fn prune_on(c: &Connection) {
+    // Nearly every tick has nothing to delete: look first, so such a tick
+    // starts no write transaction.
+    let expired = c
+        .prepare_cached(
+            "SELECT 1 FROM own_uninstall_outbox \
+             WHERE confirmed_at IS NOT NULL AND confirmed_at <= ?1 LIMIT 1",
+        )
+        .and_then(|mut st| st.exists([hold_cutoff()]))
+        .unwrap_or(true);
+    if !expired {
+        return;
+    }
     let _ = c.execute(
         "DELETE FROM own_uninstall_outbox WHERE confirmed_at IS NOT NULL AND confirmed_at <= ?1",
         [hold_cutoff()],
@@ -374,6 +386,27 @@ mod tests {
         // The retry tick reads the due entries once: that deletes it.
         assert!(due(&st).is_empty());
         assert_eq!(rows(&st), 0, "the tick pruned it");
+    }
+
+    /// A tick with nothing past its hold starts no write transaction: it is
+    /// not held up by another connection's write lock.
+    #[test]
+    fn a_tick_with_nothing_to_prune_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(&dir);
+        record(&st, &entry("http://x")).unwrap();
+        let mut lock = rusqlite::Connection::open(&st.db_path).unwrap();
+        let tx = lock
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(due(&st).len(), 1);
+        let took = started.elapsed();
+        tx.rollback().unwrap();
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "the tick waited {took:?} for a write lock"
+        );
     }
 
     #[test]
