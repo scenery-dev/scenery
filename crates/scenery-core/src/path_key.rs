@@ -179,7 +179,9 @@ impl PassCanonical {
     }
 
     /// [`canonical`]`(p)`, resolved the first time this pass asks for `p`;
-    /// `None` when it failed (a dangling link, a loop, a missing path).
+    /// `None` when it failed (a dangling link, a loop, a missing path). A
+    /// failure is remembered too: the rest of the scan answers `None` for
+    /// that path without asking again.
     pub fn canonical(&self, p: &Path) -> Option<PathBuf> {
         let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
         memo.entry(p.to_path_buf())

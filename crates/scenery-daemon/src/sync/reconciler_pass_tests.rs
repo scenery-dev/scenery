@@ -11,10 +11,30 @@ use rusqlite::Connection;
 use scenery_core::state::AppState;
 use uuid::Uuid;
 
-fn temp_root(label: &str) -> Utf8PathBuf {
-    let token = scenery_core::safe_copy::unique_token();
-    Utf8PathBuf::from_path_buf(std::env::temp_dir().join(format!("vh-pass-{label}-{token}")))
-        .unwrap()
+/// A data folder removed when the guard drops, also when a test fails.
+fn temp_root(label: &str) -> (tempfile::TempDir, Utf8PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("vh-pass-{label}-"))
+        .tempdir()
+        .unwrap();
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+    (dir, root)
+}
+
+type Hook = Box<dyn Fn() + Send + Sync>;
+
+/// Test hooks run by `build_derived_events_blocking` right after the
+/// device-removal settle, keyed by data folder (tests run in parallel).
+static AFTER_SETTLE: std::sync::Mutex<Vec<(Utf8PathBuf, Hook)>> = std::sync::Mutex::new(Vec::new());
+
+/// Called by `build_derived_events_blocking` (tests only).
+pub(super) fn after_settle(state: &AppState) {
+    let hooks = AFTER_SETTLE.lock().unwrap_or_else(|e| e.into_inner());
+    for (root, hook) in hooks.iter() {
+        if *root == state.root_dir {
+            hook();
+        }
+    }
 }
 
 fn record(skill_id: &str, local_slug: Option<&str>, iid: Uuid) -> InstallationRecord {
@@ -92,7 +112,7 @@ fn world(state: &AppState, n: usize) -> Vec<InstallationRecord> {
 /// how many connections it opened on `state.db` and how many write
 /// transactions it committed there.
 fn one_pass(n: usize) -> (usize, usize) {
-    let root = temp_root(&format!("opens-{n}"));
+    let (_dir, root) = temp_root(&format!("opens-{n}"));
     let state = AppState::bootstrap_in(root.clone()).unwrap();
     let installations = world(&state, n);
     let snapshot = SyncEvent::Snapshot {
@@ -124,7 +144,6 @@ fn one_pass(n: usize) -> (usize, usize) {
     );
     let counted = (counter.count(), counter.commits());
     drop(counter);
-    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
     counted
 }
 
@@ -141,7 +160,7 @@ fn a_snapshot_pass_opens_state_db_a_fixed_number_of_times_whatever_the_skill_cou
 
 #[test]
 fn a_mapping_written_mid_pass_is_seen_by_a_later_lookup_in_the_same_pass() {
-    let root = temp_root("mid-pass");
+    let (_dir, root) = temp_root("mid-pass");
     let state = AppState::bootstrap_in(root.clone()).unwrap();
     // The first record carries the mapping; the second (an older install
     // of the same skill, deactivated) names the same registry id without
@@ -165,15 +184,16 @@ fn a_mapping_written_mid_pass_is_seen_by_a_later_lookup_in_the_same_pass() {
         }
         other => panic!("unexpected {other:?}"),
     }
-    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
 }
 
 #[test]
 fn a_steady_state_pass_writes_nothing_to_state_db() {
     let (_, small) = one_pass(5);
     let (_, large) = one_pass(25);
-    // The one transaction left is the device-uninstall outbox settle, one per
-    // snapshot whatever its size (a kill-switch path: kept as it is).
+    // The one commit left is `removal_settle::skills` (the device-uninstall
+    // outbox settle, `device_uninstall_outbox::settle_snapshot`): one
+    // transaction per snapshot whatever its size, on the uninstall path, kept
+    // as it is. A change there that drops it makes this 0: update the pin.
     assert_eq!(
         (small, large),
         (1, 1),
@@ -183,7 +203,7 @@ fn a_steady_state_pass_writes_nothing_to_state_db() {
 
 #[test]
 fn a_snapshot_that_changes_who_owns_a_skill_is_still_recorded() {
-    let root = temp_root("authorship");
+    let (_dir, root) = temp_root("authorship");
     let state = AppState::bootstrap_in(root.clone()).unwrap();
     let mut installations = world(&state, 2);
     let _ = build_derived_events_blocking(installations.clone(), &state);
@@ -205,5 +225,69 @@ fn a_snapshot_that_changes_who_owns_a_skill_is_still_recorded() {
     installations[0].base_version = Some("1.1.0".to_string());
     let _ = build_derived_events_blocking(installations, &state);
     assert_eq!(read("cat-0"), (Some("own".into()), Some("1.1.0".into())));
-    let _ = scenery_core::fs_retry::remove_dir_all(root.as_std_path());
+}
+
+/// The tombstone of a skill the user uninstalled is read on the pass
+/// connection. A lookup that meets another connection's lock waits it out (the
+/// 5 s the tombstone's own open had) instead of reading "not tombstoned" and
+/// installing the skill again.
+#[test]
+fn a_tombstone_lookup_waits_out_a_writer_instead_of_reinstalling() {
+    let (_dir, root) = temp_root("tombstone-lock");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    scenery_core::own_uninstall_outbox::record(
+        &state,
+        &scenery_core::own_uninstall_outbox::Entry {
+            skill_id: "adam~notes".into(),
+            local_slug: "notes".into(),
+            installation_id: None,
+            local_edits: false,
+            registry_url: "http://x".into(),
+            attempts: 0,
+            next_try_at: 0,
+        },
+    )
+    .unwrap();
+    // Right after the settle, another connection takes an EXCLUSIVE lock and
+    // holds it for 200 ms while the diff reads.
+    let db = state.db_path.clone();
+    let locker: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+    let locker = std::sync::Arc::new(locker);
+    let slot = std::sync::Arc::clone(&locker);
+    AFTER_SETTLE.lock().unwrap().push((
+        root.clone(),
+        Box::new(move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let db = db.clone();
+            let h = std::thread::spawn(move || {
+                let c = Connection::open(&db).unwrap();
+                c.execute_batch("BEGIN EXCLUSIVE").unwrap();
+                tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                c.execute_batch("COMMIT").unwrap();
+            });
+            rx.recv().unwrap();
+            *slot.lock().unwrap() = Some(h);
+        }),
+    ));
+    let started = std::time::Instant::now();
+    let events =
+        build_derived_events_blocking(vec![record("adam~notes", None, Uuid::new_v4())], &state);
+    let took = started.elapsed();
+    AFTER_SETTLE.lock().unwrap().retain(|(r, _)| *r != root);
+    if let Some(h) = locker.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SyncEvent::Install { skill_id, .. } if skill_id == "adam~notes")),
+        "a skill the user uninstalled was installed again: {events:?}"
+    );
+    // It read the guards after the writer let go, not through an error
+    // (`is_pending_on` failing closed would hide a failed tombstone read).
+    assert!(
+        took >= std::time::Duration::from_millis(150),
+        "the diff did not wait for the writer ({took:?})"
+    );
 }

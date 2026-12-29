@@ -4903,9 +4903,11 @@ pub(crate) fn build_derived_events_blocking(
     installations: Vec<InstallationRecord>,
     state: &AppState,
 ) -> Vec<SyncEvent> {
-    // One connection for every lookup of the pass (several per record).
+    // One connection for every lookup of the pass (several per record). The
+    // uninstall guards read on it (`is_tombstoned_on`, `is_pending_on`), so
+    // it waits out another connection's commit as their own opens did.
     let reader = state.pass_reader();
-    let conn = match reader.conn() {
+    let conn = match reader.wait_for_writers() {
         Ok(c) => c,
         Err(e) => {
             warn!(error = %e, "reconciler: cannot open DB for snapshot diff");
@@ -4916,6 +4918,8 @@ pub(crate) fn build_derived_events_blocking(
     // Portal reinstalls of tools removed here drop their pending removals
     // before anything is derived (see `removal_settle`).
     super::removal_settle::skills(state, &installations);
+    #[cfg(test)]
+    pass_tests::after_settle(state);
 
     // Build a map of locally installed skills: skill_id → (version, deactivated).
     let local_state = load_local_skill_state(conn);

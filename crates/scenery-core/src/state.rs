@@ -264,15 +264,36 @@ impl AppState {
 /// its own read, so it sees whatever was committed before it, including a
 /// mapping written earlier in the same pass on this or any other
 /// connection. The connection is opened at the pass's first lookup (a pass
-/// that needs none opens nothing); a pass whose open failed answers every
-/// lookup as a failed per-call open did (the registry id itself, no
-/// mapping, no folders).
+/// that needs none opens nothing). It keeps the busy timeout every
+/// connection opens with (5 s), so a lookup that meets another connection's
+/// commit waits for it as a per-call open did; a pass that runs on a blocking
+/// thread sets it explicitly with [`PassReader::wait_for_writers`]. A pass
+/// whose open failed answers every lookup as a failed per-call open did (the
+/// registry id itself, no mapping, no folders); a lookup that still meets a
+/// lock after the timeout answers as that lookup's per-call form answers an
+/// error.
 pub struct PassReader {
     db_path: Utf8PathBuf,
     conn: std::cell::OnceCell<rusqlite::Result<Connection>>,
 }
 
 impl PassReader {
+    /// How long a lookup of a pass that runs on a blocking thread waits for
+    /// another connection's commit: the 5 s the per-call opens of the outbox
+    /// helpers set (`own_uninstall_outbox`, `device_uninstall_outbox`).
+    pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Set [`Self::WRITER_WAIT`] on the pass's connection (opening it), so an
+    /// uninstall guard read never answers from a lock it could have waited
+    /// out. Only for a pass on a blocking thread.
+    pub fn wait_for_writers(&self) -> std::result::Result<&Connection, &rusqlite::Error> {
+        let conn = self.conn()?;
+        // Setting a busy timeout cannot fail on an open connection; if it
+        // ever did, the 5 s every connection opens with stays.
+        let _ = conn.busy_timeout(Self::WRITER_WAIT);
+        Ok(conn)
+    }
+
     /// The pass's connection, or why it could not be opened.
     pub fn conn(&self) -> std::result::Result<&Connection, &rusqlite::Error> {
         self.conn
