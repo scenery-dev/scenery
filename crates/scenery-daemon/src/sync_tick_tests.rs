@@ -790,3 +790,101 @@ async fn network_failures_are_told_apart_from_auth_failures() {
         "audit upload failed (HTTP 401): unauthorized"
     )));
 }
+
+/// One steady-state tick (a snapshot with `n` revoked skills and the org
+/// policy, nothing to install): the `state.db` connections it opens.
+fn tick_opens(n: usize) -> usize {
+    let dir = tempfile::Builder::new()
+        .prefix("vh-daemon-sync-opens-")
+        .tempdir()
+        .unwrap();
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+    let _test_home = TestHome::new(&root);
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    state.set_sync_state("device_id", "opens-device").unwrap();
+    let mut server = Server::new();
+    let registry_url = server.url();
+    scenery_core::auth::save_tokens(&state, &registry_url, "tok", "ref").unwrap();
+    crate::test_support::pair_device(&state, &registry_url);
+    let revs: Vec<String> = (0..n)
+        .map(|i| {
+            format!(
+                r#"{{"artifact_type":"skill","artifact_key":"gone-{i}","signed":{}}}"#,
+                serde_json::to_string(&crate::test_support::sign_revocation(
+                    &registry_url,
+                    "skill",
+                    &format!("gone-{i}"),
+                    None,
+                    scenery_core::signed::STATUS_ACTIVE,
+                ))
+                .unwrap()
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"{{"installations":[],"mcp_installations":[],"plugin_installations":[],
+            "revocations":[{}],
+            "org_policy":{{"block_third_party_inference":false,"signed":{}}}}}"#,
+        revs.join(","),
+        crate::test_support::sign_org_policy(&registry_url, "audit", false)
+    );
+    let _snapshot = server
+        .mock("GET", "/api/sync/snapshot")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(body)
+        .expect_at_least(1)
+        .create();
+    let _approved = server
+        .mock("GET", "/api/runner/approved-servers")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"servers":[]}"#)
+        .create();
+    let _any = server
+        .mock("GET", mockito::Matcher::Any)
+        .with_status(404)
+        .create();
+    let registry = RegistryClient::new(&registry_url);
+    let audit_buf = SqliteAuditBuffer::new(Arc::new(RegistryClient::new(&registry_url)), &state);
+    let cache = empty_cache();
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tick = || {
+        run_sync_tick(
+            &registry,
+            &audit_buf,
+            &state.db_path,
+            &state.root_dir,
+            &cache,
+            None,
+            &flag,
+        )
+        .unwrap();
+    };
+    // The first tick pins the org and records the revocations; the second is
+    // the steady state measured.
+    tick();
+    let counter = crate::db_open_counter::OpenCounter::watch(root.as_std_path());
+    tick();
+    let opens = counter.count();
+    assert!(
+        scenery_core::revocation::is_revoked(&state, "skill", "gone-0", None).unwrap(),
+        "the revocations were applied"
+    );
+    opens
+}
+
+/// The tick's helpers share one connection (`db_pass`): what is left is that
+/// connection, the audit flush's own and the two helpers that keep their own
+/// transaction (the revocation merge, the signed-sequence write). It was 11
+/// before the shared connection.
+#[test]
+fn a_sync_tick_opens_state_db_a_fixed_number_of_times() {
+    let small = tick_opens(3);
+    let large = tick_opens(30);
+    assert_eq!(small, large, "opens grew with the revocation count");
+    assert!(
+        small <= 4,
+        "a steady-state tick opened state.db {small} times"
+    );
+}

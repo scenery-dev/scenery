@@ -87,7 +87,7 @@ pub struct RevocationEntry {
 /// for "whole artifact").
 pub fn list_all(state: &AppState) -> Result<Vec<RevocationEntry>> {
     let conn =
-        Connection::open(&state.db_path).context("failed to open state DB for revoke list")?;
+        crate::db_pass::open(&state.db_path).context("failed to open state DB for revoke list")?;
     let mut stmt = conn
         .prepare("SELECT artifact_type, artifact_key, version FROM artifact_revocations")
         .context("failed to prepare artifact_revocations list")?;
@@ -194,7 +194,7 @@ pub fn is_revoked(
     version: Option<&str>,
 ) -> Result<bool> {
     let conn =
-        Connection::open(&state.db_path).context("failed to open state DB for revoke check")?;
+        crate::db_pass::open(&state.db_path).context("failed to open state DB for revoke check")?;
     let hit: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM artifact_revocations \
@@ -220,7 +220,7 @@ pub fn is_any_version_revoked(
     artifact_key: &str,
 ) -> Result<bool> {
     let conn =
-        Connection::open(&state.db_path).context("failed to open state DB for revoke check")?;
+        crate::db_pass::open(&state.db_path).context("failed to open state DB for revoke check")?;
     let hit: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM artifact_revocations \

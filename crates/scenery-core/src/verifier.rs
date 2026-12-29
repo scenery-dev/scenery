@@ -42,7 +42,7 @@ pub fn device_org(state: &AppState) -> Option<String> {
 
 /// Highest accepted `seq` for `sub`.
 pub fn max_seq(state: &AppState, sub: &str) -> Result<Option<u64>> {
-    let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
+    let conn = crate::db_pass::open(&state.db_path).context("failed to open state DB")?;
     let v: Option<i64> = conn
         .query_row(
             "SELECT max_seq FROM signed_seq WHERE sub = ?1",
@@ -56,7 +56,7 @@ pub fn max_seq(state: &AppState, sub: &str) -> Result<Option<u64>> {
 
 /// Raise the high-water mark for `sub` to `seq` (never lowers it).
 pub fn record_seq(state: &AppState, sub: &str, seq: u64) -> Result<()> {
-    let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
+    let conn = crate::db_pass::open(&state.db_path).context("failed to open state DB")?;
     let seq = i64::try_from(seq).context("seq out of range")?;
     conn.execute(
         "INSERT INTO signed_seq (sub, max_seq) VALUES (?1, ?2)
@@ -227,7 +227,7 @@ impl VerifySession {
 }
 
 fn load_marks(state: &AppState) -> Result<std::collections::HashMap<String, u64>> {
-    let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
+    let conn = crate::db_pass::open(&state.db_path).context("failed to open state DB")?;
     let mut stmt = conn
         .prepare("SELECT sub, max_seq FROM signed_seq")
         .context("failed to read signed_seq")?;
@@ -247,7 +247,7 @@ fn load_marks(state: &AppState) -> Result<std::collections::HashMap<String, u64>
 /// Forget every accepted sequence mark (a re-pair against a different
 /// registry or org starts a new sequence space).
 pub fn reset_seq(state: &AppState) -> Result<()> {
-    let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
+    let conn = crate::db_pass::open(&state.db_path).context("failed to open state DB")?;
     conn.execute("DELETE FROM signed_seq", [])
         .context("failed to reset signed_seq")?;
     Ok(())

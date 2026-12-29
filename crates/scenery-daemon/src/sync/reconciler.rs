@@ -924,32 +924,40 @@ async fn dispatch_event(
             org_policy,
             org_id,
         } => {
-            // ── First verified snapshot pins the org (TOFU) ──────────────────
-            {
-                let mut stmts: Vec<(&str, &scenery_core::signed::Envelope)> = Vec::new();
-                if let Some(env) = org_policy.as_ref().and_then(|p| p.signed.as_ref()) {
-                    stmts.push((scenery_core::signed::TYP_ORG_POLICY, env));
-                }
-                for rec in mcp_installations.iter().flatten() {
-                    if let Some(env) = rec.signed.as_ref() {
-                        stmts.push((scenery_core::signed::TYP_MCP_SERVER, env));
+            // The trust and revocation checks below run synchronously, with
+            // no await between them: their `state.db` helpers share one
+            // connection (`db_pass`), dropped before the next await.
+            let revocation_plan = scenery_core::db_pass::in_pass(&state.db_path, || {
+                // ── First verified snapshot pins the org (TOFU) ──────────────────
+                {
+                    let mut stmts: Vec<(&str, &scenery_core::signed::Envelope)> = Vec::new();
+                    if let Some(env) = org_policy.as_ref().and_then(|p| p.signed.as_ref()) {
+                        stmts.push((scenery_core::signed::TYP_ORG_POLICY, env));
                     }
+                    for rec in mcp_installations.iter().flatten() {
+                        if let Some(env) = rec.signed.as_ref() {
+                            stmts.push((scenery_core::signed::TYP_MCP_SERVER, env));
+                        }
+                    }
+                    super::trust_apply::pin_org_from_snapshot(state, org_id.as_deref(), &stmts);
                 }
-                super::trust_apply::pin_org_from_snapshot(state, org_id.as_deref(), &stmts);
-            }
 
-            // ── Org-policy reconcile (Card 3) ─────────────────────────────────
-            //
-            // `None` means the backend omitted the `org_policy` key entirely
-            // (older backend) — leave persisted sync_state and any live
-            // atomic untouched. Apply unconditionally (not gated on anything
-            // below) so a daemon that reconnects after missing a live
-            // `managed_paths_policy_update`/`inference_policy_update` delta
-            // converges immediately from this snapshot instead of staying
-            // stale until the next live toggle or a restart.
-            if let Some(policy) = org_policy {
-                super::trust_apply::apply_org_policy_snapshot(state, &policy);
-            }
+                // ── Org-policy reconcile (Card 3) ─────────────────────────────────
+                //
+                // `None` means the backend omitted the `org_policy` key entirely
+                // (older backend) — leave persisted sync_state and any live
+                // atomic untouched. Apply unconditionally (not gated on anything
+                // below) so a daemon that reconnects after missing a live
+                // `managed_paths_policy_update`/`inference_policy_update` delta
+                // converges immediately from this snapshot instead of staying
+                // stale until the next live toggle or a restart.
+                if let Some(policy) = org_policy {
+                    super::trust_apply::apply_org_policy_snapshot(state, &policy);
+                }
+                revocations
+                    .as_deref()
+                    .map(|revs| super::trust_apply::plan_revocations(state, revs))
+            });
 
             // ── Revocation list reconcile (broadcast model) ──────────────────
             //
@@ -965,11 +973,11 @@ async fn dispatch_event(
             // reconciliation below, so a revoked artifact can never be
             // (re)installed by the same snapshot that is supposed to be
             // removing it.
-            if let Some(ref revs) = revocations {
+            if let Some(plan) = revocation_plan {
                 let state_for_replace = Arc::clone(state);
                 // Fail-safe: entries are revoked unless they carry a verified
-                // `cleared` statement; a dropped entry is NOT a clear.
-                let plan = super::trust_apply::plan_revocations(state, revs);
+                // `cleared` statement; a dropped entry is NOT a clear (the
+                // plan was made above, after the org policy, as before).
                 let entries: Vec<RevocationEntry> = plan.active.clone();
                 let cleared = plan.cleared.clone();
                 // Decide what still needs teardown BEFORE the cache is

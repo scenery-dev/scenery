@@ -194,7 +194,7 @@ impl AppState {
     /// `check_skill_status`. Returns an empty vec if no skills are installed.
     /// Write the current Unix timestamp to the `meta` table as `last_sync_at`.
     pub fn record_sync_time(&self) -> Result<()> {
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -208,7 +208,7 @@ impl AppState {
     }
 
     pub fn list_installed_skill_ids(&self) -> Result<Vec<String>> {
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         let mut stmt = conn
             .prepare("SELECT skill_id FROM installed_skills")
             .context("failed to prepare skill id query")?;
@@ -226,7 +226,7 @@ impl AppState {
     /// active skill whose canonical `~/.agents/skills/<slug>/` directory has
     /// gone missing, which also re-points its `~/.claude/skills/<slug>` link.
     pub fn list_active_installed_skills(&self) -> Result<Vec<(String, String, String)>> {
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         let mut stmt = conn
             .prepare(
                 "SELECT skill_id, install_root, active_version \
@@ -450,14 +450,14 @@ impl AppState {
     /// private skill already held the folder name, so this user's adopted
     /// copy was registered under its own name.
     pub fn record_skill_local_name(&self, registry_id: &str, local_slug: &str) -> Result<()> {
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         record_skill_local_name_on(&conn, registry_id, local_slug)
     }
 
     /// The local folder name for a registry skill name: the recorded mapping
     /// if there is one, otherwise the registry name itself.
     pub fn skill_local_name(&self, registry_id: &str) -> String {
-        match Connection::open(&self.db_path) {
+        match crate::db_pass::open(&self.db_path) {
             Ok(conn) => skill_local_name_on(&conn, registry_id),
             Err(_) => registry_id.to_string(),
         }
@@ -485,7 +485,7 @@ impl AppState {
         &self,
         installation_id: &str,
     ) -> Vec<(String, String)> {
-        match Connection::open(&self.db_path) {
+        match crate::db_pass::open(&self.db_path) {
             Ok(conn) => installed_folders_for_installation_on(&conn, installation_id),
             Err(_) => Vec::new(),
         }
@@ -496,7 +496,7 @@ impl AppState {
     /// private skill `<owner>~<slug>` lives in folder `<slug>`). `None` when
     /// the folder name is the registry name.
     pub fn registry_name_for_local(&self, local_slug: &str) -> Option<String> {
-        Connection::open(&self.db_path)
+        crate::db_pass::open(&self.db_path)
             .ok()
             .and_then(|conn| registry_name_for_local_on(&conn, local_slug))
     }
@@ -525,7 +525,7 @@ impl AppState {
     /// Read a value from the generic `meta` key/value table.
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
             row.get::<_, String>(0)
         })
@@ -535,7 +535,7 @@ impl AppState {
 
     /// Upsert a value into the generic `meta` key/value table.
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
             rusqlite::params![key, value],
@@ -546,7 +546,7 @@ impl AppState {
 
     pub fn get_sync_state(&self, key: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         let result = conn
             .query_row(
                 "SELECT value FROM sync_state WHERE key = ?1",
@@ -560,7 +560,7 @@ impl AppState {
 
     /// Write a key/value pair to the `sync_state` table (upsert).
     pub fn set_sync_state(&self, key: &str, value: &str) -> Result<()> {
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         conn.execute(
             "INSERT INTO sync_state (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -573,7 +573,7 @@ impl AppState {
     /// Remove a key from the `sync_state` table. No-op (not an error) if
     /// the key doesn't exist.
     pub fn delete_sync_state(&self, key: &str) -> Result<()> {
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         conn.execute("DELETE FROM sync_state WHERE key = ?1", [key])
             .context("failed to delete sync_state key")?;
         Ok(())
@@ -799,7 +799,7 @@ impl AppState {
     /// client sees the same tool both natively (under its own server name)
     /// and nested under the `scenery` aggregator.
     pub fn list_managed_mcp_slugs(&self) -> Result<Vec<String>> {
-        let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
+        let conn = crate::db_pass::open(&self.db_path).context("failed to open state DB")?;
         let mut stmt = conn
             .prepare("SELECT slug FROM managed_path_markers WHERE kind = 'mcp'")
             .context("failed to prepare managed mcp slug query")?;
@@ -837,7 +837,7 @@ impl AppState {
     /// On conflict (same `mcp_server_id`) the row is fully replaced so that a
     /// re-install with a new `installation_id` or updated config is idempotent.
     pub fn upsert_mcp_install(&self, row: &McpInstallRow) -> Result<()> {
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for mcp_installations upsert")?;
         conn.execute(
             "INSERT INTO mcp_installations \
@@ -883,7 +883,7 @@ impl AppState {
         signed_envelope: Option<&str>,
     ) -> Result<()> {
         self.upsert_mcp_install(row)?;
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for mcp approval update")?;
         conn.execute(
             "UPDATE mcp_installations SET approval_hash = ?2, approval_state = ?3, \
@@ -906,7 +906,7 @@ impl AppState {
         approval_hash: Option<&str>,
         approval_state: Option<&str>,
     ) -> Result<()> {
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for mcp approval update")?;
         conn.execute(
             "UPDATE mcp_installations SET approval_hash = ?2, approval_state = ?3 \
@@ -923,7 +923,7 @@ impl AppState {
         &self,
     ) -> Result<std::collections::HashMap<String, (Option<String>, Option<String>, Option<String>)>>
     {
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for mcp approval rows")?;
         let mut stmt = conn
             .prepare(
@@ -945,7 +945,7 @@ impl AppState {
     ///
     /// No-ops if the row does not exist.
     pub fn delete_mcp_install(&self, mcp_server_id: &str) -> Result<()> {
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for mcp_installations delete")?;
         conn.execute(
             "DELETE FROM mcp_installations WHERE mcp_server_id = ?1",
@@ -957,7 +957,7 @@ impl AppState {
 
     /// Return all rows in `mcp_installations`.
     pub fn list_mcp_installs(&self) -> Result<Vec<McpInstallRow>> {
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for mcp_installations list")?;
         let mut stmt = conn
             .prepare(
@@ -1028,7 +1028,7 @@ impl AppState {
     /// redelivery of `discovery_adopted`, or a retried adopt). The most
     /// recently reported `source_path` wins.
     pub fn record_pending_adopt_takeover(&self, slug: &str, source_path: &str) -> Result<()> {
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for pending-takeover upsert")?;
         conn.execute(
             "INSERT INTO adopt_pending_takeovers (slug, source_path) VALUES (?1, ?2) \
@@ -1049,7 +1049,7 @@ impl AppState {
     /// adopted from local discovery, or its takeover already completed.
     pub fn pending_adopt_takeover_source(&self, slug: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for pending-takeover lookup")?;
         let result = conn
             .query_row(
@@ -1073,7 +1073,7 @@ impl AppState {
         skill_id: &str,
         skill_uuid: &str,
     ) -> Result<()> {
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for pending-takeover upsert")?;
         conn.execute(
             "INSERT INTO adopt_pending_takeovers \
@@ -1098,7 +1098,7 @@ impl AppState {
     /// takeover came from the legacy adopt flow (no `origin`).
     pub fn pending_takeover_provenance(&self, slug: &str) -> Result<Option<PendingProvenance>> {
         use rusqlite::OptionalExtension;
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for pending-takeover lookup")?;
         let row = conn
             .query_row(
@@ -1121,7 +1121,7 @@ impl AppState {
     /// Clear the pending-takeover record for `slug`, e.g. after its
     /// `source_path` has been removed. No-ops if no row exists.
     pub fn clear_pending_adopt_takeover(&self, slug: &str) -> Result<()> {
-        let conn = Connection::open(&self.db_path)
+        let conn = crate::db_pass::open(&self.db_path)
             .context("failed to open state DB for pending-takeover clear")?;
         conn.execute(
             "DELETE FROM adopt_pending_takeovers WHERE slug = ?1",

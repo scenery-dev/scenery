@@ -30,6 +30,7 @@ pub mod binary_path;
 pub mod bounded_read;
 pub mod crash;
 mod crash_redact;
+pub mod db_pass;
 pub mod device_uninstall_outbox;
 pub mod exec_bit;
 pub mod fs_retry;

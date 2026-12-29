@@ -3002,6 +3002,30 @@ pub fn run_sync_tick(
     snapshot_tx: Option<&mpsc::Sender<SyncEvent>>,
     block_third_party: &Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<bool> {
+    // The tick is synchronous on one blocking thread: its `state.db` helpers
+    // that take part share one connection for its length (`db_pass`).
+    scenery_core::db_pass::in_pass(db_path, || {
+        run_sync_tick_pass(
+            registry,
+            audit,
+            db_path,
+            root_dir,
+            update_cache,
+            snapshot_tx,
+            block_third_party,
+        )
+    })
+}
+
+fn run_sync_tick_pass(
+    registry: &RegistryClient,
+    audit: &SqliteAuditBuffer,
+    db_path: &camino::Utf8PathBuf,
+    root_dir: &camino::Utf8PathBuf,
+    update_cache: &UpdateCheckCache,
+    snapshot_tx: Option<&mpsc::Sender<SyncEvent>>,
+    block_third_party: &Arc<std::sync::atomic::AtomicBool>,
+) -> Result<bool> {
     use scenery_core::policy::MockPolicyClient;
 
     let mut changed = false;

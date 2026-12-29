@@ -1779,7 +1779,7 @@ pub fn observed_sign_in_outcomes() -> Vec<(String, String)> {
 }
 
 fn load_tokens_inner(state: &AppState, registry_url: &str) -> Result<Option<StoredTokens>> {
-    let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
+    let conn = crate::db_pass::open(&state.db_path).context("failed to open state DB")?;
     let row_query = |with_saved_at: bool| {
         let sql = format!(
             "SELECT access_token, refresh_token,
