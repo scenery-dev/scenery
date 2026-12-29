@@ -255,6 +255,128 @@ impl AppState {
     }
 }
 
+/// The lookups of one pass (a snapshot diff, an update check, a ratings
+/// flush) on ONE connection to `state.db`, instead of a connection per lookup
+/// (each open re-reads the file and re-parses the schema, which is most of an
+/// idle sync cycle on Windows).
+///
+/// Never kept across passes, and never inside a transaction: every lookup is
+/// its own read, so it sees whatever was committed before it, including a
+/// mapping written earlier in the same pass on this or any other
+/// connection. The connection is opened at the pass's first lookup (a pass
+/// that needs none opens nothing); a pass whose open failed answers every
+/// lookup as a failed per-call open did (the registry id itself, no
+/// mapping, no folders).
+pub struct PassReader {
+    db_path: Utf8PathBuf,
+    conn: std::cell::OnceCell<rusqlite::Result<Connection>>,
+}
+
+impl PassReader {
+    /// The pass's connection, or why it could not be opened.
+    pub fn conn(&self) -> std::result::Result<&Connection, &rusqlite::Error> {
+        self.conn
+            .get_or_init(|| Connection::open(&self.db_path))
+            .as_ref()
+    }
+
+    /// [`AppState::skill_local_name`] on this pass's connection.
+    pub fn skill_local_name(&self, registry_id: &str) -> String {
+        match self.conn() {
+            Ok(conn) => skill_local_name_on(conn, registry_id),
+            Err(_) => registry_id.to_string(),
+        }
+    }
+
+    /// [`AppState::registry_name_for_local`] on this pass's connection.
+    pub fn registry_name_for_local(&self, local_slug: &str) -> Option<String> {
+        self.conn()
+            .ok()
+            .and_then(|conn| registry_name_for_local_on(conn, local_slug))
+    }
+
+    /// [`AppState::installed_folders_for_installation`] on this pass's
+    /// connection.
+    pub fn installed_folders_for_installation(
+        &self,
+        installation_id: &str,
+    ) -> Vec<(String, String)> {
+        match self.conn() {
+            Ok(conn) => installed_folders_for_installation_on(conn, installation_id),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// [`AppState::record_skill_local_name`] on this pass's connection, so
+    /// the pass's later lookups see it at once.
+    pub fn record_skill_local_name(&self, registry_id: &str, local_slug: &str) -> Result<()> {
+        match self.conn() {
+            Ok(conn) => record_skill_local_name_on(conn, registry_id, local_slug),
+            Err(e) => Err(anyhow::anyhow!("failed to open state DB: {e}")),
+        }
+    }
+}
+
+fn record_skill_local_name_on(
+    conn: &Connection,
+    registry_id: &str,
+    local_slug: &str,
+) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO skill_local_names (registry_id, local_slug) VALUES (?1, ?2) \
+         ON CONFLICT(registry_id) DO UPDATE SET local_slug = excluded.local_slug",
+    )
+    .and_then(|mut st| st.execute(rusqlite::params![registry_id, local_slug]))
+    .context("failed to record skill local name")?;
+    Ok(())
+}
+
+fn skill_local_name_on(conn: &Connection, registry_id: &str) -> String {
+    use rusqlite::OptionalExtension;
+    conn.prepare_cached("SELECT local_slug FROM skill_local_names WHERE registry_id = ?1")
+        .and_then(|mut st| {
+            st.query_row([registry_id], |row| row.get::<_, String>(0))
+                .optional()
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| registry_id.to_string())
+}
+
+/// [`AppState::registry_name_for_local`] on `conn`.
+pub fn registry_name_for_local_on(conn: &Connection, local_slug: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    conn.prepare_cached(
+        "SELECT registry_id FROM skill_local_names WHERE local_slug = ?1 \
+         ORDER BY registry_id LIMIT 1",
+    )
+    .and_then(|mut st| {
+        st.query_row([local_slug], |row| row.get::<_, String>(0))
+            .optional()
+    })
+    .ok()
+    .flatten()
+    .filter(|r| r != local_slug)
+}
+
+fn installed_folders_for_installation_on(
+    conn: &Connection,
+    installation_id: &str,
+) -> Vec<(String, String)> {
+    let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT skill_id, install_root FROM installed_skills WHERE installation_id = ?1 ORDER BY skill_id",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([installation_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    });
+    match rows {
+        Ok(rows) => rows.flatten().collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// The daemon's endpoint for a data dir `root` (the `.../Scenery` folder):
 /// [`scenery_ipc::Endpoint::in_data_dir`], the one derivation. Unix: the
 /// socket path. Windows: the pipe name (the default data dir gives
@@ -294,32 +416,25 @@ impl AppState {
     /// copy was registered under its own name.
     pub fn record_skill_local_name(&self, registry_id: &str, local_slug: &str) -> Result<()> {
         let conn = Connection::open(&self.db_path).context("failed to open state DB")?;
-        conn.execute(
-            "INSERT INTO skill_local_names (registry_id, local_slug) VALUES (?1, ?2) \
-             ON CONFLICT(registry_id) DO UPDATE SET local_slug = excluded.local_slug",
-            rusqlite::params![registry_id, local_slug],
-        )
-        .context("failed to record skill local name")?;
-        Ok(())
+        record_skill_local_name_on(&conn, registry_id, local_slug)
     }
 
     /// The local folder name for a registry skill name: the recorded mapping
     /// if there is one, otherwise the registry name itself.
     pub fn skill_local_name(&self, registry_id: &str) -> String {
-        use rusqlite::OptionalExtension;
-        Connection::open(&self.db_path)
-            .ok()
-            .and_then(|conn| {
-                conn.query_row(
-                    "SELECT local_slug FROM skill_local_names WHERE registry_id = ?1",
-                    [registry_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-            })
-            .unwrap_or_else(|| registry_id.to_string())
+        match Connection::open(&self.db_path) {
+            Ok(conn) => skill_local_name_on(&conn, registry_id),
+            Err(_) => registry_id.to_string(),
+        }
+    }
+
+    /// One connection for the lookups of a whole pass (a snapshot diff, an
+    /// update check): see [`PassReader`].
+    pub fn pass_reader(&self) -> PassReader {
+        PassReader {
+            db_path: self.db_path.clone(),
+            conn: std::cell::OnceCell::new(),
+        }
     }
 
     /// The local folder a computer's install row sits under, found by the
@@ -335,19 +450,8 @@ impl AppState {
         &self,
         installation_id: &str,
     ) -> Vec<(String, String)> {
-        let Ok(conn) = Connection::open(&self.db_path) else {
-            return Vec::new();
-        };
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT skill_id, install_root FROM installed_skills WHERE installation_id = ?1 ORDER BY skill_id",
-        ) else {
-            return Vec::new();
-        };
-        let rows = stmt.query_map([installation_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        });
-        match rows {
-            Ok(rows) => rows.flatten().collect(),
+        match Connection::open(&self.db_path) {
+            Ok(conn) => installed_folders_for_installation_on(&conn, installation_id),
             Err(_) => Vec::new(),
         }
     }
@@ -357,21 +461,9 @@ impl AppState {
     /// private skill `<owner>~<slug>` lives in folder `<slug>`). `None` when
     /// the folder name is the registry name.
     pub fn registry_name_for_local(&self, local_slug: &str) -> Option<String> {
-        use rusqlite::OptionalExtension;
         Connection::open(&self.db_path)
             .ok()
-            .and_then(|conn| {
-                conn.query_row(
-                    "SELECT registry_id FROM skill_local_names WHERE local_slug = ?1 \
-                     ORDER BY registry_id LIMIT 1",
-                    [local_slug],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-            })
-            .filter(|r| r != local_slug)
+            .and_then(|conn| registry_name_for_local_on(&conn, local_slug))
     }
 
     /// The last `policy` object a discovery upload returned

@@ -3276,14 +3276,15 @@ fn populate_update_check_cache(
         }
     };
     drop(stmt);
-    drop(conn);
+    // `conn` stays open for the loop's lookups (one connection for the
+    // pass); it holds no lock between them.
 
     let now = std::time::Instant::now();
 
     for (skill_id, active_version) in rows {
         // Skills kept under a different registry id are not asked about by
         // folder name (that would query the catalog's skill of the same name).
-        if state.registry_name_for_local(&skill_id).is_some() {
+        if scenery_core::state::registry_name_for_local_on(&conn, &skill_id).is_some() {
             continue;
         }
         let installed = match Version::parse(&active_version) {
@@ -3334,7 +3335,8 @@ fn flush_ratings_and_scan(
                         .iter()
                         .cloned()
                         .map(|mut r| {
-                            r.skill_id = scenery_core::updater::registry_id_of(state, &r.skill_id);
+                            r.skill_id =
+                                scenery_core::updater::registry_id_of_on(&conn, &r.skill_id);
                             r
                         })
                         .collect();
@@ -3359,7 +3361,7 @@ fn flush_ratings_and_scan(
             match get_execution_stats(&conn) {
                 Ok(mut stats) if !stats.is_empty() => {
                     for s in &mut stats {
-                        s.skill_id = scenery_core::updater::registry_id_of(state, &s.skill_id);
+                        s.skill_id = scenery_core::updater::registry_id_of_on(&conn, &s.skill_id);
                     }
                     match registry.upload_execution_stats(&stats) {
                         Ok(()) => info!(count = stats.len(), "sync: execution stats flushed"),
@@ -3855,6 +3857,9 @@ pub(crate) mod test_support;
 #[cfg(test)]
 #[path = "refresh_loop_tests.rs"]
 mod refresh_loop_tests;
+
+#[cfg(test)]
+mod db_open_counter;
 
 #[cfg(test)]
 #[path = "sync_tick_tests.rs"]

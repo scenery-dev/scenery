@@ -692,6 +692,8 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
     let classify_ctx = ClassifyContext::from_env().for_scan();
     // Canonical folders already scanned, for the link dedupe below.
     let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    // Each listed folder is resolved once for this scan's classification.
+    let canon = scenery_core::path_key::PassCanonical::new();
     for root in roots {
         if !root.exists() {
             debug!(root = %root.display(), "discoveries: root does not exist — skipping");
@@ -708,15 +710,15 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
                     // folder: not a second item.
                     if link_root
                         && fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
-                        && scenery_core::path_key::canonical(path).is_ok_and(|c| seen.contains(&c))
+                        && canon.canonical(path).is_some_and(|c| seen.contains(&c))
                     {
                         debug!(slug = %item.slug, "discoveries: link to a folder already scanned — skipping");
                         continue;
                     }
-                    if let Ok(c) = scenery_core::path_key::canonical(path) {
+                    if let Some(c) = canon.canonical(path) {
                         seen.insert(c);
                     }
-                    if is_free_mode_path(&free_mode, path) {
+                    if is_free_mode_path(&free_mode, &canon, path) {
                         debug!(slug = %item.slug, "discoveries: free-mode skill — skipping");
                         continue;
                     }
@@ -962,10 +964,16 @@ fn free_mode_skill_paths(conn: &Connection) -> std::collections::HashSet<PathBuf
 }
 
 /// Is `path` (or what it resolves to) one of [`free_mode_skill_paths`]?
-fn is_free_mode_path(free_mode: &std::collections::HashSet<PathBuf>, path: &Path) -> bool {
+fn is_free_mode_path(
+    free_mode: &std::collections::HashSet<PathBuf>,
+    canon: &scenery_core::path_key::PassCanonical,
+    path: &Path,
+) -> bool {
     !free_mode.is_empty()
         && (free_mode.contains(path)
-            || scenery_core::path_key::canonical(path).is_ok_and(|c| free_mode.contains(&c)))
+            || canon
+                .canonical(path)
+                .is_some_and(|c| free_mode.contains(&c)))
 }
 
 /// The skill marker rows, indexed once per scan. A DB error yields an empty

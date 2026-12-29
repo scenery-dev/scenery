@@ -44,7 +44,7 @@ use scenery_core::{
     auth::load_all_tokens,
     registry::RegistryClient,
     revocation::{self, RevocationEntry},
-    state::{AppState, McpInstallRow},
+    state::{AppState, McpInstallRow, PassReader},
 };
 use scenery_mcp::aggregator::BackendRegistry;
 
@@ -315,7 +315,10 @@ async fn run_loop(
 /// ([`revoke_target_folder`]) and the install gates check the registry id
 /// ([`registry_key_for`]).
 pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEvent {
-    let local = |name: &str| state.skill_local_name(name);
+    // Every lookup of this pass (one per snapshot record, several per record)
+    // reads through one connection, and sees the mappings the pass records.
+    let names = state.pass_reader();
+    let local = |name: &str| names.skill_local_name(name);
     // The folder this installation sits under when the event names the tool
     // by another id than the one it was installed under.
     let local_for_install = |name: &str, installation_id: Uuid| {
@@ -323,7 +326,7 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
         if mapped != name {
             return mapped;
         }
-        match install_folders(state, installation_id, &mapped).as_slice() {
+        match install_folders(state, &names, installation_id, &mapped).as_slice() {
             [only] => only.clone(),
             // none, or several (the caller fans out): the id as mapped
             _ => mapped,
@@ -336,12 +339,13 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
             version,
             source,
         } => {
-            let skill_id = match settle_private_local_name(state, &skill_id, installation_id, &[]) {
-                PrivateName::Settled(folder) => folder,
-                // Left as sent: the install then refuses the bundle, whose
-                // name is not the id (`install_from_registry_blocking`).
-                PrivateName::Taken | PrivateName::NotApplicable => local(&skill_id),
-            };
+            let skill_id =
+                match settle_private_local_name(state, &names, &skill_id, installation_id, &[]) {
+                    PrivateName::Settled(folder) => folder,
+                    // Left as sent: the install then refuses the bundle, whose
+                    // name is not the id (`install_from_registry_blocking`).
+                    PrivateName::Taken | PrivateName::NotApplicable => local(&skill_id),
+                };
             SyncEvent::Install {
                 installation_id,
                 skill_id,
@@ -377,7 +381,7 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
             // are dropped BEFORE any mapping is recorded or derived
             // install/purge events are built.
             installations.retain(|r| {
-                let held = folder_held_by_other_registry_id(state, &r.skill_id);
+                let held = folder_held_by_other_registry_id_in(&names, &r.skill_id);
                 if held {
                     warn!(skill_id = %r.skill_id, "reconciler: snapshot record ignored — folder held by a different registry skill");
                 }
@@ -401,7 +405,13 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
                     .map(String::as_str)
                     .filter(|p| *p != r.skill_id)
                     .collect();
-                match settle_private_local_name(state, &r.skill_id, r.installation_id, &others) {
+                match settle_private_local_name(
+                    state,
+                    &names,
+                    &r.skill_id,
+                    r.installation_id,
+                    &others,
+                ) {
                     PrivateName::Taken => {
                         warn!(skill_id = %r.skill_id, "reconciler: snapshot record ignored, its folder name is held by a different skill");
                         false
@@ -415,7 +425,7 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
                     .as_deref()
                     .filter(|f| *f != record.skill_id)
                 {
-                    if let Err(e) = state.record_skill_local_name(&record.skill_id, folder) {
+                    if let Err(e) = names.record_skill_local_name(&record.skill_id, folder) {
                         warn!(skill_id = %record.skill_id, error = %e, "reconciler: failed to record skill local name");
                     }
                 }
@@ -438,7 +448,12 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
 /// auto-managed private skill `<owner>~<key>`), while `key` itself has no
 /// mapping, i.e. `key` names some OTHER registry skill?
 fn folder_held_by_other_registry_id(state: &AppState, key: &str) -> bool {
-    state.skill_local_name(key) == key && state.registry_name_for_local(key).is_some()
+    folder_held_by_other_registry_id_in(&state.pass_reader(), key)
+}
+
+/// [`folder_held_by_other_registry_id`] on a pass's connection.
+fn folder_held_by_other_registry_id_in(names: &PassReader, key: &str) -> bool {
+    names.skill_local_name(key) == key && names.registry_name_for_local(key).is_some()
 }
 
 /// What [`settle_private_local_name`] decided for one registry id.
@@ -464,6 +479,7 @@ enum PrivateName {
 /// snapshot (`peers`) already uses is `Taken`: never overwritten.
 fn settle_private_local_name(
     state: &AppState,
+    names: &PassReader,
     registry_id: &str,
     installation_id: Uuid,
     peers: &[&str],
@@ -474,32 +490,35 @@ fn settle_private_local_name(
     };
     if name.contains('~')
         || scenery_core::safe_path::validate_component("skill_id", name).is_err()
-        || state.skill_local_name(registry_id) != registry_id
-        || !install_folders(state, installation_id, registry_id).is_empty()
+        || names.skill_local_name(registry_id) != registry_id
+        || !install_folders(state, names, installation_id, registry_id).is_empty()
     {
         return PrivateName::NotApplicable;
     }
     if peers.iter().any(|p| p.eq_ignore_ascii_case(name)) {
         return PrivateName::Taken;
     }
-    let taken = rusqlite::Connection::open(&state.db_path).and_then(|conn| {
-        let installed = conn
-            .query_row(
-                "SELECT 1 FROM installed_skills WHERE skill_id = ?1 COLLATE NOCASE LIMIT 1",
-                [name],
-                |_| Ok(()),
-            )
-            .optional()?;
-        let mapped = conn
-            .query_row(
-                "SELECT 1 FROM skill_local_names \
+    let taken = names
+        .conn()
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .and_then(|conn| {
+            let installed = conn
+                .query_row(
+                    "SELECT 1 FROM installed_skills WHERE skill_id = ?1 COLLATE NOCASE LIMIT 1",
+                    [name],
+                    |_| Ok(()),
+                )
+                .optional()?;
+            let mapped = conn
+                .query_row(
+                    "SELECT 1 FROM skill_local_names \
                  WHERE local_slug = ?1 COLLATE NOCASE AND registry_id != ?2 LIMIT 1",
-                [name, registry_id],
-                |_| Ok(()),
-            )
-            .optional()?;
-        Ok(installed.is_some() || mapped.is_some())
-    });
+                    [name, registry_id],
+                    |_| Ok(()),
+                )
+                .optional()?;
+            Ok::<_, anyhow::Error>(installed.is_some() || mapped.is_some())
+        });
     match taken {
         Ok(false) => {}
         Ok(true) => return PrivateName::Taken,
@@ -508,7 +527,7 @@ fn settle_private_local_name(
             return PrivateName::Taken;
         }
     }
-    if let Err(e) = state.record_skill_local_name(registry_id, name) {
+    if let Err(e) = names.record_skill_local_name(registry_id, name) {
         warn!(skill_id = %registry_id, error = %e, "reconciler: failed to record skill local name");
         return PrivateName::Taken;
     }
@@ -4569,11 +4588,12 @@ fn teardown_after_deactivate(
 /// The folder an install is made in: the one this installation already sits
 /// under, else the one the id maps to, else the id itself.
 fn installed_folder_for(state: &AppState, installation_id: Uuid, skill_id: &str) -> String {
-    let mapped = state.skill_local_name(skill_id);
+    let names = state.pass_reader();
+    let mapped = names.skill_local_name(skill_id);
     if mapped != skill_id {
         return mapped;
     }
-    match install_folders(state, installation_id, &mapped).as_slice() {
+    match install_folders(state, &names, installation_id, &mapped).as_slice() {
         [only] => only.clone(),
         _ => mapped,
     }
@@ -4585,9 +4605,14 @@ fn installed_folder_for(state: &AppState, installation_id: Uuid, skill_id: &str)
 /// the record whose folder is the one the event names wins, else every match
 /// is returned (and logged): an uninstall or purge acts on all of them rather
 /// than on none. No match: empty.
-fn install_folders(state: &AppState, installation_id: Uuid, named: &str) -> Vec<String> {
+fn install_folders(
+    state: &AppState,
+    names: &PassReader,
+    installation_id: Uuid,
+    named: &str,
+) -> Vec<String> {
     let skills_root = state.root_dir.join("skills");
-    let mut folders: Vec<String> = state
+    let mut folders: Vec<String> = names
         .installed_folders_for_installation(&installation_id.to_string())
         .into_iter()
         .filter(|(folder, root)| {
@@ -4615,11 +4640,12 @@ fn install_folders(state: &AppState, installation_id: Uuid, named: &str) -> Vec<
 
 /// Folders an uninstall or purge event acts on (see [`install_folders`]).
 fn removal_targets(state: &AppState, installation_id: Uuid, skill_id: &str) -> Vec<String> {
-    let mapped = state.skill_local_name(skill_id);
+    let names = state.pass_reader();
+    let mapped = names.skill_local_name(skill_id);
     if mapped != skill_id {
         return vec![mapped];
     }
-    let found = install_folders(state, installation_id, &mapped);
+    let found = install_folders(state, &names, installation_id, &mapped);
     if found.is_empty() {
         vec![mapped]
     } else {
@@ -4877,7 +4903,9 @@ pub(crate) fn build_derived_events_blocking(
     installations: Vec<InstallationRecord>,
     state: &AppState,
 ) -> Vec<SyncEvent> {
-    let conn = match rusqlite::Connection::open(&state.db_path) {
+    // One connection for every lookup of the pass (several per record).
+    let reader = state.pass_reader();
+    let conn = match reader.conn() {
         Ok(c) => c,
         Err(e) => {
             warn!(error = %e, "reconciler: cannot open DB for snapshot diff");
@@ -4890,7 +4918,7 @@ pub(crate) fn build_derived_events_blocking(
     super::removal_settle::skills(state, &installations);
 
     // Build a map of locally installed skills: skill_id → (version, deactivated).
-    let local_state = load_local_skill_state(&conn);
+    let local_state = load_local_skill_state(conn);
 
     let mut events = Vec::new();
 
@@ -4898,7 +4926,7 @@ pub(crate) fn build_derived_events_blocking(
         // Phase 9a: remember who owns each skill (own | catalog), which decides
         // what a local edit becomes.
         crate::managed_paths::local_edits::note_snapshot(
-            &conn,
+            conn,
             &record.skill_id,
             record.authorship.as_deref(),
             record.branch_state.as_deref(),
@@ -4948,7 +4976,7 @@ pub(crate) fn build_derived_events_blocking(
                 // explicit order does (`restore_edit` on this row, read in the SSE
                 // handler, which sets the per-tree flag the install checks).
                 if record.branch_state.as_deref() == Some("none")
-                    && crate::managed_paths::local_edits::load(&conn, &record.skill_id)
+                    && crate::managed_paths::local_edits::load(conn, &record.skill_id)
                         .is_some_and(|l| l.branch_state == "branch")
                     && !crate::managed_paths::local_edits::branch_cleared_for_current(
                         state,
@@ -4966,7 +4994,7 @@ pub(crate) fn build_derived_events_blocking(
                 // discarding the branch (9b), or by the backend resetting the
                 // branch (a rollback), which the snapshot reports.
                 let on_branch = record.branch_state.as_deref() == Some("branch")
-                    && crate::managed_paths::local_edits::load(&conn, &record.skill_id)
+                    && crate::managed_paths::local_edits::load(conn, &record.skill_id)
                         .is_some_and(|l| l.branch_state == "branch")
                     && local_state
                         .get(&record.skill_id)
@@ -4977,8 +5005,8 @@ pub(crate) fn build_derived_events_blocking(
                 // scan uploads them first, and the next snapshot converges.
                 let unsynced_edits = !on_branch
                     && record.state != "deactivated"
-                    && crate::managed_paths::skill_merge::has_unsynced_branch_edits(
-                        state,
+                    && crate::managed_paths::skill_merge::has_unsynced_branch_edits_on(
+                        conn,
                         &record.skill_id,
                     );
                 if unsynced_edits {
@@ -5007,13 +5035,13 @@ pub(crate) fn build_derived_events_blocking(
                 // the snapshot's installation_id, converging the row.
                 // A skill the user uninstalled whose backend archive is not
                 // confirmed yet must not come back from a stale snapshot row.
-                if scenery_core::own_uninstall_outbox::is_tombstoned(state, &record.skill_id) {
+                if scenery_core::own_uninstall_outbox::is_tombstoned_on(conn, &record.skill_id) {
                     debug!(
                         skill_id = %record.skill_id,
                         "reconciler: snapshot install skipped — uninstalled by the user, archive pending"
                     );
-                } else if scenery_core::device_uninstall_outbox::is_pending(
-                    state,
+                } else if scenery_core::device_uninstall_outbox::is_pending_on(
+                    conn,
                     scenery_core::device_uninstall_outbox::Kind::Skill,
                     &record.skill_id,
                     &record.installation_id.to_string(),
@@ -5881,6 +5909,10 @@ pub(crate) async fn handle_deactivate_mcp_for_test(
 #[cfg(test)]
 #[path = "reconciler_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reconciler_pass_tests.rs"]
+mod pass_tests;
 
 #[cfg(test)]
 #[path = "reconciler_held_tests.rs"]

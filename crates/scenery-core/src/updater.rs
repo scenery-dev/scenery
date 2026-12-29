@@ -280,6 +280,11 @@ pub fn registry_id_of(state: &AppState, folder: &str) -> String {
         .unwrap_or_else(|| folder.to_string())
 }
 
+/// [`registry_id_of`] on a connection the caller already holds (one per pass).
+pub fn registry_id_of_on(conn: &Connection, folder: &str) -> String {
+    crate::state::registry_name_for_local_on(conn, folder).unwrap_or_else(|| folder.to_string())
+}
+
 /// Private (owner-namespaced) registry ids contain `~`. Neither the anonymous
 /// lifecycle endpoint nor the catalog knows them, so the periodic lifecycle
 /// and version phases leave such skills alone: their lifecycle is driven by
@@ -325,14 +330,14 @@ pub fn check_skill_updates(
         .collect::<rusqlite::Result<_>>()
         .context("failed to read installed skills")?;
     drop(all_stmt);
-    drop(conn);
 
     // Folder name -> registry id. The status check, the policy fetch and the
     // detail fetch speak REGISTRY ids; local removal speaks folder names.
     let registry_ids: std::collections::HashMap<String, String> = all_installed
         .iter()
-        .map(|(id, _)| (id.clone(), registry_id_of(state, id)))
+        .map(|(id, _)| (id.clone(), registry_id_of_on(&conn, id)))
         .collect();
+    drop(conn);
     let rid = |folder: &str| -> String {
         registry_ids
             .get(folder)
@@ -462,13 +467,14 @@ pub fn check_skill_updates(
         .collect::<rusqlite::Result<_>>()
         .context("failed to read installed skills")?;
     drop(stmt);
-    drop(conn);
 
+    // `conn` stays open for the loop's lookups (one connection for the
+    // pass); it holds no lock between them.
     for (skill_id, active_version, install_root) in active_rows {
         // A skill kept under a different registry id (every auto-managed
         // private skill) is not version-updated from here: asking the catalog
         // about its folder name would update it to a DIFFERENT skill.
-        if state.registry_name_for_local(&skill_id).is_some() {
+        if crate::state::registry_name_for_local_on(&conn, &skill_id).is_some() {
             continue;
         }
         // When lifecycle check succeeded, only update skills that are published.

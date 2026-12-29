@@ -24,8 +24,13 @@
 //! [`crate::state::open_read_only_no_new_files`] (so a read never creates
 //! `state.db`, a journal, `-wal` or `-shm`) and reopened when the data folder
 //! changes. Every hook first reads the rows under its path on that connection
-//! and returns when there are none: one data-folder lookup, one `stat` of
-//! `state.db` and, when it exists, one `SELECT` over `exec_bits` (a table that
+//! and returns when there are none: one data-folder lookup and one `SELECT`
+//! over `exec_bits`. `state.db` is checked for (one `stat`, a file open on
+//! Windows) only when no connection to it is held: while one is, the file
+//! cannot be deleted or replaced (SQLite opens it without delete sharing, and
+//! [`before_change`] lets go of it before Scenery itself moves or removes
+//! it), so the walk of a whole pass, one hook per skill tree, shares the one
+//! connection and opens no file for it. `exec_bits` is a table that
 //! holds only the exceptions to the rule, usually empty or a handful of rows),
 //! filtered by [`crate::path_key::starts_with`]. The filter is in Rust because
 //! the stored form keeps the case of names and Windows compares names without
@@ -241,6 +246,12 @@ mod win {
 
     static READ: Mutex<Option<ReadConn>> = Mutex::new(None);
 
+    #[cfg(test)]
+    thread_local! {
+        /// How often this thread looked for `state.db` on disk (tests).
+        pub(crate) static DB_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     /// The root last bootstrapped in this process.
     static PROCESS_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -324,12 +335,15 @@ mod win {
             return Ok(None);
         };
         let mut guard = READ.lock().unwrap_or_else(|e| e.into_inner());
-        if !db.is_file() {
-            *guard = None;
-            return Ok(None);
-        }
         if !matches!(&*guard, Some(r) if r.db == db) {
             *guard = None;
+            // Only without a connection to it can `state.db` be gone (see
+            // the module docs), so only then is it looked for.
+            #[cfg(test)]
+            DB_CHECKS.with(|n| n.set(n.get() + 1));
+            if !db.is_file() {
+                return Ok(None);
+            }
             let c = crate::state::open_read_only_no_new_files(&db).map_err(io::Error::other)?;
             // A daemon's write holds the file for a moment; wait it out
             // rather than read "no rows" and change a hash.
@@ -659,6 +673,12 @@ mod win {
 #[cfg(all(test, windows))]
 pub(crate) fn recorded_row(path: &Path) -> Option<bool> {
     win::row(path)
+}
+
+/// How often this thread looked for `state.db` on disk (Windows), for tests.
+#[cfg(all(test, windows))]
+pub(crate) fn db_checks() -> usize {
+    win::DB_CHECKS.with(|n| n.get())
 }
 
 /// Forget every recorded root (Windows), for tests.

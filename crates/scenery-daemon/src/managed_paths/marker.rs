@@ -550,6 +550,9 @@ pub struct MarkerIndex {
     memo_parents: bool,
     parents:
         std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Option<std::path::PathBuf>>>,
+    /// Canonical form of each linked directory looked up so far, for the
+    /// same scan (a listed folder is looked up more than once).
+    dirs: scenery_core::path_key::PassCanonical,
 }
 
 impl MarkerIndex {
@@ -594,6 +597,7 @@ impl MarkerIndex {
             by_canonical,
             memo_parents: false,
             parents: std::sync::Mutex::new(std::collections::HashMap::new()),
+            dirs: scenery_core::path_key::PassCanonical::new(),
         })
     }
 
@@ -613,6 +617,7 @@ impl MarkerIndex {
             by_canonical: std::collections::HashMap::new(),
             memo_parents: false,
             parents: std::sync::Mutex::new(std::collections::HashMap::new()),
+            dirs: scenery_core::path_key::PassCanonical::new(),
         }
     }
 
@@ -667,6 +672,9 @@ impl MarkerIndex {
                 .map(|m| m.file_type().is_dir())
                 .unwrap_or(false);
         let (Some(parent), Some(name), true) = (dir.parent(), dir.file_name(), plain_dir) else {
+            if self.memo_parents {
+                return self.dirs.canonical(dir);
+            }
             return scenery_core::path_key::canonical(dir).ok();
         };
         let mut memo = self.parents.lock().unwrap_or_else(|e| e.into_inner());

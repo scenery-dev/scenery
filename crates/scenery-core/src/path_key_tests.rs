@@ -295,3 +295,28 @@ fn case_variant_reports_only_a_case_only_match() {
     };
     assert_eq!(case_variant(dir, "myskill").unwrap(), expected);
 }
+
+#[test]
+fn a_pass_resolves_a_path_once_and_the_next_pass_sees_a_changed_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let link = dir.path().join("link");
+    crate::links::create_dir_link(&a, &link).unwrap();
+
+    let pass = PassCanonical::new();
+    let first = pass.canonical(&link).unwrap();
+    assert!(same_place(&first, &canonical(&a).unwrap()));
+    // The link moves mid-pass: this pass keeps its answer.
+    crate::links::remove_link(&link).unwrap();
+    crate::links::create_dir_link(&b, &link).unwrap();
+    assert_eq!(pass.canonical(&link), Some(first));
+    // A new pass resolves it again, live.
+    let next = PassCanonical::new();
+    assert!(same_place(
+        &next.canonical(&link).unwrap(),
+        &canonical(&b).unwrap()
+    ));
+    assert_eq!(next.canonical(&dir.path().join("missing")), None);
+}

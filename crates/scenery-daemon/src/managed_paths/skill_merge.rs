@@ -359,8 +359,14 @@ pub struct LocalSkill {
 /// recorded local state (a quarantined strict-mode branch has no marker).
 pub fn find_local_skill(state: &AppState, name: &str) -> Option<LocalSkill> {
     let conn = Connection::open(&state.db_path).ok()?;
+    find_local_skill_on(&conn, name)
+}
+
+/// [`find_local_skill`] on a connection the caller already holds (one per
+/// snapshot pass).
+pub fn find_local_skill_on(conn: &Connection, name: &str) -> Option<LocalSkill> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT path, kind, slug, installation_id, source_sha256, migrated_at \
              FROM managed_path_markers WHERE kind = 'skill'",
         )
@@ -379,17 +385,18 @@ pub fn find_local_skill(state: &AppState, name: &str) -> Option<LocalSkill> {
         .ok()?
         .filter_map(|r| r.ok())
         .collect();
+    drop(stmt);
     for m in rows {
-        let prov = marker::marker_provenance(&conn, &m.path);
+        let prov = marker::marker_provenance(conn, &m.path);
         // A free-mode skill is not a branch of anything until the hand-over:
         // merge, share, history and rollback answer as for an unknown skill.
         if prov.is_local_managed() {
             continue;
         }
-        let rid = local_edits::registry_id_for(state, &m, &prov);
+        let rid = local_edits::registry_id_for_on(conn, &m, &prov);
         if m.slug == name || rid == name {
-            let st = local_edits::load(&conn, &rid).unwrap_or_default();
-            let authorship = local_edits::authorship(&conn, &rid, &prov);
+            let st = local_edits::load(conn, &rid).unwrap_or_default();
+            let authorship = local_edits::authorship(conn, &rid, &prov);
             return Some(LocalSkill {
                 slug: m.slug.clone(),
                 skill_id: rid,
@@ -400,10 +407,9 @@ pub fn find_local_skill(state: &AppState, name: &str) -> Option<LocalSkill> {
         }
     }
     // No marker: a recorded state keyed by the registry id (or its local name).
-    let rid = state
-        .registry_name_for_local(name)
+    let rid = scenery_core::state::registry_name_for_local_on(conn, name)
         .unwrap_or_else(|| name.to_string());
-    let st = local_edits::load(&conn, &rid)?;
+    let st = local_edits::load(conn, &rid)?;
     let authorship = match st.authorship.as_deref() {
         Some(local_edits::AUTHORSHIP_OWN) => local_edits::Authorship::Own,
         _ => local_edits::Authorship::Catalog,
@@ -420,7 +426,16 @@ pub fn find_local_skill(state: &AppState, name: &str) -> Option<LocalSkill> {
 /// Does this skill hold a local branch whose live tree differs from what was
 /// last uploaded (so installing a registry version over it would lose edits)?
 pub fn has_unsynced_branch_edits(state: &AppState, skill_id: &str) -> bool {
-    let Some(local) = find_local_skill(state, skill_id) else {
+    match Connection::open(&state.db_path) {
+        Ok(conn) => has_unsynced_branch_edits_on(&conn, skill_id),
+        Err(_) => false,
+    }
+}
+
+/// [`has_unsynced_branch_edits`] on a connection the caller already holds
+/// (one per snapshot pass).
+pub fn has_unsynced_branch_edits_on(conn: &Connection, skill_id: &str) -> bool {
+    let Some(local) = find_local_skill_on(conn, skill_id) else {
         return false;
     };
     if local.state.branch_state != local_edits::BRANCH_BRANCH {

@@ -66,6 +66,40 @@ fn reading_creates_no_state_db() {
     }
 }
 
+/// A pass surveys every skill tree, and each survey reads the recorded bits:
+/// they share the one connection, and `state.db` is looked for on disk only
+/// when no connection to it is held.
+#[cfg(windows)]
+#[test]
+fn a_pass_of_surveys_shares_one_connection_and_opens_no_file_per_tree() {
+    let env = Env::new(true);
+    let mut dirs = Vec::new();
+    for i in 0..25 {
+        let dir = env.home.path().join(format!("skill-{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "x").unwrap();
+        fs::write(dir.join("run"), "echo hi\n").unwrap();
+        dirs.push(dir);
+    }
+    set_executable(&dirs[3].join("run"), true).unwrap();
+    // The first read opens the connection.
+    let _ = recorded_under(&dirs[0]).unwrap();
+    let before = db_checks();
+    for dir in &dirs {
+        let rec = recorded_under(dir).unwrap();
+        assert_eq!(rec.is_empty(), dir != &dirs[3], "{}", dir.display());
+    }
+    assert_eq!(db_checks(), before, "a survey looked for state.db again");
+    // A write made meanwhile (the row follows a rename) is seen by the next
+    // read on the same connection.
+    let moved_to = env.home.path().join("moved");
+    crate::fs_retry::rename(&dirs[3], &moved_to).unwrap();
+    assert_eq!(
+        recorded_under(&moved_to).unwrap().get(Path::new("run")),
+        Some(true)
+    );
+}
+
 #[test]
 fn shebang_rule() {
     assert!(shebang(b"#!/bin/sh\n"));

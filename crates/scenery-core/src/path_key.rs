@@ -162,6 +162,32 @@ pub fn canonical(p: &Path) -> std::io::Result<PathBuf> {
     Ok(normalize(&std::fs::canonicalize(p)?))
 }
 
+/// [`canonical`] answers reused within ONE pass (a discoveries scan) where
+/// the same path is resolved several times (link dedupe, free-mode and
+/// marker lookups for one listed folder). Made at the start of the pass and
+/// dropped at its end, never kept across passes: a link can change between
+/// them. For classification only: a check that guards a read, write, move or
+/// delete resolves the path live with [`canonical`], at that moment.
+#[derive(Debug, Default)]
+pub struct PassCanonical {
+    memo: std::sync::Mutex<std::collections::HashMap<PathBuf, Option<PathBuf>>>,
+}
+
+impl PassCanonical {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// [`canonical`]`(p)`, resolved the first time this pass asks for `p`;
+    /// `None` when it failed (a dangling link, a loop, a missing path).
+    pub fn canonical(&self, p: &Path) -> Option<PathBuf> {
+        let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+        memo.entry(p.to_path_buf())
+            .or_insert_with(|| canonical(p).ok())
+            .clone()
+    }
+}
+
 /// Same place: `normalize` both, then equal (Windows: case-insensitive, `CompareStringOrdinal`
 /// per component). False when either side holds a `..` component.
 pub fn same_place(a: &Path, b: &Path) -> bool {

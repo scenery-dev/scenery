@@ -204,19 +204,21 @@ pub fn forget(state: &AppState, kind: Kind, installation_id: &str) -> Result<boo
 /// reinstall waits for the next pass rather than bringing back a tool the
 /// user removed.
 pub fn is_pending(state: &AppState, kind: Kind, ref_id: &str, installation_id: &str) -> bool {
-    let found = open(state).and_then(|c| {
-        match c.query_row(
-            "SELECT 1 FROM device_uninstall_outbox \
-             WHERE kind = ?1 AND (ref_id = ?2 OR installation_id = ?3) LIMIT 1",
-            params![kind.as_str(), ref_id, installation_id],
-            |_| Ok(()),
-        ) {
-            Ok(()) => Ok(true),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
-            Err(e) => Err(anyhow::Error::from(e)),
-        }
-    });
-    found.unwrap_or(true)
+    match open(state) {
+        Ok(c) => is_pending_on(&c, kind, ref_id, installation_id),
+        Err(_) => true,
+    }
+}
+
+/// [`is_pending`] on a connection the caller already holds (one per snapshot
+/// pass). A read error answers `true`, as there.
+pub fn is_pending_on(conn: &Connection, kind: Kind, ref_id: &str, installation_id: &str) -> bool {
+    conn.prepare_cached(
+        "SELECT 1 FROM device_uninstall_outbox \
+         WHERE kind = ?1 AND (ref_id = ?2 OR installation_id = ?3) LIMIT 1",
+    )
+    .and_then(|mut st| st.exists(params![kind.as_str(), ref_id, installation_id]))
+    .unwrap_or(true)
 }
 
 /// A live install event of this tool (a portal reinstall): drop every row of

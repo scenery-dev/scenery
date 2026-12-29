@@ -50,17 +50,37 @@ fn open(state: &AppState) -> Result<Connection> {
     let c = Connection::open(&state.db_path).context("own-uninstall outbox: open state DB")?;
     c.busy_timeout(std::time::Duration::from_secs(5))
         .context("own-uninstall outbox: busy timeout")?;
-    // A confirmed row held long enough is done.
+    Ok(c)
+}
+
+/// A row still holds when it is not confirmed, or was confirmed less than
+/// [`CONFIRMED_HOLD_SECS`] ago. Every read applies this, so a row past its
+/// hold reads as gone whether or not [`prune`] has deleted it yet.
+const LIVE: &str = "(confirmed_at IS NULL OR confirmed_at > ?2)";
+
+fn hold_cutoff() -> i64 {
+    now_secs() - CONFIRMED_HOLD_SECS
+}
+
+/// Delete the rows confirmed long enough ago. Housekeeping only (the reads
+/// already skip them): run once per retry tick, by [`due`].
+fn prune_on(c: &Connection) {
     let _ = c.execute(
         "DELETE FROM own_uninstall_outbox WHERE confirmed_at IS NOT NULL AND confirmed_at <= ?1",
-        [now_secs() - CONFIRMED_HOLD_SECS],
+        [hold_cutoff()],
     );
-    Ok(c)
 }
 
 /// Record (or refresh) a pending uninstall. Due immediately.
 pub fn record(state: &AppState, e: &Entry) -> Result<()> {
-    open(state)?.execute(
+    let c = open(state)?;
+    // A row of this skill past its hold is gone: the new one starts afresh.
+    c.execute(
+        "DELETE FROM own_uninstall_outbox \
+         WHERE skill_id = ?1 AND confirmed_at IS NOT NULL AND confirmed_at <= ?2",
+        params![e.skill_id, hold_cutoff()],
+    )?;
+    c.execute(
         "INSERT INTO own_uninstall_outbox \
          (skill_id, local_slug, installation_id, local_edits, registry_url, created_at, attempts, next_try_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0) \
@@ -86,37 +106,47 @@ pub fn record(state: &AppState, e: &Entry) -> Result<()> {
 /// own DB use.
 pub fn is_tombstoned(state: &AppState, skill_id: &str) -> bool {
     open(state)
-        .and_then(|c| {
-            c.query_row(
-                "SELECT 1 FROM own_uninstall_outbox WHERE skill_id = ?1 LIMIT 1",
-                [skill_id],
-                |_| Ok(true),
-            )
-            .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok(false),
-                other => Err(anyhow::Error::from(other)),
-            })
-        })
+        .map(|c| is_tombstoned_on(&c, skill_id))
         .unwrap_or(false)
 }
 
-/// Drop the tombstone for `name` (registry id or folder name). True if one existed.
+/// [`is_tombstoned`] on a connection the caller already holds (one per
+/// snapshot pass).
+pub fn is_tombstoned_on(conn: &Connection, skill_id: &str) -> bool {
+    conn.prepare_cached(&format!(
+        "SELECT 1 FROM own_uninstall_outbox WHERE skill_id = ?1 AND {LIVE} LIMIT 1"
+    ))
+    .and_then(|mut st| st.exists(params![skill_id, hold_cutoff()]))
+    .unwrap_or(false)
+}
+
+/// Drop the tombstone for `name` (registry id or folder name). True if one
+/// existed (a row past its hold does not count: it was already gone).
 pub fn clear(state: &AppState, name: &str) -> bool {
     open(state)
         .and_then(|c| {
-            Ok(c.execute(
+            let live = c
+                .prepare(&format!(
+                    "SELECT 1 FROM own_uninstall_outbox \
+                     WHERE (skill_id = ?1 OR local_slug = ?1) AND {LIVE} LIMIT 1"
+                ))?
+                .exists(params![name, hold_cutoff()])?;
+            c.execute(
                 "DELETE FROM own_uninstall_outbox WHERE skill_id = ?1 OR local_slug = ?1",
                 [name],
-            )? > 0)
+            )?;
+            Ok(live)
         })
         .unwrap_or(false)
 }
 
-/// Entries whose retry time has come.
+/// Entries whose retry time has come. The retry loop calls this once per
+/// tick, so it also deletes the rows past their hold (the tick's one prune).
 pub fn due(state: &AppState) -> Vec<Entry> {
     let Ok(conn) = open(state) else {
         return vec![];
     };
+    prune_on(&conn);
     let Ok(mut st) = conn.prepare(
         "SELECT skill_id, local_slug, installation_id, local_edits, registry_url, attempts, next_try_at \
          FROM own_uninstall_outbox WHERE next_try_at <= ?1 AND confirmed_at IS NULL \
@@ -311,6 +341,68 @@ mod tests {
             !is_tombstoned(&st, "adam~pdf"),
             "confirmed long enough ago: tombstone gone"
         );
+    }
+
+    fn rows(st: &AppState) -> i64 {
+        rusqlite::Connection::open(&st.db_path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM own_uninstall_outbox", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn the_prune_runs_once_per_tick_not_on_every_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(&dir);
+        record(&st, &entry("http://x")).unwrap();
+        rusqlite::Connection::open(&st.db_path)
+            .unwrap()
+            .execute(
+                "UPDATE own_uninstall_outbox SET confirmed_at = ?1",
+                [now_secs() - CONFIRMED_HOLD_SECS - 1],
+            )
+            .unwrap();
+        // Reads (every snapshot record asks) see the row as gone but leave it.
+        for _ in 0..3 {
+            assert!(!is_tombstoned(&st, "adam~pdf"), "past its hold");
+            let c = open(&st).unwrap();
+            assert!(!is_tombstoned_on(&c, "adam~pdf"));
+        }
+        assert_eq!(rows(&st), 1, "a read never deletes");
+        // The retry tick reads the due entries once: that deletes it.
+        assert!(due(&st).is_empty());
+        assert_eq!(rows(&st), 0, "the tick pruned it");
+    }
+
+    #[test]
+    fn a_row_past_its_hold_is_not_cleared_twice_or_revived() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(&dir);
+        record(&st, &entry("http://x")).unwrap();
+        rusqlite::Connection::open(&st.db_path)
+            .unwrap()
+            .execute(
+                "UPDATE own_uninstall_outbox SET confirmed_at = ?1",
+                [now_secs() - CONFIRMED_HOLD_SECS - 1],
+            )
+            .unwrap();
+        assert!(!clear(&st, "pdf"), "an expired row was already gone");
+        assert_eq!(rows(&st), 0);
+        // A new uninstall of the skill starts afresh.
+        record(&st, &entry("http://x")).unwrap();
+        record(&st, &entry("http://x")).unwrap();
+        rusqlite::Connection::open(&st.db_path)
+            .unwrap()
+            .execute(
+                "UPDATE own_uninstall_outbox SET confirmed_at = ?1",
+                [now_secs() - CONFIRMED_HOLD_SECS - 1],
+            )
+            .unwrap();
+        record(&st, &entry("http://x")).unwrap();
+        assert!(is_tombstoned(&st, "adam~pdf"), "recorded again");
+        assert_eq!(due(&st).len(), 1);
     }
 
     #[test]

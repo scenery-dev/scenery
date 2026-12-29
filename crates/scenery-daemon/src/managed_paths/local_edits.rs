@@ -156,6 +156,19 @@ pub fn registry_id_for(state: &AppState, marker: &ManagedPathMarker, prov: &Prov
         .unwrap_or_else(|| marker.slug.clone())
 }
 
+/// [`registry_id_for`] on a connection the caller already holds.
+pub fn registry_id_for_on(
+    conn: &Connection,
+    marker: &ManagedPathMarker,
+    prov: &Provenance,
+) -> String {
+    prov.skill_id
+        .clone()
+        .filter(|s| !s.is_empty())
+        .or_else(|| scenery_core::state::registry_name_for_local_on(conn, &marker.slug))
+        .unwrap_or_else(|| marker.slug.clone())
+}
+
 /// The skill is a plain registry version again (restored or reinstalled): forget
 /// any branch and report `none`. `new_base` is the registry version now on the
 /// device: the next edit starts from it, not from the old branch's base (`None`
