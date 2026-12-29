@@ -272,6 +272,10 @@ impl AppState {
 /// registry id itself, no mapping, no folders); a lookup that still meets a
 /// lock after the timeout answers as that lookup's per-call form answers an
 /// error.
+///
+/// [`crate::db_pass`] does the same through a thread-local scope (the sync
+/// tick, the reconciler's trust and revocation checks); a `PassReader` pass
+/// does not enter one.
 pub struct PassReader {
     db_path: Utf8PathBuf,
     conn: std::cell::OnceCell<rusqlite::Result<Connection>>,
@@ -1149,7 +1153,7 @@ pub fn path_row_key(
     column: &str,
     path: &str,
 ) -> rusqlite::Result<String> {
-    let key = crate::path_key::stored(std::path::Path::new(path));
+    let key = stored_entry(path);
     #[cfg(windows)]
     {
         match same_place_row(conn, table, column, &key) {
@@ -1184,15 +1188,31 @@ pub fn same_stored_entry(a: &str, b: &str) -> bool {
     }
 }
 
+/// The stored text for `text`: [`crate::path_key::stored`] of the path, and
+/// for an MCP marker `<config path>:<key>` (Windows) of the config path part
+/// only, the JSON key kept byte for byte (it may hold `/`, `\`, `..` or end
+/// in a separator).
+fn stored_entry(text: &str) -> String {
+    #[cfg(windows)]
+    if let (p, Some(k)) = split_entry(text) {
+        return format!("{}:{k}", crate::path_key::stored(std::path::Path::new(p)));
+    }
+    crate::path_key::stored(std::path::Path::new(text))
+}
+
 /// `(path, Some(key))` for `<config path>:<key>`, else `(text, None)`.
 #[cfg(windows)]
 fn split_entry(text: &str) -> (&str, Option<&str>) {
-    // Only a drive letter's colon can be part of a stored path (a stored
-    // path has no `\\?\` prefix), so the first other `:` is the join; the
-    // key after it may hold any character, `:` and `\` included.
+    // Only a drive letter's colon can be part of a path (after a `\\?\` or
+    // `\\.\` prefix in a path not yet stored), so the first other `:` is
+    // the join; the key after it may hold any character, `:` and `\`
+    // included.
     let b = text.as_bytes();
-    let skip = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+    let drive_at = |i: usize| b.len() >= i + 2 && b[i].is_ascii_alphabetic() && b[i + 1] == b':';
+    let skip = if drive_at(0) {
         2
+    } else if (text.starts_with("\\\\?\\") || text.starts_with("\\\\.\\")) && drive_at(4) {
+        6
     } else {
         0
     };
@@ -2018,6 +2038,32 @@ mod tests {
         let k = |p: &str| path_row_key(&conn, "t", "path", p).unwrap();
         assert_eq!(k(r"c:\U\.claude.json:a:B\c"), r"C:\u\.claude.json:a:B\c");
         assert_eq!(k(r"C:\u\.claude.json:a:b\c"), r"C:\u\.claude.json:a:b\c");
+    }
+
+    /// Windows: only the config path part of an MCP marker text is put in
+    /// the stored form; the JSON key after it is kept as written, a `/`, a
+    /// trailing separator and `..` included, from any spelling of the path.
+    #[cfg(windows)]
+    #[test]
+    fn path_row_key_keeps_an_mcp_key_verbatim() {
+        let conn = rows_db(&[]);
+        let k = |p: &str| path_row_key(&conn, "t", "path", p).unwrap();
+        assert_eq!(k(r"c:/u/.claude.json:acme/x"), r"C:\u\.claude.json:acme/x");
+        assert_eq!(k(r"C:\u\.claude.json:x/"), r"C:\u\.claude.json:x/");
+        assert_eq!(k(r"C:\u\.claude.json:x\"), r"C:\u\.claude.json:x\");
+        assert_eq!(k(r"C:\u\.claude.json:.."), r"C:\u\.claude.json:..");
+        assert_eq!(
+            k(r"\\?\C:\u\.claude.json:a/../b"),
+            r"C:\u\.claude.json:a/../b"
+        );
+        // A row written that way is found again by another spelling of the
+        // file, with the key exact.
+        let conn = rows_db(&[r"C:\u\.claude.json:acme/x"]);
+        let k = |p: &str| path_row_key(&conn, "t", "path", p).unwrap();
+        assert_eq!(k(r"c:\U\.CLAUDE.json:acme/x"), r"C:\u\.claude.json:acme/x");
+        let conn = rows_db(&[r"C:\u\.claude.json:.."]);
+        let k = |p: &str| path_row_key(&conn, "t", "path", p).unwrap();
+        assert_eq!(k(r"c:\U\.CLAUDE.json:.."), r"C:\u\.claude.json:..");
     }
 
     /// Windows: a row for one place is never matched for another place.

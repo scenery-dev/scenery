@@ -592,11 +592,12 @@ fn backup_and_remove(dir: &Path, unedited: Option<&str>) -> Result<()> {
         to = %dest.display(),
         "links: backed up pre-existing managed dir before relinking"
     );
+    // Pruned before the removal: a removal that fails (a file held open)
+    // is retried on every push, and each retry takes a new backup.
+    prune_after_backup(&home, name, &ts);
 
     fs_retry::remove_dir_all(dir)
         .with_context(|| format!("links: failed to remove stale copy: {}", dir.display()))?;
-
-    prune_after_backup(&home, name, &ts);
     Ok(())
 }
 

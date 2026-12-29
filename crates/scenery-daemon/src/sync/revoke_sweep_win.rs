@@ -48,6 +48,16 @@ fn last_error(call: &str) -> String {
 /// what it points to.
 fn open(p: &Path, own_link: bool) -> Result<OwnedHandle, String> {
     super::count_open();
+    open_uncounted(p, own_link).map_err(|e| {
+        format!(
+            "CreateFileW failed: os error {}",
+            e.raw_os_error().unwrap_or(0)
+        )
+    })
+}
+
+/// [`open`] without the walk's open count, with the system error kept.
+fn open_uncounted(p: &Path, own_link: bool) -> std::io::Result<OwnedHandle> {
     let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
     if own_link {
@@ -67,11 +77,19 @@ fn open(p: &Path, own_link: bool) -> Result<OwnedHandle, String> {
         )
     };
     if h == INVALID_HANDLE_VALUE || h.is_null() {
-        return Err(last_error("CreateFileW"));
+        return Err(std::io::Error::last_os_error());
     }
     // SAFETY: `h` is a valid handle just opened and owned by nothing else;
     // the guard closes it.
     Ok(unsafe { OwnedHandle::from_raw_handle(h) })
+}
+
+/// Volume serial and file id of `p` itself (a reparse point is opened, never
+/// followed; nothing is read or hydrated), for
+/// `managed_paths::reparse_hold::same_folder`. Not a walk open.
+pub(crate) fn identity(p: &Path) -> std::io::Result<(u64, u128)> {
+    let h = open_uncounted(p, true)?;
+    ids(&h).map_err(std::io::Error::other)
 }
 
 /// Volume serial and file id. `FileIdInfo` (64-bit serial, 128-bit id) where

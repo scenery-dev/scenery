@@ -66,7 +66,7 @@ pub(super) const MAX_WALK: Duration = Duration::from_secs(2);
 
 #[cfg(windows)]
 #[path = "revoke_sweep_win.rs"]
-mod win;
+pub(crate) mod win;
 
 struct Sweep {
     generation: u64,

@@ -160,7 +160,8 @@ fn write(p: &Path, text: &str) {
 
 /// A reparse point set by hand with `FSCTL_SET_REPARSE_POINT` on an empty
 /// file or folder, taken off again on drop (then the entry is removed).
-struct HandMadeReparse(PathBuf);
+/// Also used by the marker tests.
+pub(crate) struct HandMadeReparse(PathBuf);
 
 impl HandMadeReparse {
     fn open(p: &Path) -> Option<std::os::windows::io::OwnedHandle> {
@@ -238,7 +239,7 @@ impl HandMadeReparse {
 
     /// A third-party tag (no name-surrogate bit, no filter driver behind
     /// it): a non-link reparse point, as an online-only file is.
-    fn third_party(p: &Path, dir: bool) -> Option<Self> {
+    pub(crate) fn third_party(p: &Path, dir: bool) -> Option<Self> {
         Self::new(p, dir, &guid_buffer(THIRD_PARTY_TAG))
     }
 }

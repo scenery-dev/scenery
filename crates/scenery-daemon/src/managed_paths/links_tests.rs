@@ -508,6 +508,84 @@ fn copy_mode_keeps_three_backups() {
     assert_eq!(runs, 3);
 }
 
+/// Makes renaming `dir` and removing it fail while its files stay readable:
+/// on Unix the parent folder is read-only; on Windows a file inside is held
+/// open without delete sharing (what an editor or the indexer does).
+struct StuckFolder {
+    #[cfg(unix)]
+    parent: std::path::PathBuf,
+    #[cfg(windows)]
+    _held: fs::File,
+}
+
+impl StuckFolder {
+    fn new(dir: &std::path::Path) -> StuckFolder {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let parent = dir.parent().unwrap().to_path_buf();
+            fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+            StuckFolder { parent }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = dir.join("held.txt");
+            fs::write(&held, b"open in an editor").unwrap();
+            // FILE_SHARE_READ only: others may read it, never delete it.
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1)
+                .open(&held)
+                .unwrap();
+            StuckFolder { _held: file }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for StuckFolder {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.parent, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[test]
+fn copy_fallback_backups_are_pruned_even_when_the_removal_fails() {
+    let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (_tmp, canonical, link_path) = fixture();
+    let fake_home = tempfile::tempdir().unwrap();
+    let _home = scenery_core::home::HomeOverride::set(fake_home.path());
+    scenery_core::safe_copy::copy_tree(&canonical, &link_path).unwrap();
+    let stuck = StuckFolder::new(&link_path);
+    #[cfg(unix)]
+    if fs::write(link_path.parent().unwrap().join("probe"), b"x").is_ok() {
+        // Running as root: a read-only folder does not stop the rename.
+        eprintln!("skipped: the folder cannot be made read-only here");
+        return;
+    }
+    // Five relinks of a diverged copy that cannot be renamed into the backup
+    // or removed: each takes a backup by copy, then fails.
+    for i in 0..5 {
+        fs::write(link_path.join("SKILL.md"), format!("edit {i}")).unwrap();
+        assert!(link_dir(&canonical, &link_path, true).is_err());
+    }
+    drop(stuck);
+
+    let backups = link_backups(fake_home.path(), "demo");
+    let mut kept: Vec<String> = backups
+        .iter()
+        .map(|b| fs::read_to_string(b.join("SKILL.md")).unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        ["edit 2", "edit 3", "edit 4"],
+        "the newest three stay"
+    );
+}
+
 /// `<home>/.claude/.scenery-backup/<ts>/links/<name>` with a `SKILL.md`.
 fn make_backup(home: &std::path::Path, ts: &str, name: &str) -> std::path::PathBuf {
     let dir = home

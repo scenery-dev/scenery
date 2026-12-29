@@ -444,3 +444,66 @@ fn an_mcp_marker_keeps_its_key_exact_on_windows() {
         .lookup(Path::new(r"C:\Users\u\.claude.json:foo"))
         .is_none());
 }
+
+/// Windows: a sidecar is read only when it is a plain file. A link to a
+/// sidecar naming the install is never followed, and a non-link reparse
+/// point (what an online-only file is) is never opened: both read as no
+/// sidecar.
+#[cfg(windows)]
+#[test]
+fn a_sidecar_that_is_not_a_plain_file_is_not_read_on_windows() {
+    use crate::sync::reconciler::revoke_sweep_one_handle_windows_tests::HandMadeReparse;
+    let elsewhere = tempfile::tempdir().unwrap();
+    write_file_marker_with(
+        elsewhere.path(),
+        Some("inst-1"),
+        "h",
+        "2026-12-26T00:00:00Z",
+        &Provenance::default(),
+    )
+    .unwrap();
+    let linked = tempfile::tempdir().unwrap();
+    match scenery_core::links::create_file_link(
+        &elsewhere.path().join(MANAGED_MARKER_FILENAME),
+        &linked.path().join(MANAGED_MARKER_FILENAME),
+    ) {
+        Ok(()) => assert!(read_file_marker(linked.path()).unwrap().is_none()),
+        Err(e) => eprintln!("skipped the link case: no file link here ({e})"),
+    }
+
+    let held = tempfile::tempdir().unwrap();
+    let Some(_point) =
+        HandMadeReparse::third_party(&held.path().join(MANAGED_MARKER_FILENAME), false)
+    else {
+        return;
+    };
+    assert!(read_file_marker(held.path()).unwrap().is_none());
+}
+
+/// Windows: the one-file tree proof never reads a `SKILL.md` through a link,
+/// even when the link's target has the recorded hash.
+#[cfg(windows)]
+#[test]
+fn a_linked_skill_md_does_not_prove_the_tree_on_windows() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("SKILL.md");
+    std::fs::write(&target, b"shipped").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    if let Err(e) = scenery_core::links::create_file_link(&target, &dir.path().join("SKILL.md")) {
+        eprintln!("skipped: no file link here ({e})");
+        return;
+    }
+    let row = ManagedPathMarker {
+        path: dir.path().to_string_lossy().to_string(),
+        kind: "skill".into(),
+        slug: "x".into(),
+        installation_id: Some("inst-1".into()),
+        source_sha256: crate::managed_paths::drift::hex_sha256(b"shipped"),
+        migrated_at: "2026-12-26T00:00:00Z".into(),
+    };
+    assert!(!tree_is_exactly_recorded(
+        dir.path(),
+        &row,
+        &Provenance::default()
+    ));
+}

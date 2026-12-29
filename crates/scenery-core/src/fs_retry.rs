@@ -138,7 +138,7 @@ pub fn remove_file(p: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         crate::exec_bit::before_change(p);
-        retry(
+        retry_remove(
             || p.display().to_string(),
             false,
             || std::fs::remove_file(p),
@@ -158,7 +158,7 @@ pub fn remove_file(p: &Path) -> io::Result<()> {
 pub fn remove_dir(p: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        retry(|| p.display().to_string(), false, || std::fs::remove_dir(p))?;
+        retry_remove(|| p.display().to_string(), false, || std::fs::remove_dir(p))?;
         crate::exec_bit::removed(p);
         Ok(())
     }
@@ -251,6 +251,25 @@ fn retry(
     }
 }
 
+/// [`retry`] for a removal: `NotFound` after an earlier attempt failed is
+/// success, because that attempt may have gone through after all (a holder
+/// such as Defender let go as the call returned).
+#[cfg(any(windows, test))]
+fn retry_remove(
+    label: impl Fn() -> String,
+    dir_not_empty: bool,
+    mut op: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    let mut tried = false;
+    retry(label, dir_not_empty, || match op() {
+        Err(e) if tried && e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => {
+            tried = true;
+            other
+        }
+    })
+}
+
 #[cfg(any(windows, test))]
 fn retryable(e: &io::Error, dir_not_empty: bool) -> bool {
     #[cfg(windows)]
@@ -282,9 +301,9 @@ fn remove_tree(p: &Path, classify: &dyn Fn(&Path) -> io::Result<Entry>) -> io::R
         }
         Entry::Link(kind) => {
             return if link_is_dir(p, kind)? {
-                retry(label, true, || std::fs::remove_dir_all(p))
+                retry_remove(label, true, || std::fs::remove_dir_all(p))
             } else {
-                retry(label, false, || std::fs::remove_file(p))
+                retry_remove(label, false, || std::fs::remove_file(p))
             }
         }
         Entry::File => {
@@ -297,7 +316,7 @@ fn remove_tree(p: &Path, classify: &dyn Fn(&Path) -> io::Result<Entry>) -> io::R
         Entry::Dir => {}
     }
     check_tree(p, classify)?;
-    retry(label, true, || std::fs::remove_dir_all(p))
+    retry_remove(label, true, || std::fs::remove_dir_all(p))
 }
 
 /// Every entry under `root`, top-down, going only into plain folders. Fails

@@ -472,3 +472,66 @@ fn a_copied_folder_that_cannot_be_read_later_stays_with_one_warning() {
     );
     assert_eq!(f.backups(), 1, "not backed up again");
 }
+
+#[test]
+fn same_folder_compares_identity_and_an_unreadable_one_is_unknown() {
+    let t = tempfile::tempdir().unwrap();
+    let a = t.path().join("MySkill");
+    std::fs::create_dir_all(&a).unwrap();
+    let b = t.path().join("myskill");
+    // One folder under two spellings on a volume that ignores case, two
+    // folders where it does not.
+    std::fs::create_dir_all(&b).unwrap();
+    let one_folder = std::fs::read_dir(t.path()).unwrap().count() == 1;
+    assert_eq!(same_folder(&a, &b), Some(one_folder));
+    assert_eq!(same_folder(&a, &t.path().join("other")), Some(false));
+
+    // Names that only Unicode folding makes equal (the Kelvin sign), so
+    // `path_key` cannot decide them on any platform and the identity is read.
+    let kelvin = t.path().join("\u{212A}x");
+    let plain = t.path().join("kx");
+    let _fail = seam::fail_identity();
+    assert_eq!(
+        same_folder(&kelvin, &plain),
+        None,
+        "an unreadable identity is unknown"
+    );
+    assert_eq!(
+        same_folder(&a, &a),
+        Some(true),
+        "the same place needs no read"
+    );
+}
+
+#[test]
+fn an_unknown_identity_never_lets_a_push_through_or_a_folder_move() {
+    let (t, state) = db();
+    let db = state.db_path.as_std_path();
+    let skills = t.path().join("skills");
+    // Names `path_key` cannot tell apart on any platform (see above).
+    let old = skills.join("\u{212A}x");
+    std::fs::create_dir_all(&old).unwrap();
+    let hold = Hold::held("an online-only file")
+        .at(&old, "kx")
+        .with_marker(&old.to_string_lossy());
+    note(db, &old, &hold);
+    let new = skills.join("kx");
+    let conn = open(db).unwrap();
+    conn.execute(
+        "INSERT INTO managed_path_markers (path, kind, slug, installation_id, source_sha256, migrated_at) \
+         VALUES (?1, 'skill', 'kx', 'inst-1', 'h', '2026-12-26T00:00:00Z')",
+        [new.to_string_lossy()],
+    )
+    .unwrap();
+
+    let _fail = seam::fail_identity();
+    assert!(
+        owed_under_another_spelling(db, &new).is_some(),
+        "the push waits while the folder may be the held one"
+    );
+    assert_eq!(
+        active_under_another_spelling(db, &old),
+        None,
+        "nothing is moved while the folder may be the active skill's"
+    );
+}

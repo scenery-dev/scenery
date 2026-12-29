@@ -94,6 +94,29 @@ pub(crate) mod seam {
     }
 
     thread_local! {
+        static FAIL_IDENTITY: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Until the guard drops, reading a folder's identity in
+    /// `same_folder` fails (as an access-denied folder does).
+    pub(crate) fn fail_identity() -> IdentityGuard {
+        FAIL_IDENTITY.with(|c| c.set(true));
+        IdentityGuard
+    }
+
+    pub(crate) struct IdentityGuard;
+
+    impl Drop for IdentityGuard {
+        fn drop(&mut self) {
+            FAIL_IDENTITY.with(|c| c.set(false));
+        }
+    }
+
+    pub(super) fn identity_fails() -> bool {
+        FAIL_IDENTITY.with(|c| c.get())
+    }
+
+    thread_local! {
         static FAIL_AUDIT: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -644,45 +667,73 @@ pub fn recorded(db: &Path, path: &Path) -> Option<Hold> {
     read(&open(db).ok()?, path)
 }
 
-/// Do `a` and `b` name the same folder on this volume? The same place by
-/// `path_key` (Windows: case-insensitive), or, on a volume that ignores
-/// case (default macOS), two names in one folder that differ only in
-/// capital letters and resolve to the same folder. Read-only.
-pub fn same_folder(a: &Path, b: &Path) -> bool {
+/// Do `a` and `b` name the same folder on this volume? `Some(true)` for the
+/// same place by `path_key` (Windows: case-insensitive), or, on a volume
+/// that ignores case (default macOS, Windows), two names in one folder that
+/// differ only in capital letters and are one file (volume and file id on
+/// Windows, device and inode on Unix; a link is not followed). `Some(false)`
+/// when the names differ beyond capitals, or either is missing. `None` when
+/// either identity cannot be read: callers treat that as "may be the same
+/// folder" and move nothing. Read-only.
+pub fn same_folder(a: &Path, b: &Path) -> Option<bool> {
     use scenery_core::path_key;
     if path_key::same_place(a, b) {
-        return true;
+        return Some(true);
     }
     let (Some(pa), Some(pb), Some(na), Some(nb)) =
         (a.parent(), b.parent(), a.file_name(), b.file_name())
     else {
-        return false;
+        return Some(false);
     };
-    path_key::same_place(pa, pb)
-        && na.to_string_lossy().to_lowercase() == nb.to_string_lossy().to_lowercase()
-        && matches!(
-            (path_key::canonical(a), path_key::canonical(b)),
-            (Ok(x), Ok(y)) if x == y
-        )
+    if !(path_key::same_place(pa, pb)
+        && na.to_string_lossy().to_lowercase() == nb.to_string_lossy().to_lowercase())
+    {
+        return Some(false);
+    }
+    match (folder_identity(a), folder_identity(b)) {
+        (Ok(x), Ok(y)) => Some(x == y),
+        (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        _ => None,
+    }
+}
+
+/// The identity of the entry at `p` itself (never followed).
+fn folder_identity(p: &Path) -> io::Result<(u64, u128)> {
+    #[cfg(test)]
+    if seam::identity_fails() {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    #[cfg(windows)]
+    {
+        crate::sync::revoke_sweep::win::identity(p)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(p)?;
+        Ok((m.dev(), u128::from(m.ino())))
+    }
 }
 
 /// A hold an IT removal recorded, with its marker row kept, for a folder
-/// that is `path` on this volume under another spelling ([`same_folder`]):
-/// its recorded path and the hold. The exact spelling is [`recorded`]'s.
+/// that is, or may be, `path` on this volume under another spelling
+/// ([`same_folder`] true or unknown): its recorded path and the hold. The exact spelling is [`recorded`]'s.
 /// Read-only; a read error reads as none.
 pub fn owed_under_another_spelling(db: &Path, path: &Path) -> Option<(PathBuf, Hold)> {
     list(db).into_iter().find_map(|(_, h)| {
         let at = PathBuf::from(h.path.as_deref()?);
+        // Unknown counts as the same folder: the push is refused (retried).
         (h.marker.is_some()
             && scenery_core::path_key::stored(&at) != scenery_core::path_key::stored(path)
-            && same_folder(&at, path))
+            && same_folder(&at, path) != Some(false))
         .then_some((at, h))
     })
 }
 
 /// Whether an ACTIVE skill owns the folder at `path` under another
 /// spelling: a skill marker row for the same folder ([`same_folder`]) whose
-/// slug [`tool_active`] reads as active. `None`: it cannot be read (the
+/// slug [`tool_active`] reads as active. `None`: it cannot be read, or a
+/// row's folder may be the same one but its identity cannot be read (the
 /// caller then moves nothing).
 fn active_under_another_spelling(db: &Path, path: &Path) -> Option<bool> {
     let conn = open(db).ok()?;
@@ -697,12 +748,14 @@ fn active_under_another_spelling(db: &Path, path: &Path) -> Option<bool> {
     let mut active = false;
     for (p, slug) in rows {
         let at = Path::new(&p);
-        if scenery_core::path_key::stored(at) == scenery_core::path_key::stored(path)
-            || !same_folder(at, path)
-        {
+        if scenery_core::path_key::stored(at) == scenery_core::path_key::stored(path) {
             continue;
         }
-        active |= tool_active(db, &slug)?;
+        // Unknown: it may be the same folder, so nothing is moved.
+        match same_folder(at, path)? {
+            false => continue,
+            true => active |= tool_active(db, &slug)?,
+        }
     }
     Some(active)
 }

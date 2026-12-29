@@ -10,6 +10,8 @@ use rusqlite::Connection;
 use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+#[cfg(windows)]
+use tracing::debug;
 use tracing::warn;
 
 /// Current schema version for `.scenery-managed.json`.
@@ -147,8 +149,27 @@ pub fn write_file_marker_with(
 /// Returns `Err` only for I/O or JSON parse errors; a version mismatch is
 /// tolerated and returned as `Ok(Some(...))` with the raw struct so the caller
 /// can decide.
+///
+/// Windows: the sidecar is read only when it is a plain file. A link or any
+/// other reparse point (an online-only file) is never followed or opened
+/// and reads as no sidecar, so it proves nothing.
 pub fn read_file_marker(dir_path: &Path) -> Result<Option<ManagedMarkerFile>> {
     let marker_path = dir_path.join(MANAGED_MARKER_FILENAME);
+    #[cfg(windows)]
+    match scenery_core::reparse::classify(&marker_path)
+        .with_context(|| format!("failed to read marker file: {}", marker_path.display()))?
+    {
+        scenery_core::reparse::Entry::Missing => return Ok(None),
+        scenery_core::reparse::Entry::File => {}
+        _ => {
+            debug!(
+                path = %marker_path.display(),
+                "managed_paths/marker: .scenery-managed.json is not a plain file; not read"
+            );
+            return Ok(None);
+        }
+    }
+    #[cfg(unix)]
     if !marker_path.exists() {
         return Ok(None);
     }
@@ -820,9 +841,17 @@ fn tree_is_exactly_recorded(dir: &Path, row: &ManagedPathMarker, prov: &Provenan
     if prov.tree_hash.as_deref() == Some(survey.tree_hash.as_str()) {
         return true;
     }
+    let skill_md = dir.join("SKILL.md");
+    // Windows: never read through a link or open an online-only file.
+    #[cfg(windows)]
+    if !matches!(
+        scenery_core::reparse::classify(&skill_md),
+        Ok(scenery_core::reparse::Entry::File)
+    ) {
+        return false;
+    }
     survey.files == 1
-        && std::fs::read(dir.join("SKILL.md"))
-            .is_ok_and(|b| super::drift::hex_sha256(&b) == row.source_sha256)
+        && std::fs::read(&skill_md).is_ok_and(|b| super::drift::hex_sha256(&b) == row.source_sha256)
 }
 
 /// Remember that `link` is a copy Scenery materialised from `canonical`.

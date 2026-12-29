@@ -391,3 +391,31 @@ fn a_folder_swapped_for_a_link_after_its_check_is_removed_as_the_link() {
         b"keep"
     );
 }
+
+/// A removal that met a sharing violation may have gone through anyway
+/// (the holder let go as the call returned): a later attempt that finds
+/// nothing there is done, not an error. A rename gets no such pass, and a
+/// first attempt that finds nothing is still `NotFound`.
+#[cfg(windows)]
+#[test]
+fn a_retried_removal_that_finds_nothing_left_succeeded() {
+    let sharing = || io::Error::from_raw_os_error(32);
+    let gone = || io::Error::from(io::ErrorKind::NotFound);
+    let mut calls = 0;
+    let out = retry_remove(String::new, false, || {
+        calls += 1;
+        Err(if calls == 1 { sharing() } else { gone() })
+    });
+    assert!(out.is_ok(), "{out:?}");
+    assert_eq!(calls, 2);
+
+    let first = retry_remove(String::new, false, || Err(gone()));
+    assert_eq!(first.unwrap_err().kind(), io::ErrorKind::NotFound);
+
+    let mut calls = 0;
+    let rename = retry(String::new, false, || {
+        calls += 1;
+        Err(if calls == 1 { sharing() } else { gone() })
+    });
+    assert_eq!(rename.unwrap_err().kind(), io::ErrorKind::NotFound);
+}
