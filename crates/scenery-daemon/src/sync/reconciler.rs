@@ -5979,6 +5979,10 @@ mod revoke_sweep_tests;
 #[path = "revoke_sweep_windows_tests.rs"]
 mod revoke_sweep_windows_tests;
 
+#[cfg(all(test, windows))]
+#[path = "revoke_sweep_one_handle_windows_tests.rs"]
+mod revoke_sweep_one_handle_windows_tests;
+
 /// Remove `managed-mcp.json.tmp*` left by a crash between the write and the
 /// rename. Call at daemon start, before anything writes the file.
 pub(crate) fn clean_stale_managed_mcp_temp(root: &std::path::Path) {

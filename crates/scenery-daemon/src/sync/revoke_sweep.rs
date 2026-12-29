@@ -22,7 +22,10 @@
 //! The fingerprint of one entry is, on unix, path, mode, size, mtime ns,
 //! ctime ns and inode; on Windows, path, attributes, size, last write and
 //! change time (100 ns) and the volume serial plus 128-bit file id, read from
-//! a handle opened for no access (`stat_text`). A restored mtime does not hide
+//! a handle opened for no access (`stat_text`); the Windows walk reads an
+//! entry's own stat, its stat text, its drive and a plain folder's real path
+//! through that one handle (`win::entry`), and falls back to the separate
+//! calls whenever one step fails. A restored mtime does not hide
 //! a change: the change time moves with it, and a file renamed over another
 //! has a new inode or file id. Where that does not hold the walk counts as
 //! changed on every pass (a filesystem other than NTFS or ReFS on Windows,
@@ -404,11 +407,27 @@ impl Unseen {
 /// What the walk could not see, by cause and root.
 type UnseenSet = BTreeSet<(Unseen, PathBuf)>;
 
+/// How one watched root is folded in (`Walk::visit`).
+type Visit = fn(&mut Walk, &mut Sha256, &Path, bool, usize);
+
 /// The digests, and what could not be seen in which root.
 fn walk_world(
     root_dir: &Path,
     max_entries: usize,
     max_time: Duration,
+) -> (Vec<(String, String)>, UnseenSet) {
+    #[cfg(unix)]
+    let visit: Visit = Walk::visit;
+    #[cfg(windows)]
+    let visit: Visit = Walk::visit_one_handle;
+    walk_world_by(root_dir, max_entries, max_time, visit)
+}
+
+fn walk_world_by(
+    root_dir: &Path,
+    max_entries: usize,
+    max_time: Duration,
+    visit: Visit,
 ) -> (Vec<(String, String)>, UnseenSet) {
     let roots = watched(root_dir);
     let mut walk = Walk {
@@ -446,7 +465,7 @@ fn walk_world(
                 h.update(b"\0unreadable-root\0");
             }
         }
-        walk.visit(&mut h, p, *deep, 0);
+        visit(&mut walk, &mut h, p, *deep, 0);
         out.push((p.display().to_string(), hex::encode(h.finalize())));
     }
     if !walk.unseen.is_empty() {
@@ -532,6 +551,59 @@ fn fs_sees_rewrites(p: &Path) -> Result<bool, String> {
     win::fs_sees_rewrites(p)
 }
 
+/// The Windows walk's file system calls that open a handle (each is one
+/// `CreateFileW` through every file system filter), counted in tests.
+#[cfg(windows)]
+fn lstat(p: &Path) -> std::io::Result<std::fs::Metadata> {
+    count_open();
+    std::fs::symlink_metadata(p)
+}
+
+#[cfg(windows)]
+fn stat(p: &Path) -> std::io::Result<std::fs::Metadata> {
+    count_open();
+    std::fs::metadata(p)
+}
+
+#[cfg(windows)]
+fn canon(p: &Path) -> std::io::Result<PathBuf> {
+    count_open();
+    scenery_core::path_key::canonical(p)
+}
+
+#[cfg(windows)]
+fn list(p: &Path) -> std::io::Result<std::fs::ReadDir> {
+    count_list();
+    std::fs::read_dir(p)
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    /// Handle opens and folder listings of the walk on this thread.
+    static OPENS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(windows)]
+#[inline]
+fn count_open() {
+    #[cfg(all(test, windows))]
+    OPENS.with(|c| c.set((c.get().0 + 1, c.get().1)));
+}
+
+#[cfg(windows)]
+#[inline]
+fn count_list() {
+    #[cfg(all(test, windows))]
+    OPENS.with(|c| c.set((c.get().0, c.get().1 + 1)));
+}
+
+/// Test hook: `(handle opens, folder listings)` of the walk on this thread
+/// since the last call, then reset.
+#[cfg(all(test, windows))]
+pub(super) fn take_opens_for_test() -> (u64, u64) {
+    OPENS.with(|c| c.replace((0, 0)))
+}
+
 struct Walk {
     /// Real paths of folders already listed (loop and duplicate guard).
     visited: HashSet<PathBuf>,
@@ -570,7 +642,9 @@ impl Walk {
 
     /// Folds `p` into `h`: its own stat, and when it is a link also its
     /// target's; a folder (or a link to one) is listed, to every level when
-    /// `deep`. Stat only.
+    /// `deep`. Stat only. On Windows this is the reference the one-handle
+    /// walk ([`Walk::visit_one_handle`]) is tested against.
+    #[cfg(any(unix, test))]
     fn visit(&mut self, h: &mut Sha256, p: &Path, deep: bool, depth: usize) {
         h.update(p.as_os_str().as_encoded_bytes());
         let Ok(own) = std::fs::symlink_metadata(p) else {
@@ -652,6 +726,7 @@ impl Walk {
     /// Folds one stat of `p`: its own (`own`, `m` from `symlink_metadata`)
     /// or, for a link, its target's (`m` from `metadata`). One that could
     /// not be read is unseen: counted as changed.
+    #[cfg(any(unix, test))]
     fn fold_stat(&mut self, h: &mut Sha256, p: &Path, m: &std::fs::Metadata, own: bool) {
         match stat_text(p, m, own) {
             Ok(text) => h.update(text.as_bytes()),
@@ -677,6 +752,7 @@ impl Walk {
     }
 
     /// One entry of a one-level folder: its stat, and its target's when a link.
+    #[cfg(any(unix, test))]
     fn stat_only(&mut self, h: &mut Sha256, k: &Path) {
         h.update(k.as_os_str().as_encoded_bytes());
         match std::fs::symlink_metadata(k) {
@@ -694,6 +770,174 @@ impl Walk {
                         match std::fs::metadata(k) {
                             Ok(t) => self.fold_stat(h, k, &t, false),
                             Err(_) => h.update(b"\0dangling"),
+                        }
+                    }
+                }
+            }
+        }
+        h.update([0]);
+    }
+}
+
+/// One entry as the Windows walk folds it.
+#[cfg(windows)]
+struct Facts {
+    is_symlink: bool,
+    is_dir: bool,
+    /// The stat text, or why it could not be read.
+    text: Result<String, String>,
+    /// `device_of(p)` when it was read from the same handle (the entry's own,
+    /// opened as `win::volume_of` opens it); `None`: ask `device_of`.
+    volume: Option<Option<u64>>,
+    /// `canonical(p)` when it was read from the same handle (a plain folder);
+    /// `None`: ask `canonical`.
+    real: Option<PathBuf>,
+}
+
+/// `p`'s own entry: from one handle (`win::entry`), else exactly as the
+/// reference reads it (`symlink_metadata`, then `stat_text`). `None`: absent.
+#[cfg(windows)]
+fn own_facts(p: &Path, want_real: bool) -> Option<Facts> {
+    if let Some(e) = win::entry(p, true, want_real) {
+        return Some(Facts {
+            is_symlink: e.is_symlink,
+            is_dir: e.is_dir,
+            text: Ok(text_of(&e.info, e.len)),
+            volume: Some(Some(e.info.volume)),
+            real: e.final_path.map(|f| scenery_core::path_key::normalize(&f)),
+        });
+    }
+    let m = lstat(p).ok()?;
+    Some(Facts {
+        is_symlink: m.file_type().is_symlink(),
+        is_dir: m.is_dir(),
+        text: stat_text(p, &m, true),
+        volume: None,
+        real: None,
+    })
+}
+
+/// A link's followed target: `(is_dir, stat text)` from one handle, else as
+/// the reference reads it (`metadata`, then `stat_text`). `None`: dangling.
+#[cfg(windows)]
+fn target_facts(p: &Path) -> Option<(bool, Result<String, String>)> {
+    if let Some(e) = win::entry(p, false, false) {
+        return Some((e.is_dir, Ok(text_of(&e.info, e.len))));
+    }
+    let t = stat(p).ok()?;
+    Some((t.is_dir(), stat_text(p, &t, false)))
+}
+
+/// The Windows walk: [`Walk::visit`] and [`Walk::stat_only`] step for step,
+/// with each entry's own stat, its stat text, its drive and (for a plain
+/// folder) its real path read through one handle, and a link's target
+/// through one more. A link's real path and the drive checks of its target
+/// are still made with their own calls, at the same points.
+#[cfg(windows)]
+impl Walk {
+    fn fold_text(&mut self, h: &mut Sha256, text: Result<String, String>) {
+        match text {
+            Ok(text) => h.update(text.as_bytes()),
+            Err(e) => {
+                self.log_error(&e);
+                self.miss(Unseen::Unreadable);
+                h.update(UNREADABLE.as_bytes());
+            }
+        }
+    }
+
+    fn visit_one_handle(&mut self, h: &mut Sha256, p: &Path, deep: bool, depth: usize) {
+        h.update(p.as_os_str().as_encoded_bytes());
+        let Some(own) = own_facts(p, true) else {
+            h.update(b"\0absent\0");
+            return;
+        };
+        let Facts {
+            is_symlink: linked,
+            is_dir: own_dir,
+            text,
+            volume,
+            real,
+        } = own;
+        self.fold_text(h, text);
+        let mut is_dir = own_dir;
+        let mut real: Option<PathBuf> = real;
+        let mut resolve = || {
+            real.get_or_insert_with(|| canon(p).unwrap_or_else(|_| p.to_path_buf()))
+                .clone()
+        };
+        if linked {
+            if self.refuses_link(&resolve()) {
+                self.miss(Unseen::RefusedLink);
+                h.update(b"\0refused\0");
+                return;
+            }
+            match target_facts(p) {
+                Some((dir, text)) => {
+                    h.update(b"\0->");
+                    self.fold_text(h, text);
+                    is_dir = dir;
+                }
+                None => {
+                    h.update(b"\0dangling\0");
+                    return;
+                }
+            }
+        }
+        h.update([0]);
+        if !is_dir {
+            return;
+        }
+        if depth > 0
+            && self.base_dev.is_some()
+            && volume.unwrap_or_else(|| device_of(p)) != self.base_dev
+        {
+            self.miss(Unseen::OtherDrive);
+            h.update(b"\0other-fs\0");
+            return;
+        }
+        if !self.visited.insert(resolve()) {
+            return;
+        }
+        if depth >= MAX_DEPTH {
+            h.update(b"\0depth\0");
+            return;
+        }
+        let Ok(rd) = list(p) else {
+            return;
+        };
+        let mut kids: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        kids.sort();
+        for k in kids {
+            if self.budget == 0 || Instant::now() >= self.deadline {
+                self.miss(Unseen::WalkLimit);
+                h.update(b"\0cap\0");
+                return;
+            }
+            self.budget -= 1;
+            if deep {
+                self.visit_one_handle(h, &k, true, depth + 1);
+            } else {
+                self.stat_only_one_handle(h, &k);
+            }
+        }
+    }
+
+    fn stat_only_one_handle(&mut self, h: &mut Sha256, k: &Path) {
+        h.update(k.as_os_str().as_encoded_bytes());
+        match own_facts(k, false) {
+            None => h.update(b"\0absent\0"),
+            Some(own) => {
+                self.fold_text(h, own.text);
+                if own.is_symlink {
+                    let real = canon(k).unwrap_or_else(|_| k.to_path_buf());
+                    if self.refuses_link(&real) {
+                        self.miss(Unseen::RefusedLink);
+                        h.update(b"\0refused");
+                    } else {
+                        match target_facts(k) {
+                            Some((_, text)) => self.fold_text(h, text),
+                            None => h.update(b"\0dangling"),
                         }
                     }
                 }
@@ -743,15 +987,16 @@ fn stat_text(_p: &Path, m: &std::fs::Metadata, _own: bool) -> Result<String, Str
 fn stat_text(p: &Path, m: &std::fs::Metadata, own: bool) -> Result<String, String> {
     use std::os::windows::fs::MetadataExt;
     let i = win::query(p, opens_itself(m.file_attributes(), own))?;
-    Ok(format!(
+    Ok(text_of(&i, m.len()))
+}
+
+/// The stat text of one entry: `|attributes|len|last write|change time|volume:file id`.
+#[cfg(windows)]
+fn text_of(i: &win::Info, len: u64) -> String {
+    format!(
         "|{:x}|{}|{}|{}|{:x}:{:032x}",
-        i.attributes,
-        m.len(),
-        i.last_write,
-        i.change_time,
-        i.volume,
-        i.file_id
-    ))
+        i.attributes, len, i.last_write, i.change_time, i.volume, i.file_id
+    )
 }
 
 /// Whether the stat opens `p` itself (`FILE_FLAG_OPEN_REPARSE_POINT`): only
@@ -803,6 +1048,16 @@ pub(super) fn walk_world_for_test(
     root_dir: &Path,
 ) -> (Vec<(String, String)>, Vec<(Unseen, PathBuf)>) {
     let (d, u) = walk_world(root_dir, MAX_ENTRIES, MAX_WALK);
+    (d, u.into_iter().collect())
+}
+
+/// Test hook: the walk as it was before the Windows one-handle stat
+/// (`Walk::visit`), kept as the reference the Windows walk must equal.
+#[cfg(all(test, windows))]
+pub(super) fn walk_world_reference_for_test(
+    root_dir: &Path,
+) -> (Vec<(String, String)>, Vec<(Unseen, PathBuf)>) {
+    let (d, u) = walk_world_by(root_dir, MAX_ENTRIES, MAX_WALK, Walk::visit);
     (d, u.into_iter().collect())
 }
 

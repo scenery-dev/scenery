@@ -4,16 +4,28 @@
 //! `FileIdInfo` for the volume serial and 128-bit file id. All stable
 //! `windows-sys` calls; `std::fs::Metadata` exposes neither the change time
 //! nor the file id on stable Rust.
+//!
+//! [`entry`] reads, from that one handle, also what `std::fs::symlink_metadata`
+//! or `std::fs::metadata` reads from the handle it opens itself (the same
+//! open: no access, all sharing, `FILE_FLAG_BACKUP_SEMANTICS`, plus
+//! `FILE_FLAG_OPEN_REPARSE_POINT` for the entry's own stat), and a plain
+//! folder's final path, so the walk opens one handle per entry, not two to
+//! four. Directory listing data is not used for any of it: NTFS updates it
+//! lazily (a file written through an open handle or another hard link), so
+//! it does not give the same facts.
 
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::OsString;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FileBasicInfo, FileIdInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION,
-    FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateFileW, FileAttributeTagInfo, FileBasicInfo, FileIdInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING, VOLUME_NAME_DOS,
 };
 
 /// What the fingerprint folds in for one entry.
@@ -35,6 +47,7 @@ fn last_error(call: &str) -> String {
 /// Opens `p` for no access. `own_link`: open a reparse point itself, never
 /// what it points to.
 fn open(p: &Path, own_link: bool) -> Result<OwnedHandle, String> {
+    super::count_open();
     let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
     if own_link {
@@ -96,6 +109,11 @@ fn ids(h: &OwnedHandle) -> Result<(u64, u128), String> {
 /// error code when it cannot be opened or queried.
 pub(super) fn query(p: &Path, own_link: bool) -> Result<Info, String> {
     let h = open(p, own_link)?;
+    read_info(&h)
+}
+
+/// What [`query`] reads from its handle.
+fn read_info(h: &OwnedHandle) -> Result<Info, String> {
     let mut basic = FILE_BASIC_INFO::default();
     // SAFETY: `h` is open; the buffer is a FILE_BASIC_INFO of the size passed.
     let ok = unsafe {
@@ -109,7 +127,7 @@ pub(super) fn query(p: &Path, own_link: bool) -> Result<Info, String> {
     if ok == 0 {
         return Err(last_error("GetFileInformationByHandleEx(FileBasicInfo)"));
     }
-    let (volume, file_id) = ids(&h)?;
+    let (volume, file_id) = ids(h)?;
     Ok(Info {
         attributes: basic.FileAttributes,
         last_write: basic.LastWriteTime,
@@ -117,6 +135,109 @@ pub(super) fn query(p: &Path, own_link: bool) -> Result<Info, String> {
         volume,
         file_id,
     })
+}
+
+/// What one handle tells about an entry, for the walk.
+pub(super) struct Entry {
+    /// `Metadata::file_type().is_symlink()`: a reparse point whose tag is a
+    /// name surrogate (a symlink, a junction or a mount point).
+    pub is_symlink: bool,
+    /// `Metadata::is_dir()`: a folder that is not such a link.
+    pub is_dir: bool,
+    /// `Metadata::len()`.
+    pub len: u64,
+    /// What [`query`] gives.
+    pub info: Info,
+    /// The final path (`GetFinalPathNameByHandleW`, `VOLUME_NAME_DOS`, what
+    /// `std::fs::canonicalize` returns), only when asked for and the entry is
+    /// a folder that is no reparse point at all; else `None`.
+    pub final_path: Option<PathBuf>,
+}
+
+/// `p` through ONE handle, opened as [`query`] opens it with `own_link`:
+/// what `std::fs::symlink_metadata` (`own_link`) or `std::fs::metadata` (not
+/// `own_link`) and [`query`] would each read from their own handle. Those
+/// open `p` with the same access, sharing and flags (std 1.99
+/// `sys::fs::windows::metadata`: access 0, `FILE_FLAG_BACKUP_SEMANTICS`, and
+/// `FILE_FLAG_OPEN_REPARSE_POINT` for `symlink_metadata`; `query` sets that
+/// flag only on a reparse point, and on anything else it changes nothing),
+/// so they reach the same file, and std's `file_attr` is read here the same
+/// way: `GetFileInformationByHandle`, then `FileAttributeTagInfo` for a
+/// reparse point. `None` when any step fails: the caller then makes the
+/// separate calls, which fail or fall back exactly as before (std's
+/// directory-listing fallback for a locked file, its long-path form, a
+/// handle query that fails).
+pub(super) fn entry(p: &Path, own_link: bool, want_final: bool) -> Option<Entry> {
+    let h = open(p, own_link).ok()?;
+    let mut bh = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `h` is open; `bh` is a writable BY_HANDLE_FILE_INFORMATION.
+    if unsafe { GetFileInformationByHandle(h.as_raw_handle(), &mut bh) } == 0 {
+        return None;
+    }
+    let attributes = bh.dwFileAttributes;
+    let reparse = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    let mut tag = 0;
+    if reparse {
+        let mut t = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: `h` is open; the buffer is a FILE_ATTRIBUTE_TAG_INFO of the
+        // size passed.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                h.as_raw_handle(),
+                FileAttributeTagInfo,
+                (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+                std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        if t.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            tag = t.ReparseTag;
+        }
+    }
+    // std's `FileType::new`: a name-surrogate tag makes it a link.
+    let is_symlink = reparse && tag & 0x2000_0000 != 0;
+    let is_dir = !is_symlink && attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let info = read_info(&h).ok()?;
+    let final_path = if want_final && is_dir && !reparse {
+        Some(final_path(&h)?)
+    } else {
+        None
+    };
+    Some(Entry {
+        is_symlink,
+        is_dir,
+        len: u64::from(bh.nFileSizeLow) | (u64::from(bh.nFileSizeHigh) << 32),
+        info,
+        final_path,
+    })
+}
+
+/// `GetFinalPathNameByHandleW(VOLUME_NAME_DOS)`, read as std's
+/// `canonicalize` reads it from its own handle (grown until it fits).
+fn final_path(h: &OwnedHandle) -> Option<PathBuf> {
+    let mut buf = vec![0u16; 512];
+    loop {
+        // SAFETY: `h` is open; `buf` is writable for the length passed.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(
+                h.as_raw_handle(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            return Some(PathBuf::from(OsString::from_wide(&buf[..n])));
+        }
+        // Too small: `n` is the size needed, NUL included (never equal to
+        // the buffer's length; grown anyway so the loop always ends).
+        buf.resize(n.max(buf.len() + 1), 0);
+    }
 }
 
 /// The volume serial of `p` itself (a reparse point is not followed), the
