@@ -160,8 +160,20 @@ fn mask_segments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut seg = String::new();
     let mut mask_next = false;
-    let flush = |seg: &mut String, out: &mut String, mask_next: &mut bool| {
+    // `next`: the delimiter after the segment. `[REDACTED]` is a segment
+    // `REDACTED` between `[` and `]` (both delimiters): what this function
+    // wrote before, left as it is so a second pass changes nothing.
+    let flush = |seg: &mut String, out: &mut String, mask_next: &mut bool, next: Option<char>| {
         if seg.is_empty() {
+            return;
+        }
+        let ours = seg.as_str() == &REDACTED[1..REDACTED.len() - 1]
+            && out.ends_with('[')
+            && next == Some(']');
+        if ours {
+            out.push_str(seg);
+            *mask_next = false;
+            seg.clear();
             return;
         }
         let scheme = seg.eq_ignore_ascii_case("bearer") || seg.eq_ignore_ascii_case("basic");
@@ -179,13 +191,13 @@ fn mask_segments(text: &str) -> String {
     };
     for c in text.chars() {
         if is_delim(c) {
-            flush(&mut seg, &mut out, &mut mask_next);
+            flush(&mut seg, &mut out, &mut mask_next, Some(c));
             out.push(c);
         } else {
             seg.push(c);
         }
     }
-    flush(&mut seg, &mut out, &mut mask_next);
+    flush(&mut seg, &mut out, &mut mask_next, None);
     out
 }
 

@@ -628,6 +628,15 @@ pub struct ApprovedServersResponse {
     pub servers: Vec<ApprovedServerEntry>,
 }
 
+/// What the backend did with an audit batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditUpload {
+    Accepted,
+    /// Refused for its content (HTTP 400, 413 or 422): sending the same rows
+    /// again can never succeed.
+    Rejected(u16),
+}
+
 /// A single audit event ready for upload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEventPayload {
@@ -902,9 +911,13 @@ impl RegistryClient {
     /// The backend requires authentication on `POST /api/runner/audit`; if no
     /// token is present the request is sent unauthenticated and will be
     /// rejected with 401 once the backend enables auth enforcement.
-    pub fn upload_audit_batch(&self, events: &[AuditEventPayload]) -> Result<()> {
+    /// `POST /api/runner/audit`. `Ok(Rejected)` for a 400, 413 or 422 (the
+    /// same bytes can never succeed, so the caller splits or drops the
+    /// batch); a network failure, 401, 5xx or any other status is `Err`, so
+    /// the rows stay queued.
+    pub fn upload_audit_batch(&self, events: &[AuditEventPayload]) -> Result<AuditUpload> {
         if events.is_empty() {
-            return Ok(());
+            return Ok(AuditUpload::Accepted);
         }
 
         let url = format!("{}/api/runner/audit", self.base_url.trim_end_matches('/'));
@@ -929,13 +942,15 @@ impl RegistryClient {
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
 
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().unwrap_or_default();
-            anyhow::bail!("audit upload failed (HTTP {status}): {body}");
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(AuditUpload::Accepted);
         }
-
-        Ok(())
+        if matches!(status.as_u16(), 400 | 413 | 422) {
+            return Ok(AuditUpload::Rejected(status.as_u16()));
+        }
+        let body = resp.text().unwrap_or_default();
+        anyhow::bail!("audit upload failed (HTTP {status}): {body}");
     }
 
     /// Upload crash records (`POST /api/sync/crash-reports`, at most 10).
@@ -2278,8 +2293,8 @@ impl MockRegistryClient {
         })
     }
 
-    pub fn upload_audit_batch(&self, _events: &[AuditEventPayload]) -> Result<()> {
-        Ok(())
+    pub fn upload_audit_batch(&self, _events: &[AuditEventPayload]) -> Result<AuditUpload> {
+        Ok(AuditUpload::Accepted)
     }
 
     pub fn health_check(&self) -> Result<bool> {

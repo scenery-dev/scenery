@@ -1,5 +1,5 @@
 use crate::{
-    registry::{AuditEventPayload, RegistryClient},
+    registry::{AuditEventPayload, AuditUpload, RegistryClient},
     state::AppState,
 };
 use anyhow::{Context, Result};
@@ -98,6 +98,14 @@ pub struct SqliteAuditBuffer {
 /// Flush when this many events are pending, regardless of the 30-s timer.
 const FLUSH_BATCH_SIZE: usize = 100;
 
+/// Most rows sent in one audit POST.
+const UPLOAD_BATCH: usize = 100;
+
+/// Most audit POSTs one flush makes (a rejected batch split in half counts
+/// each half), so a large backlog cannot stall a sync tick or the shutdown
+/// flush: what is left goes on the next flush.
+const MAX_POSTS_PER_FLUSH: usize = 20;
+
 impl SqliteAuditBuffer {
     pub fn new(registry: Arc<RegistryClient>, state: &AppState) -> Self {
         Self {
@@ -122,80 +130,125 @@ impl SqliteAuditBuffer {
         Ok(())
     }
 
-    /// Read all un-uploaded rows and attempt to upload them.
-    /// Deletes rows only on success; leaves them for retry on failure.
+    /// Uploads un-uploaded rows, oldest first, at most [`UPLOAD_BATCH`] per
+    /// POST and [`MAX_POSTS_PER_FLUSH`] POSTs per call; each batch the
+    /// backend took is deleted before the next is sent. A batch refused for
+    /// its content (400, 413, 422) is split in half and each half sent again;
+    /// a single row still refused is dropped with one warn line naming its
+    /// event type and row id (never its body). Any other failure keeps the
+    /// rows and ends the flush with the error. Returns the rows uploaded.
     fn upload_pending(&self) -> Result<usize> {
         let conn =
             Connection::open(&self.db_path).context("failed to open state DB for audit flush")?;
-
-        // Collect pending events.
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, event_type, payload, created_at FROM audit_events WHERE uploaded = 0 ORDER BY id",
-            )
-            .context("failed to prepare audit query")?;
-
-        struct Row {
-            id: i64,
-            event_type: String,
-            payload_json: String,
-            created_at: i64,
-        }
-
-        let rows: Vec<Row> = stmt
-            .query_map([], |row| {
-                Ok(Row {
-                    id: row.get(0)?,
-                    event_type: row.get(1)?,
-                    payload_json: row.get(2)?,
-                    created_at: row.get(3)?,
-                })
-            })
-            .context("failed to query audit events")?
-            .collect::<rusqlite::Result<_>>()
-            .context("failed to collect audit rows")?;
-
-        if rows.is_empty() {
-            return Ok(0);
-        }
-
-        let payloads: Vec<AuditEventPayload> = rows
-            .iter()
-            .map(|r| {
-                let payload: serde_json::Value =
-                    serde_json::from_str(&r.payload_json).unwrap_or(serde_json::Value::Null);
-                AuditEventPayload {
-                    event_type: r.event_type.clone(),
-                    payload,
-                    created_at: r.created_at,
+        let mut posts = 0usize;
+        let mut sent = 0usize;
+        loop {
+            let rows = pending_rows(&conn, UPLOAD_BATCH)?;
+            if rows.is_empty() {
+                break;
+            }
+            let full = rows.len() == UPLOAD_BATCH;
+            // Work stack of row ranges; the first half is pushed last so the
+            // oldest rows go first.
+            let mut work: Vec<(usize, usize)> = vec![(0, rows.len())];
+            while let Some((start, end)) = work.pop() {
+                if posts >= MAX_POSTS_PER_FLUSH {
+                    debug!(sent, "audit flush reached its batch cap; the rest waits");
+                    return Ok(sent);
                 }
-            })
-            .collect();
-
-        let count = payloads.len();
-        self.registry
-            .upload_audit_batch(&payloads)
-            .context("failed to upload audit batch to registry")?;
-
-        // Upload succeeded: delete the rows we just sent.
-        let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
-        // Build a parameterized DELETE for all IDs in the batch.
-        // SQLite supports up to 999 variables; our 100-event batch is well under.
-        let placeholders: String = ids
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!("?{}", i + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let delete_sql = format!("DELETE FROM audit_events WHERE id IN ({placeholders})");
-        let params_ref: Vec<&dyn rusqlite::ToSql> =
-            ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-        conn.execute(&delete_sql, params_ref.as_slice())
-            .context("failed to delete uploaded audit events")?;
-
-        debug!(count, "audit batch uploaded and cleared");
-        Ok(count)
+                posts += 1;
+                let chunk = &rows[start..end];
+                let payloads: Vec<AuditEventPayload> =
+                    chunk.iter().map(PendingRow::payload).collect();
+                match self
+                    .registry
+                    .upload_audit_batch(&payloads)
+                    .context("failed to upload audit batch to registry")?
+                {
+                    AuditUpload::Accepted => {
+                        delete_rows(&conn, chunk)?;
+                        sent += chunk.len();
+                    }
+                    AuditUpload::Rejected(status) if chunk.len() == 1 => {
+                        warn!(
+                            event_type = %chunk[0].event_type,
+                            row_id = chunk[0].id,
+                            status,
+                            "registry rejected an audit event; dropping it"
+                        );
+                        delete_rows(&conn, chunk)?;
+                    }
+                    AuditUpload::Rejected(_) => {
+                        let mid = start + chunk.len() / 2;
+                        work.push((mid, end));
+                        work.push((start, mid));
+                    }
+                }
+            }
+            if !full {
+                break;
+            }
+        }
+        if sent > 0 {
+            debug!(count = sent, "audit batches uploaded and cleared");
+        }
+        Ok(sent)
     }
+}
+
+struct PendingRow {
+    id: i64,
+    event_type: String,
+    payload_json: String,
+    created_at: i64,
+}
+
+impl PendingRow {
+    fn payload(&self) -> AuditEventPayload {
+        AuditEventPayload {
+            event_type: self.event_type.clone(),
+            payload: serde_json::from_str(&self.payload_json).unwrap_or(serde_json::Value::Null),
+            created_at: self.created_at,
+        }
+    }
+}
+
+/// The oldest `limit` un-uploaded rows.
+fn pending_rows(conn: &Connection, limit: usize) -> Result<Vec<PendingRow>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, event_type, payload, created_at FROM audit_events \
+             WHERE uploaded = 0 ORDER BY id LIMIT ?1",
+        )
+        .context("failed to prepare audit query")?;
+    let rows = stmt
+        .query_map(params![limit as i64], |row| {
+            Ok(PendingRow {
+                id: row.get(0)?,
+                event_type: row.get(1)?,
+                payload_json: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })
+        .context("failed to query audit events")?
+        .collect::<rusqlite::Result<_>>()
+        .context("failed to collect audit rows")?;
+    Ok(rows)
+}
+
+/// Deletes `rows` (at most [`UPLOAD_BATCH`], well under SQLite's variable
+/// limit).
+fn delete_rows(conn: &Connection, rows: &[PendingRow]) -> Result<()> {
+    let placeholders: String = (1..=rows.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let delete_sql = format!("DELETE FROM audit_events WHERE id IN ({placeholders})");
+    let params_ref: Vec<&dyn rusqlite::ToSql> =
+        rows.iter().map(|r| &r.id as &dyn rusqlite::ToSql).collect();
+    conn.execute(&delete_sql, params_ref.as_slice())
+        .context("failed to delete uploaded audit events")?;
+    Ok(())
 }
 
 impl AuditBuffer for SqliteAuditBuffer {
@@ -530,6 +583,155 @@ mod tests {
         assert_eq!(flushed, 3, "events from previous run should be uploaded");
 
         mock.assert();
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
+    }
+
+    // ── Batched flush ─────────────────────────────────────────────────────────
+
+    /// Queues `n` rows straight into `audit_events` (no threshold flush), with
+    /// payload `{"seq": i}`, or `{"seq": i, "poison": true}` for `poison`.
+    fn queue_rows(state: &AppState, n: u32, poison: Option<u32>) {
+        let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+        for i in 0..n {
+            let mut payload = serde_json::json!({ "seq": i });
+            if poison == Some(i) {
+                payload["poison"] = serde_json::json!(true);
+            }
+            insert_audit_event(
+                &conn,
+                &AuditEvent {
+                    event_type: "tool_called".to_string(),
+                    payload,
+                },
+            )
+            .unwrap();
+        }
+    }
+
+    fn remaining(state: &AppState) -> i64 {
+        let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM audit_events", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Every `seq` value in a request body, in order.
+    fn seqs_in(body: &[u8]) -> Vec<u64> {
+        fn walk(v: &serde_json::Value, out: &mut Vec<u64>) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    for (k, x) in m {
+                        if k == "seq" {
+                            if let Some(n) = x.as_u64() {
+                                out.push(n);
+                            }
+                        } else {
+                            walk(x, out);
+                        }
+                    }
+                }
+                serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&serde_json::from_slice(body).unwrap(), &mut out);
+        out
+    }
+
+    /// A mock audit endpoint that records the `seq`s of every POST it took
+    /// (accepted or not) and answers with `status(body)`.
+    /// Every POST the mock took: its status and the `seq`s it carried.
+    type Seen = Arc<Mutex<Vec<(usize, Vec<u64>)>>>;
+
+    fn recording_server(
+        status: impl Fn(&str) -> usize + Send + Sync + 'static,
+    ) -> (mockito::ServerGuard, mockito::Mock, Seen) {
+        let mut server = mockito::Server::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let mock = server
+            .mock("POST", "/api/runner/audit")
+            .with_status_code_from_request(move |req| {
+                let body = req.body().unwrap();
+                let code = status(&String::from_utf8_lossy(body));
+                log.lock().unwrap().push((code, seqs_in(body)));
+                code
+            })
+            .expect_at_least(0)
+            .create();
+        (server, mock, seen)
+    }
+
+    #[test]
+    fn a_backlog_of_250_rows_goes_up_in_three_posts_oldest_first() {
+        let (state, root) = temp_state("batch-250");
+        queue_rows(&state, 250, None);
+        let (server, _mock, seen) = recording_server(|_| 200);
+        let buf = SqliteAuditBuffer::new(Arc::new(RegistryClient::new(server.url())), &state);
+
+        assert_eq!(buf.flush(&state).unwrap(), 250);
+
+        let seen = seen.lock().unwrap();
+        let sizes: Vec<usize> = seen.iter().map(|(_, s)| s.len()).collect();
+        assert_eq!(sizes, vec![100, 100, 50]);
+        let all: Vec<u64> = seen.iter().flat_map(|(_, s)| s.clone()).collect();
+        assert_eq!(all, (0..250u64).collect::<Vec<_>>(), "oldest first");
+        assert_eq!(remaining(&state), 0);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
+    }
+
+    #[test]
+    fn a_poison_row_is_dropped_and_the_other_99_arrive() {
+        let (state, root) = temp_state("batch-poison");
+        queue_rows(&state, 100, Some(37));
+        let (server, _mock, seen) =
+            recording_server(|body| if body.contains("poison") { 422 } else { 200 });
+        let buf = SqliteAuditBuffer::new(Arc::new(RegistryClient::new(server.url())), &state);
+
+        assert_eq!(buf.flush(&state).unwrap(), 99);
+
+        let seen = seen.lock().unwrap();
+        let mut accepted: Vec<u64> = seen
+            .iter()
+            .filter(|(code, _)| *code == 200)
+            .flat_map(|(_, s)| s.clone())
+            .collect();
+        accepted.sort_unstable();
+        let want: Vec<u64> = (0..100u64).filter(|i| *i != 37).collect();
+        assert_eq!(accepted, want);
+        assert_eq!(remaining(&state), 0, "the poison row is dropped");
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
+    }
+
+    #[test]
+    fn a_server_error_keeps_every_row() {
+        let (state, root) = temp_state("batch-500");
+        queue_rows(&state, 150, None);
+        let (server, _mock, seen) = recording_server(|_| 500);
+        let buf = SqliteAuditBuffer::new(Arc::new(RegistryClient::new(server.url())), &state);
+
+        assert!(buf.flush(&state).is_err());
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "the flush stops at the failure"
+        );
+        assert_eq!(remaining(&state), 150);
+        let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
+    }
+
+    #[test]
+    fn a_huge_backlog_is_sent_a_bounded_number_of_batches_per_flush() {
+        let (state, root) = temp_state("batch-cap");
+        let total = (MAX_POSTS_PER_FLUSH as u32 + 3) * UPLOAD_BATCH as u32;
+        queue_rows(&state, total, None);
+        let (server, _mock, seen) = recording_server(|_| 200);
+        let buf = SqliteAuditBuffer::new(Arc::new(RegistryClient::new(server.url())), &state);
+
+        let sent = buf.flush(&state).unwrap();
+        assert_eq!(sent, MAX_POSTS_PER_FLUSH * UPLOAD_BATCH);
+        assert_eq!(seen.lock().unwrap().len(), MAX_POSTS_PER_FLUSH);
+        assert_eq!(remaining(&state), 3 * UPLOAD_BATCH as i64);
         let _ = crate::fs_retry::remove_dir_all(root.as_std_path());
     }
 }

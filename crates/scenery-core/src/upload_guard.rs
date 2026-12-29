@@ -48,7 +48,8 @@ use std::collections::HashMap;
 /// JSON keys whose string values are free text (error words a failing code
 /// path wrote), masked with `path_mask::mask_free_text_with`: the account
 /// and computer names are masked there as words, never in tool names,
-/// slugs or keys.
+/// slugs or keys. `not_uploaded` is the drift report's error words for an
+/// edit that could not be uploaded.
 pub const FREE_TEXT_KEYS: &[&str] = &[
     "error",
     "error_message",
@@ -57,6 +58,7 @@ pub const FREE_TEXT_KEYS: &[&str] = &[
     "reason",
     "text",
     "summary",
+    "not_uploaded",
 ];
 
 /// Replaces a string that still leaks after masking.

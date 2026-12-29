@@ -285,8 +285,9 @@ impl Drop for RunMarkerGuard {
 
 /// The record as it is sent. Windows: its text is redacted again with the
 /// current rules, because a record queued by an earlier build was redacted
-/// with older ones (`redact` leaves its own output as it is). macOS and
-/// Linux: the record as it was written, byte for byte.
+/// with older ones (`redact` run on its own output changes nothing: a
+/// `[REDACTED]` is not wrapped again). macOS and Linux: the record as it
+/// was written, byte for byte.
 fn for_upload(rec: &CrashRecord) -> CrashRecord {
     let mut out = rec.clone();
     if cfg!(windows) {

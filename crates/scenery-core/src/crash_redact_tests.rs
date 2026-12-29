@@ -129,3 +129,27 @@ fn windows_crash_text_is_masked() {
         "panic at ~/x.rs on <host>"
     );
 }
+
+/// Redacting text again leaves it as it is: a `[REDACTED]` after a secret
+/// key is not wrapped a second time (queued Windows crash records are
+/// redacted again at upload).
+#[test]
+fn redact_is_idempotent() {
+    let win_ctx = MaskContext {
+        homes: vec![r"C:\Users\Alice Smith".into()],
+        user_names: vec!["alice".into(), "Alice Smith".into()],
+        host_names: vec!["DESKTOP-7Q2".into()],
+    };
+    let unix_ctx = MaskContext {
+        homes: vec!["/Users/alice".into()],
+        user_names: vec!["alice".into()],
+        ..Default::default()
+    };
+    let text = "password=hunter2 token: abc Authorization: Bearer xyz \
+                https://u:p@h/x?q=1 scn_pat_abc123 api_key=[REDACTED]";
+    for ctx in [&win_ctx, &unix_ctx] {
+        let once = redact(text, ctx);
+        assert!(!once.contains("[[REDACTED]]"), "{once}");
+        assert_eq!(redact(&once, ctx), once);
+    }
+}

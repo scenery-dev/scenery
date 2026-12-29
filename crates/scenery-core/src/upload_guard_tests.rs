@@ -985,3 +985,24 @@ fn windows_senders_send_names_and_typed_values_as_written() {
         m.assert();
     }
 }
+
+#[test]
+fn a_drift_reports_not_uploaded_error_text_is_free_text() {
+    // The drift report puts the error words of a failed edit upload under
+    // `detail.not_uploaded`; the account name there is hidden as a word,
+    // also in a path outside the home.
+    let mut v = json!({"items": [{"slug": "x", "detail": {
+        "path": "~/.agents/skills/x",
+        "reason": "catalog_skill_edited",
+        "not_uploaded": r"could not pack the tree: D:\alice\x holds a link; alice was told",
+    }}]});
+    let g = gv("drift report", &mut v, &win_ctx(), &[]);
+    let text = v["items"][0]["detail"]["not_uploaded"].as_str().unwrap();
+    assert!(!text.to_lowercase().contains("alice"), "{text}");
+    assert!(
+        text == CUT_TEXT || g.cut.is_empty(),
+        "masked or cut: {text} {:?}",
+        g.cut
+    );
+    assert!(FREE_TEXT_KEYS.contains(&"not_uploaded"));
+}
