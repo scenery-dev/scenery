@@ -607,3 +607,24 @@ fn a_plugin_with_case_twin_files_is_refused_before_anything_is_written() {
     assert!(write_plugin_source(&src, &b).is_err());
     assert_eq!(tree_of(&src), before);
 }
+
+/// A plugin that could not be registered leaves no bundled-skills record.
+#[cfg(unix)]
+#[test]
+fn failed_registration_leaves_no_bundled_record() {
+    let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let fake_home = tempfile::tempdir().unwrap();
+    let home_override = scenery_core::home::HomeOverride::set(fake_home.path());
+    // A folder where the file goes: it cannot be written.
+    let installed = fake_home
+        .path()
+        .join(".claude/plugins/installed_plugins.json");
+    std::fs::create_dir_all(&installed).unwrap();
+
+    let result = install_plugin_bundle(&bundle());
+    let recorded = has_bundled_skill_record("superpowers").unwrap();
+    drop(home_override);
+
+    assert!(result.is_err());
+    assert!(!recorded);
+}

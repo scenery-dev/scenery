@@ -164,10 +164,16 @@ pub fn install_plugin_bundle(bundle: &PluginBundle) -> Result<()> {
     copy_dir_recursive(&plugin_src, &cache)
         .with_context(|| format!("plugin_marketplace: failed to populate cache {cache:?}"))?;
 
-    // 3a. Record which registry skills this plugin carries. Imported plugins
+    // 4. Register the marketplace + record the install + enable the plugin.
+    let now = scenery_core::timefmt::now_rfc3339();
+    upsert_known_marketplaces(&home, &mp, &now)?;
+    upsert_installed_plugins(&home, &bundle.slug, &bundle.version, &cache, &now)?;
+
+    // 4a. Record which registry skills this plugin carries. Imported plugins
     //     (verbatim source tree) get an empty set: their skill folders are the
     //     plugin author's, not registry skills, so a skill revoke never strips
-    //     them. Written only once the cache it describes is in place.
+    //     them. Written only once the plugin it
+    //     describes is recorded as installed.
     let registry_skills: Map<String, Value> = if bundle.files.is_empty() {
         bundle
             .skills
@@ -184,10 +190,6 @@ pub fn install_plugin_bundle(bundle: &PluginBundle) -> Result<()> {
         );
     })?;
 
-    // 4. Register the marketplace + record the install + enable the plugin.
-    let now = scenery_core::timefmt::now_rfc3339();
-    upsert_known_marketplaces(&home, &mp, &now)?;
-    upsert_installed_plugins(&home, &bundle.slug, &bundle.version, &cache, &now)?;
     upsert_settings(&home, &mp, &bundle.slug)?;
 
     // 5. Drop the cache of any version this one replaced.

@@ -1710,16 +1710,29 @@ async fn handle_install_plugin(
     }
 }
 
-/// Is another version of this plugin installed here?
+/// Is another version of this plugin installed here? Yes when it cannot be
+/// told: a failure reported for an installed plugin would remove it.
 async fn replaces_installed_plugin(plugin_slug: &str, version: &str) -> bool {
     let (slug, version) = (plugin_slug.to_string(), version.to_string());
     tokio::task::spawn_blocking(move || {
-        crate::managed_paths::list_governed_plugins()
-            .map(|local| local.get(&slug).is_some_and(|v| *v != version))
-            .unwrap_or(false)
+        is_replacement(
+            crate::managed_paths::list_governed_plugins(),
+            &slug,
+            &version,
+        )
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or(true)
+}
+
+fn is_replacement(
+    local: Result<std::collections::HashMap<String, String>>,
+    slug: &str,
+    version: &str,
+) -> bool {
+    local
+        .map(|local| local.get(slug).is_some_and(|v| v != version))
+        .unwrap_or(true)
 }
 
 /// Report a failed plugin install, unless it was to replace an installed
@@ -1943,11 +1956,13 @@ async fn do_install_plugin(
 
 use super::plugin_verify::ImportedPluginContent;
 
-/// Fetch an imported plugin's mirrored source tree from the registry and
-/// verify it against the signed `plugin_version.v1` statement. Any failure
-/// (network, signature, hash, caps) is an error: nothing is written and the
-/// install reports `error`. `access_token` is sent when non-empty: private
-/// plugins are served only to their owner, org-published ones to anyone.
+/// Fetch a plugin version's source tree from the registry and verify it
+/// against the signed `plugin_version.v1` statement. It is empty for a
+/// Scenery-published plugin, which bundles registry skills instead. Any
+/// failure (network, signature, hash, caps) is an error and nothing is
+/// written; `handle_install_plugin` decides whether to report it.
+/// `access_token` is sent when non-empty: private plugins are served only to
+/// their owner, org-published ones to anyone.
 async fn fetch_plugin_version_files(
     state: &Arc<AppState>,
     registry_url: &str,

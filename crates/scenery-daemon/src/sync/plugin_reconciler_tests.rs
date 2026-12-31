@@ -1189,3 +1189,11 @@ async fn new_version_keeps_a_plugin_the_user_disabled_disabled() {
         serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     assert_eq!(after["enabledPlugins"]["hooky@scenery"], false);
 }
+
+#[test]
+fn an_unreadable_install_list_counts_as_a_replacement() {
+    let unreadable = Err(anyhow::anyhow!("no home"));
+    assert!(super::is_replacement(unreadable, "hooky", "1.0.0"));
+    let empty = Ok(std::collections::HashMap::new());
+    assert!(!super::is_replacement(empty, "hooky", "1.0.0"));
+}
