@@ -1616,6 +1616,9 @@ async fn handle_install_plugin(
     stats: &Arc<Mutex<ReconcilerStats>>,
     skill_locks: &SkillLockMap,
 ) -> bool {
+    // Read before anything is written: see `report_plugin_install_failure`.
+    let replacing = replaces_installed_plugin(plugin_slug, version).await;
+
     // Revoke overrides desired state — see the matching check in
     // `handle_install_mcp` for why this must also live at the live-event
     // choke point, not just in the Snapshot arm's pre-dispatch reconcile.
@@ -1640,10 +1643,10 @@ async fn handle_install_plugin(
                 plugin_slug,
                 "reconciler: install blocked — plugin is revoked"
             );
-            report_plugin_installation_status(
+            report_plugin_install_failure(
                 installation_id,
-                "error",
-                Some("blocked: plugin revoked by administrator"),
+                replacing,
+                "blocked: plugin revoked by administrator",
                 registry_url,
                 state,
             )
@@ -1693,10 +1696,10 @@ async fn handle_install_plugin(
         }
         Err(e) => {
             warn!(plugin_slug, error = %e, "reconciler: plugin install failed");
-            report_plugin_installation_status(
+            report_plugin_install_failure(
                 installation_id,
-                "error",
-                Some(&e.to_string()),
+                replacing,
+                &e.to_string(),
                 registry_url,
                 state,
             )
@@ -1705,6 +1708,48 @@ async fn handle_install_plugin(
             false
         }
     }
+}
+
+/// Is another version of this plugin installed here?
+async fn replaces_installed_plugin(plugin_slug: &str, version: &str) -> bool {
+    let (slug, version) = (plugin_slug.to_string(), version.to_string());
+    tokio::task::spawn_blocking(move || {
+        crate::managed_paths::list_governed_plugins()
+            .map(|local| local.get(&slug).is_some_and(|v| *v != version))
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Report a failed plugin install, unless it was to replace an installed
+/// version: the backend leaves `error` rows out of the snapshot and the runner
+/// purges a plugin the snapshot no longer lists, so reporting would remove the
+/// working version. Unreported, the row stays wanted and the next snapshot
+/// tries again.
+async fn report_plugin_install_failure(
+    installation_id: Uuid,
+    replacing: bool,
+    error_message: &str,
+    registry_url: &str,
+    state: &Arc<AppState>,
+) {
+    if replacing {
+        warn!(
+            installation_id = %installation_id,
+            error = error_message,
+            "reconciler: plugin version change failed; the installed version stays"
+        );
+        return;
+    }
+    report_plugin_installation_status(
+        installation_id,
+        "error",
+        Some(error_message),
+        registry_url,
+        state,
+    )
+    .await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5523,7 +5568,7 @@ pub(crate) fn build_derived_plugin_events_blocking(
                     && !record.skills.is_empty()
                     && !crate::managed_paths::has_bundled_skill_record(&record.plugin_slug)
                         .unwrap_or(true);
-                if !local.contains_key(&record.plugin_slug) || legacy {
+                if local.get(&record.plugin_slug) != Some(&record.version) || legacy {
                     events.push(SyncEvent::InstallPlugin {
                         installation_id: record.installation_id,
                         plugin_slug: record.plugin_slug.clone(),
@@ -5534,7 +5579,7 @@ pub(crate) fn build_derived_plugin_events_blocking(
                         skills: record.skills.clone(),
                     });
                 }
-                // Already installed: no event needed.
+                // Installed at the named version: no event needed.
             }
             "deactivated" => {
                 // Should be removed locally. If it's still installed, queue a

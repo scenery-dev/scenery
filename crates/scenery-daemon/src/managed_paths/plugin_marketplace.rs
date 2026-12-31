@@ -149,10 +149,25 @@ pub fn install_plugin_bundle(bundle: &PluginBundle) -> Result<()> {
     // 1. Write the per-plugin dir in the marketplace source (plugin.json + skills).
     write_plugin_source(&plugin_src, bundle)?;
 
-    // 1a. Record which registry skills this plugin carries. Imported plugins
+    // 2. Refresh marketplace.json so the catalog lists this plugin.
+    upsert_marketplace_manifest(&mp, bundle)?;
+
+    // 3. Copy the plugin dir into the install cache.
+    let cache = plugins_dir(&home)
+        .join("cache")
+        .join(MARKETPLACE_NAME)
+        .join(&bundle.slug)
+        .join(&bundle.version);
+    if cache.exists() {
+        fs_retry::remove_dir_all(&cache).ok();
+    }
+    copy_dir_recursive(&plugin_src, &cache)
+        .with_context(|| format!("plugin_marketplace: failed to populate cache {cache:?}"))?;
+
+    // 3a. Record which registry skills this plugin carries. Imported plugins
     //     (verbatim source tree) get an empty set: their skill folders are the
     //     plugin author's, not registry skills, so a skill revoke never strips
-    //     them.
+    //     them. Written only once the cache it describes is in place.
     let registry_skills: Map<String, Value> = if bundle.files.is_empty() {
         bundle
             .skills
@@ -169,26 +184,16 @@ pub fn install_plugin_bundle(bundle: &PluginBundle) -> Result<()> {
         );
     })?;
 
-    // 2. Refresh marketplace.json so the catalog lists this plugin.
-    upsert_marketplace_manifest(&mp, bundle)?;
-
-    // 3. Copy the plugin dir into the install cache.
-    let cache = plugins_dir(&home)
-        .join("cache")
-        .join(MARKETPLACE_NAME)
-        .join(&bundle.slug)
-        .join(&bundle.version);
-    if cache.exists() {
-        fs_retry::remove_dir_all(&cache).ok();
-    }
-    copy_dir_recursive(&plugin_src, &cache)
-        .with_context(|| format!("plugin_marketplace: failed to populate cache {cache:?}"))?;
-
     // 4. Register the marketplace + record the install + enable the plugin.
     let now = scenery_core::timefmt::now_rfc3339();
     upsert_known_marketplaces(&home, &mp, &now)?;
     upsert_installed_plugins(&home, &bundle.slug, &bundle.version, &cache, &now)?;
     upsert_settings(&home, &mp, &bundle.slug)?;
+
+    // 5. Drop the cache of any version this one replaced.
+    if let Some(slug_cache) = cache.parent() {
+        remove_other_versions(slug_cache, &bundle.version);
+    }
 
     info!(
         slug = %bundle.slug,
@@ -615,6 +620,20 @@ pub fn remove_bundled_skill(slug: &str, skill_id: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Remove every version dir under a plugin's cache except `keep`.
+fn remove_other_versions(slug_cache: &Path, keep: &str) {
+    let Ok(entries) = fs::read_dir(slug_cache) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name() != OsStr::new(keep) {
+            if let Err(e) = fs_retry::remove_dir_all(&entry.path()) {
+                debug!(path = ?entry.path(), error = %e, "plugin_marketplace: old cache not removed");
+            }
+        }
+    }
+}
+
 // ── Marketplace source dir ──────────────────────────────────────────────────
 
 fn write_plugin_source(plugin_src: &Path, bundle: &PluginBundle) -> Result<()> {
@@ -832,7 +851,8 @@ fn upsert_settings(home: &Path, mp: &Path, slug: &str) -> Result<()> {
         }
         let enabled = obj.entry("enabledPlugins").or_insert_with(|| json!({}));
         if let Some(enabled) = enabled.as_object_mut() {
-            enabled.insert(key.clone(), json!(true));
+            // A plugin the user switched off stays off across reinstalls.
+            enabled.entry(key.clone()).or_insert(json!(true));
         }
     })
 }

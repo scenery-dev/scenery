@@ -44,11 +44,12 @@ pub(crate) fn backfill_installed_plugins(state: &AppState, records: &[PluginInst
     };
     for r in records {
         let live = matches!(r.state.as_str(), "desired" | "installing" | "installed");
-        if !live || !local.contains_key(&r.plugin_slug) {
+        // The version here, which may still be behind the record's.
+        let Some(version) = local.get(&r.plugin_slug).filter(|_| live) else {
             continue;
-        }
+        };
         let iid = r.installation_id.to_string();
-        if let Err(e) = governed_plugins::record(state, &r.plugin_slug, &iid, &r.version) {
+        if let Err(e) = governed_plugins::record(state, &r.plugin_slug, &iid, version) {
             warn!(plugin_slug = %r.plugin_slug, error = %format!("{e:#}"), "reconciler: could not record plugin installation");
         }
     }

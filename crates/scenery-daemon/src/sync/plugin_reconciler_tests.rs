@@ -956,3 +956,236 @@ async fn imported_plugin_fetch_rejects_unsigned_content() {
     mock.assert_async().await;
     assert!(got.is_err());
 }
+
+// ── A version change of an installed plugin ─────────────────────────────────
+
+/// `hooky` at `version` in the snapshot, with no registry skills.
+#[cfg(unix)]
+fn hooky_record(version: &str) -> PluginInstallationRecord {
+    PluginInstallationRecord {
+        version: version.to_string(),
+        skills: vec![],
+        ..make_record("hooky", install_id(), "desired")
+    }
+}
+
+#[cfg(unix)]
+fn hooky_snapshot(version: &str) -> SyncEvent {
+    SyncEvent::Snapshot {
+        installations: vec![],
+        mcp_installations: None,
+        plugin_installations: vec![hooky_record(version)],
+        revocations: None,
+        org_policy: None,
+        org_id: None,
+    }
+}
+
+#[cfg(unix)]
+fn hooky_install_event(version: &str) -> SyncEvent {
+    SyncEvent::InstallPlugin {
+        installation_id: install_id(),
+        plugin_slug: "hooky".to_string(),
+        plugin_name: "hooky".to_string(),
+        description: "test plugin".to_string(),
+        version: version.to_string(),
+        author: "Scenery".to_string(),
+        skills: vec![],
+    }
+}
+
+/// Install `hooky@1.0.0` for real, so there is a cache dir to keep or remove.
+#[cfg(unix)]
+fn install_hooky_1_0_0() {
+    crate::managed_paths::install_plugin_bundle(&crate::managed_paths::PluginBundle {
+        slug: "hooky".to_string(),
+        name: "hooky".to_string(),
+        description: "test plugin".to_string(),
+        version: "1.0.0".to_string(),
+        author: "Scenery".to_string(),
+        skills: vec![],
+        files: vec![("hooks/check.sh".to_string(), b"old\n".to_vec())],
+        executables: vec![],
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
+fn hooky_cache(home: &std::path::Path, version: &str) -> std::path::PathBuf {
+    home.join(".claude/plugins/cache/scenery/hooky")
+        .join(version)
+}
+
+#[cfg(unix)]
+fn hooky_version() -> Option<String> {
+    crate::managed_paths::list_governed_plugins()
+        .unwrap()
+        .remove("hooky")
+}
+
+#[cfg(unix)]
+async fn mock_hooky_1_1_0(server: &mut mockito::ServerGuard) -> mockito::Mock {
+    let signed = crate::test_support::sign_plugin(
+        &server.url(),
+        "hooky",
+        "1.1.0",
+        &[("hooks/check.sh", CHECK_SH, true)],
+    );
+    let body = serde_json::json!({"components": {
+        "files": {"hooks/check.sh": std::str::from_utf8(CHECK_SH).unwrap()},
+    }, "signed": signed});
+    server
+        .mock("GET", "/api/runner/plugins/hooky/versions/1.1.0")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(body.to_string())
+        .expect(1)
+        .create_async()
+        .await
+}
+
+/// Dispatch one event and wait for the work it started; returns the task count.
+#[cfg(unix)]
+async fn run_event(event: SyncEvent, state: &Arc<AppState>, registry_url: &str) -> usize {
+    let skill_locks: SkillLockMap =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let stats = Arc::new(std::sync::Mutex::new(super::ReconcilerStats::default()));
+    let backend_registry = Arc::new(BackendRegistry::new());
+    let (list_changed_tx, _rx) = tokio::sync::broadcast::channel(16);
+    let mut install_tasks: tokio::task::JoinSet<bool> = tokio::task::JoinSet::new();
+    dispatch_event(
+        event,
+        state,
+        registry_url,
+        &sem,
+        &skill_locks,
+        &stats,
+        &mut install_tasks,
+        &backend_registry,
+        list_changed_tx,
+        None,
+    )
+    .await;
+    let mut completed = 0;
+    while let Some(res) = install_tasks.join_next().await {
+        assert!(res.is_ok(), "task must not panic");
+        completed += 1;
+    }
+    completed
+}
+
+#[cfg(unix)]
+fn assert_hooky_replaced(home: &std::path::Path) {
+    assert_eq!(hooky_version().as_deref(), Some("1.1.0"));
+    assert!(hooky_cache(home, "1.1.0").join("hooks/check.sh").exists());
+    assert!(
+        !hooky_cache(home, "1.0.0").exists(),
+        "the old cache dir goes"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn snapshot_with_new_version_of_installed_plugin_reinstalls() {
+    let home = FakeHome::new();
+    install_hooky_1_0_0();
+    let mut server = mockito::Server::new_async().await;
+    let fetch = mock_hooky_1_1_0(&mut server).await;
+    let state = paired_state(&server.url());
+
+    let tasks = run_event(hooky_snapshot("1.1.0"), &state, &server.url()).await;
+
+    assert_eq!(tasks, 1, "one install action");
+    fetch.assert_async().await;
+    assert_hooky_replaced(home.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshot_with_same_version_emits_nothing() {
+    let _home = FakeHome::new();
+    install_hooky_1_0_0();
+
+    let diff = super::build_derived_plugin_events_blocking_for_test(vec![hooky_record("1.0.0")]);
+
+    assert!(diff.events.is_empty());
+    assert!(diff.silent_purges.is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn install_event_with_new_version_reinstalls() {
+    let home = FakeHome::new();
+    install_hooky_1_0_0();
+    let mut server = mockito::Server::new_async().await;
+    let fetch = mock_hooky_1_1_0(&mut server).await;
+    let state = paired_state(&server.url());
+
+    run_event(hooky_install_event("1.1.0"), &state, &server.url()).await;
+
+    fetch.assert_async().await;
+    assert_hooky_replaced(home.path());
+}
+
+/// No `error` report either: the backend leaves `error` rows out of the
+/// snapshot, and the runner purges a plugin the snapshot no longer lists.
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_fetch_of_new_version_keeps_old_version_working() {
+    let home = FakeHome::new();
+    install_hooky_1_0_0();
+    let mut server = mockito::Server::new_async().await;
+    let fetch = server
+        .mock("GET", "/api/runner/plugins/hooky/versions/1.1.0")
+        .with_status(500)
+        .expect(2)
+        .create_async()
+        .await;
+    let report = server
+        .mock("PATCH", mockito::Matcher::Any)
+        .expect(0)
+        .create_async()
+        .await;
+    let state = paired_state(&server.url());
+
+    run_event(hooky_install_event("1.1.0"), &state, &server.url()).await;
+    // The next snapshot tries again.
+    run_event(hooky_snapshot("1.1.0"), &state, &server.url()).await;
+
+    fetch.assert_async().await;
+    report.assert_async().await;
+    assert_eq!(hooky_version().as_deref(), Some("1.0.0"));
+    assert_eq!(
+        std::fs::read(hooky_cache(home.path(), "1.0.0").join("hooks/check.sh")).unwrap(),
+        b"old\n"
+    );
+    let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+    assert_eq!(
+        scenery_core::governed_plugins::get(&conn, "hooky")
+            .map(|p| p.version)
+            .as_deref(),
+        Some("1.0.0"),
+        "the device record names the version that is here"
+    );
+}
+
+/// A version change does not turn a plugin the user switched off back on.
+#[cfg(unix)]
+#[tokio::test]
+async fn new_version_keeps_a_plugin_the_user_disabled_disabled() {
+    let home = FakeHome::new();
+    install_hooky_1_0_0();
+    let settings = home.path().join(".claude/settings.json");
+    std::fs::write(&settings, r#"{"enabledPlugins":{"hooky@scenery":false}}"#).unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let _fetch = mock_hooky_1_1_0(&mut server).await;
+    let state = paired_state(&server.url());
+
+    run_event(hooky_snapshot("1.1.0"), &state, &server.url()).await;
+
+    assert_eq!(hooky_version().as_deref(), Some("1.1.0"));
+    let after: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(after["enabledPlugins"]["hooky@scenery"], false);
+}
